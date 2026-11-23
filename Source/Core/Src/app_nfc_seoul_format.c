@@ -495,7 +495,9 @@ static AppStatus_t App_NfcSeoulBuildResponsePayload(uint8_t cmd2, uint8_t *p_pay
             if (liveStatus == APP_STATUS_OK)
             {
                 App_NfcSeoulApplyRecordToSnapshot(&snapshot, &liveRecord);
-                snapshot.commState = APP_NFC_SEOUL_COMM_ON;
+                /* commState 는 ApplyRecordToSnapshot 이 레코드 READ_FAILED
+                 * 플래그에 따라 ON/OFF 를 결정한다 (여기서 강제 ON 으로
+                 * 덮어쓰지 않는다). */
                 APP_LOGI("NFC", "Seoul realtime meter probe PASS");
             }
             else

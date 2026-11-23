@@ -3368,7 +3368,9 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
     g_appFsmUsimHold.active = APP_TRUE;
     g_appFsmUsimHold.phase = phase;
 
-    if (IsUpdatedRTC() == APP_TRUE)
+    /* [[TIMEBASE]] hold deadline은 "기준시각 유효"에서만 계산한다.
+     * IsUpdatedRTC()는 RTC_ISR_INITS(달력 초기화 여부)일 뿐이라 default base에서도 참이다. */
+    if (App_ClockIsTimeBaseSet() == APP_TRUE)
     {
         status = App_FsmTxScheduleDelayHoursFromNow(holdHours);
         APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
@@ -3400,8 +3402,9 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             }
         }
 
-        APP_LOGW("FSM", "[[UsimHold]] phase=%s RTC valid -> disarm AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
+        APP_LOGW("FSM", "[[UsimHold]] phase=%s timebase=%s -> disarm AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
                  App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
+                 App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
                  (unsigned long)holdHours,
                  (unsigned long)g_appFsmUsimHold.holdUntilDateKey,
                  (unsigned long)(g_appFsmUsimHold.holdUntilMsOfDay / 3600000u),
@@ -3439,7 +3442,7 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
 
     if (g_appFsmUsimHold.rtcValidMode == APP_TRUE)
     {
-        if (IsUpdatedRTC() != APP_TRUE)
+        if (App_ClockIsTimeBaseSet() != APP_TRUE)
         {
             *p_blocked = APP_TRUE;
             APP_LOGW("FSM", "[[UsimHold]] phase=%s hold active but RTC lost -> keep meter/tx blocked",
@@ -3457,8 +3460,9 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
              (nowMsOfDay < g_appFsmUsimHold.holdUntilMsOfDay)))
         {
             *p_blocked = APP_TRUE;
-            APP_LOGN("FSM", "[[UsimHold]] phase=%s RTC valid hold active -> skip attach/send until %lu %02lu:%02lu:%02lu",
+            APP_LOGN("FSM", "[[UsimHold]] phase=%s timebase=%s hold active -> skip attach/send until %lu %02lu:%02lu:%02lu",
                      App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase),
+                     App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
                      (unsigned long)g_appFsmUsimHold.holdUntilDateKey,
                      (unsigned long)(g_appFsmUsimHold.holdUntilMsOfDay / 3600000u),
                      (unsigned long)((g_appFsmUsimHold.holdUntilMsOfDay % 3600000u) / 60000u),

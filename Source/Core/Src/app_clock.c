@@ -150,7 +150,10 @@ uint8_t App_ClockWaitLseForeground(uint32_t timeoutMs)
     {
         if (App_ClockGetActiveRtcSource() == APP_RTC_CLOCK_SOURCE_LSE)
         {
-            APP_LOGN("CLK", "[[FG-LSE]] confirmed -> RTC valid (alarm-based hold available)");
+            /* [[TIMEBASE]] LSE 확정은 "발진 유효"일 뿐 "기준시각 유효"가 아니다.
+             * 종전 문구 "-> RTC valid"가 두 계층을 뒤섞어 time_valid 오독을 유발했다. */
+            APP_LOGN("CLK", "[[FG-LSE]] confirmed -> RTC osc valid, timebase=%s",
+                     App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc));
             return APP_TRUE;
         }
     }
@@ -398,6 +401,56 @@ uint64_t App_ClockGetLogElapsedMs(void)
         return now;                 /* 첫 타임싱크 전: RTC 값 그대로(부정확 허용) */
     }
     return (now + 86400000ULL - s_logRefTodMs) % 86400000ULL;
+}
+
+/* ── [[TIMEBASE]] 기준시각(base) 상태 ────────────────────────────────
+ *  계층 분리:
+ *    ① 발진 유효     : App_ClockGetActiveRtcSource()==LSE / IsUpdatedRTC()
+ *    ② 기준시각 유효 : g_timeBaseSet (DEFAULT / LAST_KNOWN / NETWORK 아무거나)
+ *    ③ 절대시각 유효 : g_timeSrc == APP_TIME_SRC_NETWORK
+ *  ②가 0인 창(부팅 ~ LSE 확정 + base 세팅)에서 시각을 조회하면 실패해야 한다.
+ *  과거에는 base 없이 2026-01-01 00:00:00을 조용히 반환해 0-시각 deadline이
+ *  alarm/schedule에 arm되는 경로가 있었다. */
+volatile uint8_t      g_timeBaseSet = 0u;
+volatile AppTimeSrc_t g_timeSrc     = APP_TIME_SRC_UNKNOWN;
+
+const char *App_ClockTimeSrcToString(AppTimeSrc_t src)
+{
+    switch (src)
+    {
+        case APP_TIME_SRC_DEFAULT:    return "DEFAULT";
+        case APP_TIME_SRC_LAST_KNOWN: return "LAST_KNOWN";
+        case APP_TIME_SRC_NETWORK:    return "NETWORK";
+        case APP_TIME_SRC_UNKNOWN:
+        default:                      return "UNKNOWN";
+    }
+}
+
+uint8_t App_ClockIsTimeBaseSet(void)
+{
+    return g_timeBaseSet;
+}
+
+uint8_t App_ClockIsTimeSynced(void)
+{
+    return ((g_timeBaseSet != 0u) && (g_timeSrc == APP_TIME_SRC_NETWORK)) ? APP_TRUE : APP_FALSE;
+}
+
+void App_ClockMarkTimeSynced(void)
+{
+    g_timeBaseSet = 1u;
+    g_timeSrc     = APP_TIME_SRC_NETWORK;
+}
+
+AppStatus_t App_ClockNowUtc(AppDateTime_t *pDateTime)
+{
+    APP_RETURN_IF_FALSE((pDateTime != NULL), APP_STATUS_INVALID_PARAM);
+
+    if (g_timeBaseSet == 0u)
+    {
+        return APP_STATUS_NOT_INITIALIZED;   /* base 없는 창 - 호출자가 실패 처리 의무 */
+    }
+    return RTC_GetTime(pDateTime);
 }
 
 void RTC_SetTime(int year, int month, int date, int hour, int min, int sec)

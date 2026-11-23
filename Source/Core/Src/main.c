@@ -266,37 +266,10 @@ int main(void)
     Error_Handler();
   }
 
-#if (APP_ERTC_ENABLE == APP_TRUE)
-  /* [[ERTC-TIME]] eRTC 시각 복원 - 로그 시스템이 살아있는(App_LogInit 이후)
-   * 첫 시점에서 수행한다. eRTC가 살아있는 시각을 갖고 있으면 내부 RTC로 복사해
-   * 모든 스케줄/hold가 절대 시각 기반으로 동작하게 하고(정지 유심 포함),
-   * 무효(POR 후 미설정 등)면 APP_DEFAULT_RTC_* 기본 시각으로 즉시 세팅한다.
-   * 베이스 시각의 절대 정확도는 무의미하며, 유심 부활 시 네트워크 동기가
-   * 실제 시각으로 덮어쓰고 eRTC에도 역기록된다. */
-  {
-    AppDateTime_t ertcNow;
-    if ((App_ErtcProbe() == APP_STATUS_OK) && (App_ErtcIsTimeValid() != 0u) &&
-        (App_ErtcReadTime(&ertcNow) == APP_STATUS_OK))
-    {
-      RTC_SetTime(ertcNow.year, ertcNow.month, ertcNow.day,
-                  ertcNow.hour, ertcNow.minute, ertcNow.second);
-      APP_LOGN("ERTC", "boot time restored from eRTC");
-      APP_LOGW("ERTC", "time set (%04u-%02u-%02u %02u:%02u:%02u)",
-               (unsigned int)ertcNow.year, (unsigned int)ertcNow.month,
-               (unsigned int)ertcNow.day, (unsigned int)ertcNow.hour,
-               (unsigned int)ertcNow.minute, (unsigned int)ertcNow.second);
-    }
-    else
-    {
-      RTC_SetTime(APP_DEFAULT_RTC_YEAR, APP_DEFAULT_RTC_MONTH, APP_DEFAULT_RTC_DAY,
-                  APP_DEFAULT_RTC_HOUR, APP_DEFAULT_RTC_MIN, APP_DEFAULT_RTC_SEC);
-      APP_LOGW("ERTC", "eRTC time unavailable -> default base time set (%04u-%02u-%02u %02u:%02u:%02u)",
-               (unsigned int)APP_DEFAULT_RTC_YEAR, (unsigned int)APP_DEFAULT_RTC_MONTH,
-               (unsigned int)APP_DEFAULT_RTC_DAY, (unsigned int)APP_DEFAULT_RTC_HOUR,
-               (unsigned int)APP_DEFAULT_RTC_MIN, (unsigned int)APP_DEFAULT_RTC_SEC);
-    }
-  }
-#endif
+  /* [[TIMEBASE]] eRTC/base 시각 세팅은 여기서 하지 않는다.
+   * LSE 확정(App_ClockConfirmLseAtBoot) 이후로 이동했다 - 아래 [TIMEBASE] 블록 참조.
+   * 이동 이유: 이 지점은 아직 LSI 구간이라 (a) LSI로 계산된 기준시각이 스케줄/hold
+   * deadline에 눌어붙고 (b) IsUpdatedRTC()가 곧 "시각 유효"로 오독되었다. */
 
   /* NBIoT 다수 장치 동시 접속 방지: 부팅 시 장치별 고정 오프셋 지연.
    워치독(MX_WWDG_Init)이 아직 시작되지 않았고, FSM/메인루프도
@@ -433,6 +406,53 @@ int main(void)
    * 실패 시(3회 소진) 부저 알림 1회 - mgmt 페이로드에 LSE_FAIL flag가 실리고,
    * 전송 성공 + 게이트 TRUE 조건에서만 영구 sleep 훅이 동작한다(기본 게이트 FALSE). */
   App_ClockConfirmLseAtBoot();
+
+  /* [[TIMEBASE]] 기준시각(base) 세팅 - LSE 확정 이후로 이동.
+   * 여기까지 오면 발진 소스(LSE, 실패 시 LSI 폴백)가 확정된 상태다. 그 위에서만
+   * base를 세팅하고, ServiceTxSchedule / MeterSchedule / Alarm* / UsimHold 는
+   * 반드시 이 블록 이후에 초기화·계산된다(메인 루프 진입 후 첫 스케줄 계산).
+   * time_valid 계열은 네트웍 동기(App_ClockMarkTimeSynced) 전까지 0으로 유지된다. */
+#if (APP_ERTC_ENABLE == APP_TRUE)
+  {
+    AppDateTime_t ertcNow;
+    if ((App_ErtcProbe() == APP_STATUS_OK) && (App_ErtcIsTimeValid() != 0u) &&
+        (App_ErtcReadTime(&ertcNow) == APP_STATUS_OK))
+    {
+      RTC_SetTime(ertcNow.year, ertcNow.month, ertcNow.day,
+                  ertcNow.hour, ertcNow.minute, ertcNow.second);
+      g_timeSrc = APP_TIME_SRC_LAST_KNOWN;   /* eRTC 백업 시각 - 실 날짜에 가깝지만 동기는 아님 */
+      APP_LOGN("ERTC", "boot time restored from eRTC");
+      APP_LOGW("ERTC", "time set (%04u-%02u-%02u %02u:%02u:%02u) src=%s",
+               (unsigned int)ertcNow.year, (unsigned int)ertcNow.month,
+               (unsigned int)ertcNow.day, (unsigned int)ertcNow.hour,
+               (unsigned int)ertcNow.minute, (unsigned int)ertcNow.second,
+               App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc));
+    }
+    else
+    {
+      RTC_SetTime(APP_DEFAULT_RTC_YEAR, APP_DEFAULT_RTC_MONTH, APP_DEFAULT_RTC_DAY,
+                  APP_DEFAULT_RTC_HOUR, APP_DEFAULT_RTC_MIN, APP_DEFAULT_RTC_SEC);
+      g_timeSrc = APP_TIME_SRC_DEFAULT;
+      APP_LOGW("ERTC", "eRTC time unavailable -> default base time set (%04u-%02u-%02u %02u:%02u:%02u) src=%s",
+               (unsigned int)APP_DEFAULT_RTC_YEAR, (unsigned int)APP_DEFAULT_RTC_MONTH,
+               (unsigned int)APP_DEFAULT_RTC_DAY, (unsigned int)APP_DEFAULT_RTC_HOUR,
+               (unsigned int)APP_DEFAULT_RTC_MIN, (unsigned int)APP_DEFAULT_RTC_SEC,
+               App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc));
+    }
+    g_timeBaseSet = 1u;
+    APP_LOGN("CLK", "timebase ready src=%s osc=%s",
+             App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
+             App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()));
+  }
+#else
+  RTC_SetTime(APP_DEFAULT_RTC_YEAR, APP_DEFAULT_RTC_MONTH, APP_DEFAULT_RTC_DAY,
+              APP_DEFAULT_RTC_HOUR, APP_DEFAULT_RTC_MIN, APP_DEFAULT_RTC_SEC);
+  g_timeSrc     = APP_TIME_SRC_DEFAULT;
+  g_timeBaseSet = 1u;
+  APP_LOGW("CLK", "timebase ready src=DEFAULT osc=%s (eRTC disabled)",
+           App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()));
+#endif
+
   if (App_ClockIsLseStuckFlagged() == APP_TRUE)
   {
     HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);

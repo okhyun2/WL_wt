@@ -199,7 +199,11 @@ static AppStatus_t App_MeterBuildDigitalRecord(const App_MeterUnion_t *pRxFrame,
     record.flags = APP_METER_STORAGE_FLAG_READING_VALID;
     if (timeValid == APP_TRUE)
     {
-        record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        /* [[TIMEBASE]] time_valid는 네트웍 동기 완료 상태에서만 1 (DEFAULT base는 실 날짜가 아님) */
+        if (App_ClockIsTimeSynced() == APP_TRUE)
+        {
+            record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        }
     }
     record.meterId = identDecimal;
     record.readingScaled = App_MeterScaleToMilli(dataDecimal, 0); //no scale.
@@ -253,7 +257,11 @@ static AppStatus_t App_MeterBuildSc1xxxRecord(const App_MeterSC1xxxUnion_t *pRxF
     record.flags = APP_METER_STORAGE_FLAG_READING_VALID;
     if (timeValid == APP_TRUE)
     {
-        record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        /* [[TIMEBASE]] time_valid는 네트웍 동기 완료 상태에서만 1 (DEFAULT base는 실 날짜가 아님) */
+        if (App_ClockIsTimeSynced() == APP_TRUE)
+        {
+            record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        }
     }
     record.meterId = BCD_To_Decimal(identRaw);
     record.readingScaled = BCD_To_Decimal(dataRaw);
@@ -296,7 +304,11 @@ AppStatus_t App_MeterBuildPlaceholderRecord(AppMeterStorageRecord_t *p_record,
     record.flags = APP_METER_STORAGE_FLAG_READ_FAILED;
     if (timeValid == APP_TRUE)
     {
-        record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        /* [[TIMEBASE]] time_valid는 네트웍 동기 완료 상태에서만 1 (DEFAULT base는 실 날짜가 아님) */
+        if (App_ClockIsTimeSynced() == APP_TRUE)
+        {
+            record.flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+        }
     }
     record.meterId = APP_METER_STORAGE_METERID_INVALID;
     record.readingScaled = APP_METER_STORAGE_READING_INVALID;

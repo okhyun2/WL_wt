@@ -55,6 +55,18 @@ typedef struct
     uint8_t  second;        /* 0~59 */
 } AppDateTime_t;
 
+/* [[TIMEBASE]] 기준시각(base) 출처. LSE 확정(발진 유효)과는 별개 계층이다.
+ *   DEFAULT     : eRTC 무효 -> APP_DEFAULT_RTC_* 고정값. 실 날짜 아님.
+ *   LAST_KNOWN  : eRTC 백업 시각 복원. 실 날짜에 가깝지만 네트웍 동기는 아님.
+ *   NETWORK     : 모듈 시각 동기 완료. 이 상태에서만 time_valid = 1. */
+typedef enum
+{
+    APP_TIME_SRC_UNKNOWN = 0,
+    APP_TIME_SRC_DEFAULT,
+    APP_TIME_SRC_LAST_KNOWN,
+    APP_TIME_SRC_NETWORK
+} AppTimeSrc_t;
+
 typedef enum
 {
     APP_RTC_CLOCK_SOURCE_UNKNOWN = 0,
@@ -117,6 +129,17 @@ static inline uint8_t IsUpdatedRTC(void)
 {
     return (RTC->ISR & RTC_ISR_INITS) != 0u;
 }
+
+/* [[TIMEBASE]] 기준시각 상태 - 발진 유효(IsUpdatedRTC)와 구분해서 사용한다.
+ * g_timeBaseSet == 0 인 창(부팅 ~ LSE 확정)에서는 시각 조회가 실패해야 한다. */
+extern volatile uint8_t      g_timeBaseSet;
+extern volatile AppTimeSrc_t g_timeSrc;
+
+const char *App_ClockTimeSrcToString(AppTimeSrc_t src);
+uint8_t     App_ClockIsTimeBaseSet(void);
+uint8_t     App_ClockIsTimeSynced(void);   /* NETWORK 동기 완료 여부 = time_valid */
+void        App_ClockMarkTimeSynced(void); /* 네트웍 시각 적용 경로에서 호출 */
+AppStatus_t App_ClockNowUtc(AppDateTime_t *pDateTime); /* base 미설정 시 NOT_INITIALIZED */
 uint32_t App_ClockGetDeviceUidHash(void);
 
 #ifdef __cplusplus
