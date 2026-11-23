@@ -35,12 +35,16 @@ extern "C" {
 #define APP_ERTC_REG_EEDATA             (0x3Eu) /* EEPROM data */
 #define APP_ERTC_REG_EECMD              (0x3Fu) /* EEPROM command (11h = update all RAM->EEPROM) */
 
-/* [[ERTC-TIME]] RV-3032-C7 time registers (sec 4.3 App-Manual Rev 1.3):
- * 00h Seconds, 01h Minutes, 02h Hours, 03h Functions(status bits masked on read),
- * 04h Days(of week), 05h Days(of month), 06h Months, 07h Years - all BCD.
- * bit7 of 03h is the century flag (CBIT): 0 = 2000s, 1 = 1900s. */
-#define APP_ERTC_REG_TIME_SECONDS      (0x00u)
-#define APP_ERTC_TIME_REGS             (8u)    /* 00h..07h */
+/* [[ERTC-TIME]] RV-3032-C7 clock/calendar registers (App-Manual Rev 1.3 sec 3.3/3.4):
+ * 00h 100th Seconds(READ ONLY), 01h Seconds, 02h Minutes, 03h Hours,
+ * 04h Weekday, 05h Date, 06h Month, 07h Year - all BCD.
+ * Note: 00h은 읽기 전용(써도 무효)이고, century 비트는 없다(Year=00~99).
+ * 쓰기는 Seconds(01h)부터 7바이트 - Seconds 쓰기가 내부 프리스케일러를
+ * 리셋해 시간 카운터가 동기화된다(sec 4.5.1). */
+#define APP_ERTC_REG_100TH_SECONDS     (0x00u) /* read only */
+#define APP_ERTC_REG_TIME_SECONDS      (0x01u)
+#define APP_ERTC_TIME_WRITE_REGS       (7u)    /* 01h..07h */
+#define APP_ERTC_TIME_READ_REGS        (8u)    /* 00h..07h */
 #define APP_ERTC_MIN_YEAR              (26u)   /* validity floor: 2000+YY >= 2026 */
 
 /**

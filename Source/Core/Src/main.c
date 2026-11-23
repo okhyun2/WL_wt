@@ -253,27 +253,6 @@ int main(void)
     if (ertcStatus == APP_STATUS_OK)
     {
       (void)App_ErtcEnsureClkout32k();
-      /* [[ERTC-TIME]] eRTC가 살아있는 시각을 갖고 있으면 내부 RTC로 복사해
-       * 모든 스케줄/hold가 절대 시각 기반으로 동작하게 한다(정지 유심 포함).
-       * 무효(POR 후 미설정 등)면 후속 synthetic-base 패치 경로에서 폴백 처리된다. */
-      if (App_ErtcIsTimeValid() != 0u)
-      {
-        AppDateTime_t ertcNow;
-        if (App_ErtcReadTime(&ertcNow) == APP_STATUS_OK)
-        {
-          RTC_SetTime(ertcNow.year, ertcNow.month, ertcNow.day,
-                      ertcNow.hour, ertcNow.minute, ertcNow.second);
-          APP_LOGN("ERTC", "boot time restored from eRTC");
-        }
-      }
-      else
-      {
-        APP_LOGW("ERTC", "eRTC time invalid -> schedule base fallback pending");
-      }
-    }
-    else
-    {
-      APP_LOGW("ERTC", "probe fail (st=%d) -> V0.3 board? CLKOUT setup skipped", (int)ertcStatus);
     }
   }
 #endif
@@ -286,6 +265,38 @@ int main(void)
   {
     Error_Handler();
   }
+
+#if (APP_ERTC_ENABLE == APP_TRUE)
+  /* [[ERTC-TIME]] eRTC 시각 복원 - 로그 시스템이 살아있는(App_LogInit 이후)
+   * 첫 시점에서 수행한다. eRTC가 살아있는 시각을 갖고 있으면 내부 RTC로 복사해
+   * 모든 스케줄/hold가 절대 시각 기반으로 동작하게 하고(정지 유심 포함),
+   * 무효(POR 후 미설정 등)면 APP_DEFAULT_RTC_* 기본 시각으로 즉시 세팅한다.
+   * 베이스 시각의 절대 정확도는 무의미하며, 유심 부활 시 네트워크 동기가
+   * 실제 시각으로 덮어쓰고 eRTC에도 역기록된다. */
+  {
+    AppDateTime_t ertcNow;
+    if ((App_ErtcProbe() == APP_STATUS_OK) && (App_ErtcIsTimeValid() != 0u) &&
+        (App_ErtcReadTime(&ertcNow) == APP_STATUS_OK))
+    {
+      RTC_SetTime(ertcNow.year, ertcNow.month, ertcNow.day,
+                  ertcNow.hour, ertcNow.minute, ertcNow.second);
+      APP_LOGN("ERTC", "boot time restored from eRTC");
+      APP_LOGW("ERTC", "time set (%04u-%02u-%02u %02u:%02u:%02u)",
+               (unsigned int)ertcNow.year, (unsigned int)ertcNow.month,
+               (unsigned int)ertcNow.day, (unsigned int)ertcNow.hour,
+               (unsigned int)ertcNow.minute, (unsigned int)ertcNow.second);
+    }
+    else
+    {
+      RTC_SetTime(APP_DEFAULT_RTC_YEAR, APP_DEFAULT_RTC_MONTH, APP_DEFAULT_RTC_DAY,
+                  APP_DEFAULT_RTC_HOUR, APP_DEFAULT_RTC_MIN, APP_DEFAULT_RTC_SEC);
+      APP_LOGW("ERTC", "eRTC time unavailable -> default base time set (%04u-%02u-%02u %02u:%02u:%02u)",
+               (unsigned int)APP_DEFAULT_RTC_YEAR, (unsigned int)APP_DEFAULT_RTC_MONTH,
+               (unsigned int)APP_DEFAULT_RTC_DAY, (unsigned int)APP_DEFAULT_RTC_HOUR,
+               (unsigned int)APP_DEFAULT_RTC_MIN, (unsigned int)APP_DEFAULT_RTC_SEC);
+    }
+  }
+#endif
 
   /* NBIoT 다수 장치 동시 접속 방지: 부팅 시 장치별 고정 오프셋 지연.
    워치독(MX_WWDG_Init)이 아직 시작되지 않았고, FSM/메인루프도

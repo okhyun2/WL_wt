@@ -130,7 +130,7 @@ extern "C" {
 /* boot info banner ([[BootInfo]]) : 단말 정적 정보. 모듈 동적 정보는 AT 조회, 실패 시 아래 폴백 상수 사용 */
 #define APP_BOOT_INFO_DEVICE_MODEL_STRING           "ACO-WT-NB26"           /* 단말 모델명 */
 #define APP_BOOT_INFO_MODULE_NAME_STRING            "BC95-GV"               /* 폴백: AT+CGMM 실패 시 */
-#define APP_BOOT_INFO_MODULE_FW_STRING              "BC95GVBAR02A01_LGU"    /* 폴백: AT+QGMR 실패 시 */
+#define APP_BOOT_INFO_MODULE_FW_STRING              "BC95GVBAR02A02_LGU"    /* 폴백: AT+QGMR 실패 시 */
 #define APP_BOOT_INFO_MODULE_MAKER_STRING           "Quectel"               /* 폴백: AT+CGMI 실패 시 */
 
 #define APP_SUPERLOOP_IDLE_DELAY_MS                 (1u)

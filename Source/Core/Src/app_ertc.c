@@ -47,30 +47,24 @@ static uint8_t ErtcBinToBcd(uint8_t bin)
     return (uint8_t)(((bin / 10u) << 4) | (bin % 10u));
 }
 
-/* [[ERTC-TIME]] 시간 레지스터 00h..07h 연속 읽기. 03h(Functions)는 status/
- * period 비트를 포함 - 읽은 값은 폐기, 쓸 때는 0으로 기록. CBIT(03h bit7)=1이면
- * 1900년대로 판정해 미설정/POR 상태로 반환한다. */
+/* [[ERTC-TIME]] 시간 레지스터 00h..07h 연속 읽기(00h=100th Seconds는 폐기).
+ * 레지스터 블로킹(<950ms) 덕분에 읽는 동안 카운터가 멈추어 값이 일관된다(sec 4.5.2). */
 AppStatus_t App_ErtcReadTime(AppDateTime_t *pDateTime)
 {
-    uint8_t regs[APP_ERTC_TIME_REGS];
+    uint8_t regs[APP_ERTC_TIME_READ_REGS];
 
     APP_RETURN_IF_FALSE(pDateTime != NULL, APP_STATUS_INVALID_PARAM);
 
     if (HAL_I2C_Mem_Read(APP_I2C_RTC_HANDLE, ERTC_I2C_ADDR_8BIT,
-                         APP_ERTC_REG_TIME_SECONDS, I2C_MEMADD_SIZE_8BIT,
-                         regs, APP_ERTC_TIME_REGS, ERTC_I2C_TIMEOUT_MS) != HAL_OK)
+                         APP_ERTC_REG_100TH_SECONDS, I2C_MEMADD_SIZE_8BIT,
+                         regs, APP_ERTC_TIME_READ_REGS, ERTC_I2C_TIMEOUT_MS) != HAL_OK)
     {
         return APP_STATUS_UART_TIMEOUT;
     }
 
-    if ((regs[3] & 0x80u) != 0u)
-    {
-        return APP_STATUS_NOT_INITIALIZED;         /* 1900s = 미설정 상태 */
-    }
-
-    pDateTime->second = ErtcBcdToBin((uint8_t)(regs[0] & 0x7Fu));
-    pDateTime->minute = ErtcBcdToBin((uint8_t)(regs[1] & 0x7Fu));
-    pDateTime->hour   = ErtcBcdToBin((uint8_t)(regs[2] & 0x3Fu));
+    pDateTime->second = ErtcBcdToBin((uint8_t)(regs[1] & 0x7Fu));
+    pDateTime->minute = ErtcBcdToBin((uint8_t)(regs[2] & 0x7Fu));
+    pDateTime->hour   = ErtcBcdToBin((uint8_t)(regs[3] & 0x3Fu));
     pDateTime->day    = ErtcBcdToBin((uint8_t)(regs[5] & 0x3Fu));
     pDateTime->month  = ErtcBcdToBin((uint8_t)(regs[6] & 0x1Fu));
     pDateTime->year   = (uint16_t)(2000u + ErtcBcdToBin(regs[7]));
@@ -78,36 +72,56 @@ AppStatus_t App_ErtcReadTime(AppDateTime_t *pDateTime)
     return APP_STATUS_OK;
 }
 
+/* [[ERTC-TIME]] 시간 레지스터 쓰기 - Seconds(01h)부터 7바이트(01h..07h).
+ * 00h(100th Seconds)는 읽기 전용이므로 쓰기 대상에서 제외한다.
+ * verify는 초 경과(읽기 검증 시점에 초가 흐른 것)를 ±2초 허용하고
+ * 나머지 필드는 정확 일치를 요구한다. */
 AppStatus_t App_ErtcWriteTime(const AppDateTime_t *pDateTime)
 {
     AppDateTime_t verify;
-    uint8_t regs[APP_ERTC_TIME_REGS] = {0};
+    uint8_t regs[APP_ERTC_TIME_WRITE_REGS] = {0};
+    int32_t expectSecOfDay, gotSecOfDay, diff;
 
     APP_RETURN_IF_FALSE(pDateTime != NULL, APP_STATUS_INVALID_PARAM);
 
-    regs[0] = ErtcBinToBcd((uint8_t)(pDateTime->second & 0x3Fu));
-    regs[1] = ErtcBinToBcd((uint8_t)(pDateTime->minute & 0x3Fu));
-    regs[2] = ErtcBinToBcd((uint8_t)(pDateTime->hour & 0x1Fu));
-    regs[3] = 0x00u;                              /* Functions: status 비트 클리어 */
-    regs[4] = 0x00u;                              /* 요일: 미사용 */
-    regs[5] = ErtcBinToBcd((uint8_t)(pDateTime->day & 0x1Fu));
-    regs[6] = ErtcBinToBcd((uint8_t)(pDateTime->month & 0x0Fu));
-    regs[7] = ErtcBinToBcd((uint8_t)((pDateTime->year % 100u) & 0x7Fu));
+    regs[0] = ErtcBinToBcd((uint8_t)(pDateTime->second & 0x7Fu));  /* 01h Seconds */
+    regs[1] = ErtcBinToBcd((uint8_t)(pDateTime->minute & 0x7Fu));  /* 02h Minutes */
+    regs[2] = ErtcBinToBcd((uint8_t)(pDateTime->hour & 0x3Fu));    /* 03h Hours */
+    regs[3] = 0x00u;                                               /* 04h Weekday 미사용 */
+    regs[4] = ErtcBinToBcd((uint8_t)(pDateTime->day & 0x3Fu));     /* 05h Date */
+    regs[5] = ErtcBinToBcd((uint8_t)(pDateTime->month & 0x1Fu));   /* 06h Month */
+    regs[6] = ErtcBinToBcd((uint8_t)(pDateTime->year % 100u));     /* 07h Year */
 
     if (HAL_I2C_Mem_Write(APP_I2C_RTC_HANDLE, ERTC_I2C_ADDR_8BIT,
                           APP_ERTC_REG_TIME_SECONDS, I2C_MEMADD_SIZE_8BIT,
-                          regs, APP_ERTC_TIME_REGS, ERTC_I2C_TIMEOUT_MS) != HAL_OK)
+                          regs, APP_ERTC_TIME_WRITE_REGS, ERTC_I2C_TIMEOUT_MS) != HAL_OK)
     {
         return APP_STATUS_UART_TIMEOUT;
     }
 
-    /* read-back verify */
-    if ((App_ErtcReadTime(&verify) != APP_STATUS_OK) ||
-        (verify.year != pDateTime->year) || (verify.month != pDateTime->month) ||
-        (verify.day != pDateTime->day)   || (verify.hour != pDateTime->hour) ||
-        (verify.minute != pDateTime->minute) || (verify.second != pDateTime->second))
+    /* read-back verify: 초 ±2초 허용(자정 캐리 포함), 나머지는 정확 일치 */
+    if (App_ErtcReadTime(&verify) != APP_STATUS_OK)
     {
-        APP_LOGW("ERTC", "time write verify mismatch");
+        return APP_STATUS_UART_TIMEOUT;
+    }
+
+    expectSecOfDay = (int32_t)pDateTime->hour * 3600 + (int32_t)pDateTime->minute * 60 + (int32_t)pDateTime->second;
+    gotSecOfDay    = (int32_t)verify.hour   * 3600 + (int32_t)verify.minute   * 60 + (int32_t)verify.second;
+    diff = gotSecOfDay - expectSecOfDay;
+    if (diff > 43200)  { diff -= 86400; }   /* 자정 캐리 보정 */
+    if (diff < -43200) { diff += 86400; }
+
+    if ((diff < -2) || (diff > 2) ||
+        (verify.year != pDateTime->year) || (verify.month != pDateTime->month) ||
+        (verify.day != pDateTime->day))
+    {
+        APP_LOGW("ERTC", "time write verify mismatch: set=%04u-%02u-%02u %02u:%02u:%02u got=%04u-%02u-%02u %02u:%02u:%02u",
+                 (unsigned int)pDateTime->year, (unsigned int)pDateTime->month,
+                 (unsigned int)pDateTime->day, (unsigned int)pDateTime->hour,
+                 (unsigned int)pDateTime->minute, (unsigned int)pDateTime->second,
+                 (unsigned int)verify.year, (unsigned int)verify.month,
+                 (unsigned int)verify.day, (unsigned int)verify.hour,
+                 (unsigned int)verify.minute, (unsigned int)verify.second);
         return APP_STATUS_UART_TIMEOUT;
     }
 
