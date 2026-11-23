@@ -2,6 +2,7 @@
 #include "main.h"
 
 #include <string.h>
+#include <stdio.h>
 
 #include "app_build_config.h"
 #include "app_clock.h"
@@ -1251,16 +1252,36 @@ static void App_SystemRecoverNfcAfterWake(uint8_t standbyPrepareState)
  * 종전 [[SleepSchedule]] 로그는 시/분/초만 써서 '일' 을 무시했다 - hold 로
  * 48시간 뒤로 밀린 AlarmB 가 "+276s" 로 찍히는 오독의 원인이다.
  * 윤년 규칙은 %4 로 근사한다(2000~2099 구간에서 정확). */
-static uint32_t App_SystemDateTimeToScalar(const AppDateTime_t *p_time)
+static uint8_t App_SystemDateTimeToScalar(const AppDateTime_t *p_time, uint32_t *p_scalar)
 {
     static const uint8_t kDaysInMonth[12] = { 31u, 28u, 31u, 30u, 31u, 30u, 31u, 31u, 30u, 31u, 30u, 31u };
     uint32_t days = 0u;
     uint16_t year;
     uint8_t  month;
     uint8_t  leap;
+    uint8_t  maxDay;
 
+    APP_RETURN_IF_FALSE((p_time != NULL) && (p_scalar != NULL), APP_FALSE);
+
+    /* 미무장 알람은 AppDateTime_t 가 전부 0 이다. 검증 없이 day-1 을 계산하면
+     * uint8_t 0 - 1u 가 래핑되어 +3,474,340,069s 같은 허수가 찍힌다(실측). */
+    if ((p_time->year < 2000u) || (p_time->month < 1u) || (p_time->month > 12u) ||
+        (p_time->day < 1u) || (p_time->hour > 23u) || (p_time->minute > 59u) || (p_time->second > 59u))
+    {
+        return APP_FALSE;
+    }
+ 
     leap = ((p_time->year % 4u) == 0u) ? 1u : 0u;
-
+    maxDay = kDaysInMonth[p_time->month - 1u];
+    if ((p_time->month == 2u) && (leap != 0u))
+    {
+        maxDay = 29u;
+    }
+    if (p_time->day > maxDay)
+    {
+        return APP_FALSE;
+    }
+ 
     for (year = 2000u; year < p_time->year; year++)
     {
         days += (((year % 4u) == 0u) ? 366u : 365u);
@@ -1277,10 +1298,37 @@ static uint32_t App_SystemDateTimeToScalar(const AppDateTime_t *p_time)
 
     days += (uint32_t)(p_time->day - 1u);
 
-    return (days * 86400u) +
-           ((uint32_t)p_time->hour * 3600u) +
-           ((uint32_t)p_time->minute * 60u) +
-           (uint32_t)p_time->second;
+    *p_scalar = (days * 86400u) +
+                ((uint32_t)p_time->hour * 3600u) +
+                ((uint32_t)p_time->minute * 60u) +
+                (uint32_t)p_time->second;
+    return APP_TRUE;
+}
+
+/* [[SLEEP-SCHEDULE]] 잔여시간 표기 - 유효하지 않거나 이미 지난 값은 "n/a".
+ * 정적 버퍼를 쓰지 않고 호출측 로그에서 두 번 연속 쓰이므로 별도 슬롯 2개를 순환한다. */
+static const char *App_SystemFormatWakeDelta(uint8_t valid, uint32_t dueScalar, uint32_t nowScalar)
+{
+    static char s_buf[2][16];
+    static uint8_t s_slot = 0u;
+    char *p_out = s_buf[s_slot];
+
+    s_slot ^= 1u;
+
+    if (valid != APP_TRUE)
+    {
+        (void)snprintf(p_out, sizeof(s_buf[0]), "n/a");
+        return p_out;
+    }
+
+    if (dueScalar <= nowScalar)
+    {
+        (void)snprintf(p_out, sizeof(s_buf[0]), "n/a");
+        return p_out;
+    }
+
+    (void)snprintf(p_out, sizeof(s_buf[0]), "%lus", (unsigned long)(dueScalar - nowScalar));
+    return p_out;
 }
 
 static AppStatus_t App_SystemEnterStopMode(void)
@@ -1442,21 +1490,26 @@ static AppStatus_t App_SystemEnterStopMode(void)
             if (RTC_GetTime(&now) == APP_STATUS_OK)
             {
                 /* 날짜까지 반영한 차분. 시/분/초만 쓰면 일(day)이 무시되어
-                 * 48시간 뒤 알람이 "+276s" 처럼 하루 이내로 오독된다. */
-                nowSec = App_SystemDateTimeToScalar(&now);
-                aSec   = App_SystemDateTimeToScalar(&alarmADue);
-                bSec   = App_SystemDateTimeToScalar(&alarmBDue);
+                 * 48시간 뒤 알람이 "+276s" 처럼 하루 이내로 오독된다.
+                 * 무장되지 않은 알람은 due 구조체가 0 이므로 delta 대신 "n/a" 를 쓴다. */
+                uint8_t aValid = APP_FALSE;
+                uint8_t bValid = APP_FALSE;
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u:%02u:%02u (+%lus, %s) | AlarmB(tx)=%02u-%02u-%02u %02u:%02u:%02u (+%lus, %s)",
+                aValid = App_SystemDateTimeToScalar(&alarmADue, &aSec);
+                bValid = App_SystemDateTimeToScalar(&alarmBDue, &bSec);
+                (void)App_SystemDateTimeToScalar(&now, &nowSec);
+
+                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u-%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u-%02u-%02u %02u:%02u:%02u (+%s, %s)",
                          (unsigned)now.year, (unsigned)now.month, (unsigned)now.day,
 
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
                          (unsigned)alarmADue.hour, (unsigned)alarmADue.minute, (unsigned)alarmADue.second,
-                         (unsigned long)((aSec > nowSec) ? (aSec - nowSec) : 0u),
+                         (unsigned)alarmADue.year, (unsigned)alarmADue.month, (unsigned)alarmADue.day,
+                         App_SystemFormatWakeDelta(aValid, aSec, nowSec),
                          (alarmAConfigured == APP_TRUE) ? "armed" : "not-armed",
                          (unsigned)alarmBDue.year, (unsigned)alarmBDue.month, (unsigned)alarmBDue.day,
                          (unsigned)alarmBDue.hour, (unsigned)alarmBDue.minute, (unsigned)alarmBDue.second,
-                         (unsigned long)((bSec > nowSec) ? (bSec - nowSec) : 0u),
+                         App_SystemFormatWakeDelta(bValid, bSec, nowSec),
                          (alarmBConfigured == APP_TRUE) ? "armed" : "not-armed");
             }
         }
