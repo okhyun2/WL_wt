@@ -1,3 +1,4 @@
+#include "app_nbiot.h"   /* [[DEV-SERIAL]] App_NBIoTGetSimSerial */
 #include "app_meter_server_format.h"
 
 #include <string.h>
@@ -225,6 +226,59 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
     return APP_STATUS_OK;
 }
 
+/* [[DEV-SERIAL]] 단말기 일련번호(5B BCD) 생성.
+ *   byte0   = 장치코드 (APP_POLICY_DEFAULT_DEVICE_CODE_BCD, BCD 2자리)
+ *   byte1~4 = USIM serial 8자리 → BCD 4바이트 (예: "12345678" -> 0x12 0x34 0x56 0x78)
+ * USIM serial 은 AT+NCCID? 로 읽은 ICCID 의 [10..17] 이며 app_nbiot 이 RAM 캐시한다.
+ * 아직 확보 전(부팅 초기/모뎀 전원 전)이면 byte1~4 를 0xFF 로 채워 "미확보"를 표시한다
+ * - 유효하지 않은 일련번호를 임의 값으로 채워 서버에 다른 단말로 보이는 것보다 안전하다.
+ * 옵션은 패킷 빌드 시마다 SetDefaults 로 재구성되므로, ICCID 캐시가 채워진 뒤
+ * 다음 빌드부터 자동으로 정상 값이 실린다. */
+void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5])
+{
+    static const uint8_t kDeviceCode[1] = APP_POLICY_DEFAULT_DEVICE_CODE_BCD;
+    char simSerial[APP_NBIOT_SIM_SERIAL_BUF_SIZE];
+    uint8_t i;
+    uint8_t hi;
+    uint8_t lo;
+
+    if (serialBcd == NULL)
+    {
+        return;
+    }
+
+    serialBcd[0] = kDeviceCode[0];
+    (void)memset(&serialBcd[1], 0xFF, 4u);
+
+    if (App_NBIoTGetSimSerial(simSerial, sizeof(simSerial)) != APP_TRUE)
+    {
+        APP_LOGW("FMT", "deviceSerial: USIM serial not ready -> code only (0x%02X FF FF FF FF)",
+                 (unsigned)serialBcd[0]);
+        return;
+    }
+
+    for (i = 0u; i < 4u; i++)
+    {
+        hi = (uint8_t)simSerial[i * 2u];
+        lo = (uint8_t)simSerial[(i * 2u) + 1u];
+
+        if ((hi < (uint8_t)'0') || (hi > (uint8_t)'9') ||
+            (lo < (uint8_t)'0') || (lo > (uint8_t)'9'))
+        {
+            APP_LOGW("FMT", "deviceSerial: USIM serial not numeric -> code only");
+            (void)memset(&serialBcd[1], 0xFF, 4u);
+            return;
+        }
+
+        serialBcd[1u + i] = (uint8_t)((((uint8_t)(hi - (uint8_t)'0')) << 4) |
+                                       ((uint8_t)(lo - (uint8_t)'0')));
+    }
+
+    APP_LOGD("FMT", "deviceSerial=%02X %02X %02X %02X %02X (code+usim %s)",
+             (unsigned)serialBcd[0], (unsigned)serialBcd[1], (unsigned)serialBcd[2],
+             (unsigned)serialBcd[3], (unsigned)serialBcd[4], simSerial);
+}
+
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
 {
     if (p_options == NULL)
@@ -238,7 +292,9 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
 
     p_options->wirelessQuality[0] = 0;
     p_options->mobileIdBcd[0] = 0;
-    memcpy(p_options->deviceSerialBcd, APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD, 5);
+    /* [[DEV-SERIAL]] 일련번호 = 장치코드 + USIM serial 로 런타임 생성.
+     * 고정 매크로(APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD)는 더 이상 쓰지 않는다. */
+    App_MeterServerBuildDeviceSerialBcd(p_options->deviceSerialBcd);
 
     p_options->firmwareVersion[0] = (uint8_t)APP_FW_VERSION_MAJOR;
     p_options->firmwareVersion[1] = (uint8_t)APP_FW_VERSION_MINOR;

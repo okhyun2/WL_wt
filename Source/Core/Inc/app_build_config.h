@@ -403,11 +403,18 @@ extern "C" {
 #define APP_POLICY_SERVER_ACK_READ_BYTES           (64u)
 #define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
 #define APP_POLICY_REPORT_SPREAD_FALLBACK_MS       (APP_NBIOT_XMIT_OFFSET_MAX_SEC * 1000u)
-//TODO change serial number -> serial_bcd 5
-#define APP_POLICY_DEFAULT_DEVICE_CODE_BCD       "\x46" 
-//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x12\x34\x56\x78\x90" 
-#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x46\x10\x00\x00\x05" 
-//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x45\x67\x00\x00\x02" 
+/* [[DEV-SERIAL]] 단말기 일련번호(5B BCD, 10진 10자리)는 더 이상 고정 매크로가 아니라
+ *   [장치코드 2자리] + [USIM serial 8자리] 로 런타임 생성한다.
+ *   USIM serial = AT+NCCID? 로 읽은 ICCID[10..17] (app_nbiot 이 RAM 캐시).
+ *   생성기: App_MeterServerBuildDeviceSerialBcd() (app_meter_server_format.c)
+ * 장치코드 1바이트(BCD 2자리). 일련번호 앞자리를 이 값으로 고정한다. */
+#define APP_POLICY_DEFAULT_DEVICE_CODE_BCD       "\x46"
+/* [DEPRECATED 2026-11-23] 고정 일련번호 - 사용하지 않는다.
+ * 위 [[DEV-SERIAL]] 런타임 생성으로 대체되었으며 코드에서 참조하지 않는다.
+ * 과거 값 보존용으로만 남겨 둔다(서버 대조/이력 확인 목적). */
+//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x46\x10\x00\x00\x05"
+//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x45\x67\x00\x00\x02"
+
 #define APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM (APP_TRUE) //default: TRUE
 
 

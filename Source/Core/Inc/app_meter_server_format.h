@@ -65,6 +65,9 @@ typedef struct
     uint8_t cleared;
 } AppMeterServerFormatResult_t;
 
+/* [[DEV-SERIAL]] 일련번호(5B BCD) = 장치코드 + USIM serial 런타임 생성 */
+void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5]);
+
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options);
 uint8_t App_MeterServerOptionsIsPeriodSupported(uint8_t hours);
 uint8_t App_MeterServerOptionsNormalizePeriod(uint8_t hours);
