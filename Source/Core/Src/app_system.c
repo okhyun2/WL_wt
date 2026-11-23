@@ -1303,11 +1303,28 @@ static AppStatus_t App_SystemEnterStopMode(void)
 
         g_appSystemContext.oldWakeSourceMask &= ~APP_SYSTEM_WAKE_SRC_RTC;
 
-        alarmAStatus = App_SystemRtcConfigureAlarmAForMetering(&alarmAConfigured, &alarmADue);
-        if ((alarmAStatus != APP_STATUS_OK) && (alarmAStatus != APP_STATUS_NOT_INITIALIZED))
+        if (App_FsmUsimHoldIsActive() != 0u)
         {
-            APP_LOGD("LP", "AlarmA cfg fail st=%ld", (long)alarmAStatus);
+            /* [[SUSPEND-HOLD]] 정지/해지 유심 hold 중에는 AlarmA(주기 미터 검침
+             * wake)를 무장하지 않고 해제 상태를 유지한다 - UsimHoldActivate에서
+             * 해제한 알람이 이 경로(슬립 직전 무장)에서 되살아나는 것을 막는다.
+             * 검침값이 전송 불가한 상태에서 매시 wake+계량기 통신은 전류 낭비.
+             * hold 만료 후 이 경로가 다시 정상 무장한다. */
+            if (App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[[AlarmA(meter)]]") != APP_STATUS_OK)
+            {
+                APP_LOGW("LP", "AlarmA disarm on hold failed -> leave state");
+            }
             alarmAConfigured = APP_FALSE;
+            APP_LOGN("LP", "AlarmA skip arm: usim hold active");
+        }
+        else
+        {
+            alarmAStatus = App_SystemRtcConfigureAlarmAForMetering(&alarmAConfigured, &alarmADue);
+            if ((alarmAStatus != APP_STATUS_OK) && (alarmAStatus != APP_STATUS_NOT_INITIALIZED))
+            {
+                APP_LOGD("LP", "AlarmA cfg fail st=%ld", (long)alarmAStatus);
+                alarmAConfigured = APP_FALSE;
+            }
         }
 
         alarmBStatus = App_SystemRtcConfigureAlarmBForReporting(&alarmBConfigured, &alarmBDue);

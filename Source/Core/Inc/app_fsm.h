@@ -104,6 +104,7 @@ AppStatus_t App_FsmNfcCliExecute(const char *p_subcommand,
 AppStatus_t App_MeterInit(void);
 AppStatus_t App_NfcInit(void);
 AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord);
+uint8_t App_FsmUsimHoldIsActive(void);                                /* [[SUSPEND-HOLD]] UsimHold 활성 여부 */
 
 #ifdef DEBUG
 #define APP_FSM_DEBUG_PRINT(module, fmt, ...)                         \

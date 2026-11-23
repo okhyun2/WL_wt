@@ -3339,6 +3339,13 @@ static void App_FsmUsimHoldClear(void)
     (void)memset(&g_appFsmUsimHold, 0, sizeof(g_appFsmUsimHold));
 }
 
+/* [[SUSPEND-HOLD]] UsimHold 활성 여부 공개 조회 - 주기 검침 스킵 게이트용.
+ * app_system.c 슬립 직전 AlarmA 재무장 차단과 app_fsm 미터 wake 경로에서 사용. */
+uint8_t App_FsmUsimHoldIsActive(void)
+{
+    return (g_appFsmUsimHold.active == APP_TRUE) ? 1u : 0u;
+}
+
 static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
 {
     AppStatus_t status;
