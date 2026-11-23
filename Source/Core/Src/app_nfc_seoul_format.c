@@ -498,7 +498,18 @@ static AppStatus_t App_NfcSeoulBuildResponsePayload(uint8_t cmd2, uint8_t *p_pay
                 /* commState 는 ApplyRecordToSnapshot 이 레코드 READ_FAILED
                  * 플래그에 따라 ON/OFF 를 결정한다 (여기서 강제 ON 으로
                  * 덮어쓰지 않는다). */
-                APP_LOGI("NFC", "Seoul realtime meter probe PASS");
+                /* "PASS"는 검침값이 유효하다는 뜻으로 읽힌다. 플레이스홀더(검침 실패)
+                 * 레코드도 App_FsmMeterProbeNoStore 가 OK 를 반환하므로, 레코드 플래그로
+                 * 구분해 사실만 서술한다. */
+                if ((liveRecord.flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+                {
+                    APP_LOGW("NFC", "Seoul realtime meter probe completed: meter read failed (placeholder) -> commState=%s",
+                             (snapshot.commState == APP_NFC_SEOUL_COMM_OFF) ? "OFF" : "?");
+                }
+                else
+                {
+                    APP_LOGI("NFC", "Seoul realtime meter probe PASS (live reading valid)");
+                }
             }
             else
             {

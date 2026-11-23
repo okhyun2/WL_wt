@@ -218,9 +218,9 @@ static AppStatus_t App_MeterBuildDigitalRecord(const App_MeterUnion_t *pRxFrame,
     /* [[PlaceholderRecord]] RTC 시각이 아직 유효하지 않아도 계량 데이터 자체는 정상
      * 수신되었으므로 레코드를 폐기하지 않고 그대로 저장/전송 대상으로 삼는다.
      * 이 경우 TIME_VALID 플래그만 세팅되지 않은 채로 남는다. */
-    if (timeValid != APP_TRUE)
+    if ((record.flags & APP_METER_STORAGE_FLAG_TIME_VALID) == 0u)
     {
-        APP_LOGW("METER", "RTC time invalid. Store record without TIME_VALID flag.");
+        APP_LOGW("METER", "Store record without TIME_VALID flag (timebase not synced).");
     }
 
     return APP_STATUS_OK;
@@ -274,9 +274,9 @@ static AppStatus_t App_MeterBuildSc1xxxRecord(const App_MeterSC1xxxUnion_t *pRxF
 
     /* [[PlaceholderRecord]] RTC 시각이 아직 유효하지 않아도 계량 데이터 자체는 정상
      * 수신되었으므로 레코드를 폐기하지 않고 그대로 저장/전송 대상으로 삼는다. */
-    if (timeValid != APP_TRUE)
+    if ((record.flags & APP_METER_STORAGE_FLAG_TIME_VALID) == 0u)
     {
-        APP_LOGW("METER", "RTC time invalid. Store record without TIME_VALID flag.");
+        APP_LOGW("METER", "Store record without TIME_VALID flag (timebase not synced).");
     }
 
     return APP_STATUS_OK;
@@ -317,8 +317,11 @@ AppStatus_t App_MeterBuildPlaceholderRecord(AppMeterStorageRecord_t *p_record,
     record.meterType = meterType;
     record.caliberDecimal = (uint8_t)((APP_METER_STORAGE_CALIBER_UNKNOWN << 4) | 0x0Fu);
 
-    APP_LOGW("METER", "Build placeholder record (read failed) srcType=%u meterType=%u timeValid=%u",
-             (unsigned int)srcType, (unsigned int)meterType, (unsigned int)timeValid);
+    /* rtcReadable = RTC 달력 읽기 가능(발진·INITS), timeValid = 실제 TIME_VALID 플래그.
+     * 종전에는 RTC 읽기 가능 여부를 timeValid 로 찍어 플래그(0)와 모순됐다. */
+    APP_LOGW("METER", "Build placeholder record (read failed) srcType=%u meterType=%u rtcReadable=%u timeValid=%u",
+             (unsigned int)srcType, (unsigned int)meterType, (unsigned int)timeValid,
+             (unsigned int)((record.flags & APP_METER_STORAGE_FLAG_TIME_VALID) != 0u));
     App_MeterStoragePrintRecord(&record);
 
     *p_record = record;

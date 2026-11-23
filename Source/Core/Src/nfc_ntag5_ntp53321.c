@@ -906,7 +906,19 @@ static NFC_Result_t nfc_i2c_mem_write(NFC_NTP53321_Handle_t *h,
                                     I2C_MEMADD_SIZE_16BIT,
                                     (uint8_t *)data, len,
                                     NFC_NTP53321_I2C_TIMEOUT);
-        if (hal_ret == HAL_OK) return NFC_RESULT_OK;
+        if (hal_ret == HAL_OK)
+        {
+            /* 재시도 후 성공: 직전 실패 로그만 남으면 "쓰기 실패"로 오독된다. 복구를 명시한다. */
+            if (retry != 0U)
+            {
+                APP_LOGW("NFC", "Mem_Write recovered addr=0x%04X len=%u after %u retry(s) tick=%lu",
+                         (unsigned int)block_addr,
+                         (unsigned int)len,
+                         (unsigned int)retry,
+                         (unsigned long)HAL_GetTick());
+            }
+            return NFC_RESULT_OK;
+        }
 
         hal_err = HAL_I2C_GetError(h->hi2c);
         h->stats.i2c_error_count++;
@@ -918,8 +930,11 @@ static NFC_Result_t nfc_i2c_mem_write(NFC_NTP53321_Handle_t *h,
                                retry,
                                hal_ret,
                                hal_err,
+        /* 마지막 시도가 아니면 WARN("retry"), 최종 실패만 ERROR("err") 로 남긴다.
+         * 종전에는 모든 시도에 finalFail=APP_TRUE 를 넘겨, 재시도로 복구된 경우에도
+         * ERROR "Mem_Write err" 가 찍혀 실제 실패로 오독되었다. */
                                (uint32_t)HAL_I2C_GetState(h->hi2c),
-                               APP_TRUE);
+                               APP_FALSE);
             return NFC_RESULT_ERROR_I2C_RETRY;
         }
 

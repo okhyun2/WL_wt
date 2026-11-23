@@ -3372,6 +3372,24 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
      * IsUpdatedRTC()는 RTC_ISR_INITS(달력 초기화 여부)일 뿐이라 default base에서도 참이다. */
     if (App_ClockIsTimeBaseSet() == APP_TRUE)
     {
+        /* [[TIMEBASE-TRACE]] hold deadline 산출 직전 시각·출처 계측.
+         * holdUntilMsOfDay 는 48h(정확히 2일) 가산 후 남는 msOfDay 이므로
+         * 수학적으로 이 시점 RTC 의 msOfDay 와 같다(AddMs 가 2회 감산, 나머지 0).
+         * 여기 값과 슬립 경로의 [[SleepSchedule]] now=... 가 어긋나면 시각 소스가
+         * 둘이라는 뜻이다. 동작 변경 없음 - 진단 전용. */
+        {
+            AppDateTime_t holdNow;
+            if (RTC_GetTime(&holdNow) == APP_STATUS_OK)
+            {
+                APP_LOGW("FSM", "[[TIMEBASE]] hold-calc now=%04u-%02u-%02u %02u:%02u:%02u src=%s baseSet=%u osc=%s",
+                         (unsigned int)holdNow.year, (unsigned int)holdNow.month, (unsigned int)holdNow.day,
+                         (unsigned int)holdNow.hour, (unsigned int)holdNow.minute, (unsigned int)holdNow.second,
+                         App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
+                         (unsigned int)g_timeBaseSet,
+                         App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()));
+            }
+        }
+
         status = App_FsmTxScheduleDelayHoursFromNow(holdHours);
         APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
