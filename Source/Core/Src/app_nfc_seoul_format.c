@@ -263,7 +263,15 @@ static void App_NfcSeoulApplyRecordToSnapshot(AppNfcSeoulSnapshot_t *p_snapshot,
         (void)memcpy(p_snapshot->readingTime, p_record->ts, sizeof(p_record->ts));
     }
 
-    p_snapshot->commState = APP_NFC_SEOUL_COMM_ON;
+    if ((p_record->flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+    {
+        /* 검침 실패(placeholder) 레코드: 계량기 미연결 상태로 응답 */
+        p_snapshot->commState = APP_NFC_SEOUL_COMM_OFF;
+    }
+    else
+    {
+        p_snapshot->commState = APP_NFC_SEOUL_COMM_ON;
+    }
 }
 
 static void App_NfcSeoulCopyMeterFields(AppNfcSeoulSnapshot_t *p_dst,
@@ -372,7 +380,10 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
             if (status == APP_STATUS_OK)
             {
                 App_NfcSeoulApplyRecordToSnapshot(p_snapshot, &record);
-                App_NfcSeoulUpdateLastGoodSnapshot(p_snapshot);
+                if ((record.flags & APP_METER_STORAGE_FLAG_READ_FAILED) == 0u)
+                {
+                    App_NfcSeoulUpdateLastGoodSnapshot(p_snapshot);
+                }
                 hasRecord = APP_TRUE;
             }
         }
@@ -381,7 +392,10 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
     if (g_appNfcSeoulLiveRecordValid == APP_TRUE)
     {
         App_NfcSeoulApplyRecordToSnapshot(p_snapshot, &g_appNfcSeoulLiveRecord);
-        App_NfcSeoulUpdateLastGoodSnapshot(p_snapshot);
+        if ((g_appNfcSeoulLiveRecord.flags & APP_METER_STORAGE_FLAG_READ_FAILED) == 0u)
+        {
+            App_NfcSeoulUpdateLastGoodSnapshot(p_snapshot);
+        }
         hasRecord = APP_TRUE;
     }
 
