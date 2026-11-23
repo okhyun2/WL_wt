@@ -19,6 +19,7 @@
 #include "app_comm_param.h"
 #include "app_aux.h"
 #include "app_selftest.h"
+#include "app_ertc.h"
 
 #define APP_NBIOT_AT_RAW_RX_DEBUG   APP_FALSE //TODO. debug:APP_TRUE, PRODUCT: APP_FALSE
 
@@ -10521,6 +10522,16 @@ AppStatus_t App_ClockSyncFromNbiot(const AppBc95Time_t *nbTime)
                  (unsigned)nbTime->dateTime.year,
                  (unsigned)nbTime->dateTime.month, (unsigned)nbTime->dateTime.day,
                  (unsigned)nbTime->dateTime.hour, (unsigned)nbTime->dateTime.minute, (unsigned)nbTime->dateTime.second);
+
+        /* [[ERTC-TIME]] 네트워크 동기 성공 -> eRTC 역기록(시드/드리프트 보정).
+         * 실패해도 내부 RTC는 유효하므로 무시하고 진행한다. */
+        {
+          AppDateTime_t ertcMirror = nbTime->dateTime;
+          if (App_ErtcWriteTime(&ertcMirror) != APP_STATUS_OK)
+          {
+            APP_LOGW("ERTC", "network time mirror to eRTC failed");
+          }
+        }
 
         App_FsmInvalidateRtcSchedules();
     }

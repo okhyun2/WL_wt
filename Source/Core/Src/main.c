@@ -253,6 +253,23 @@ int main(void)
     if (ertcStatus == APP_STATUS_OK)
     {
       (void)App_ErtcEnsureClkout32k();
+      /* [[ERTC-TIME]] eRTC가 살아있는 시각을 갖고 있으면 내부 RTC로 복사해
+       * 모든 스케줄/hold가 절대 시각 기반으로 동작하게 한다(정지 유심 포함).
+       * 무효(POR 후 미설정 등)면 후속 synthetic-base 패치 경로에서 폴백 처리된다. */
+      if (App_ErtcIsTimeValid() != 0u)
+      {
+        AppDateTime_t ertcNow;
+        if (App_ErtcReadTime(&ertcNow) == APP_STATUS_OK)
+        {
+          RTC_SetTime(ertcNow.year, ertcNow.month, ertcNow.day,
+                      ertcNow.hour, ertcNow.minute, ertcNow.second);
+          APP_LOGN("ERTC", "boot time restored from eRTC");
+        }
+      }
+      else
+      {
+        APP_LOGW("ERTC", "eRTC time invalid -> schedule base fallback pending");
+      }
     }
     else
     {

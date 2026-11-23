@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include "app_error.h"
+#include "app_clock.h"   /* AppDateTime_t */
 
 /**
  * @file    app_ertc.h
@@ -34,6 +35,14 @@ extern "C" {
 #define APP_ERTC_REG_EEDATA             (0x3Eu) /* EEPROM data */
 #define APP_ERTC_REG_EECMD              (0x3Fu) /* EEPROM command (11h = update all RAM->EEPROM) */
 
+/* [[ERTC-TIME]] RV-3032-C7 time registers (sec 4.3 App-Manual Rev 1.3):
+ * 00h Seconds, 01h Minutes, 02h Hours, 03h Functions(status bits masked on read),
+ * 04h Days(of week), 05h Days(of month), 06h Months, 07h Years - all BCD.
+ * bit7 of 03h is the century flag (CBIT): 0 = 2000s, 1 = 1900s. */
+#define APP_ERTC_REG_TIME_SECONDS      (0x00u)
+#define APP_ERTC_TIME_REGS             (8u)    /* 00h..07h */
+#define APP_ERTC_MIN_YEAR              (26u)   /* validity floor: 2000+YY >= 2026 */
+
 /**
  * @brief Probe eRTC presence on the I2C bus (address-only access).
  *
@@ -52,6 +61,35 @@ AppStatus_t App_ErtcProbe(void);
  * @return APP_STATUS_OK when 32.768kHz output is confirmed.
  */
 AppStatus_t App_ErtcEnsureClkout32k(void);
+
+/**
+ * @brief Read the eRTC time registers (00h..07h, BCD) into a datetime.
+ * @param[out] pDateTime  Decoded calendar time (year = 2000+YY).
+ * @return APP_STATUS_OK when the read and decode succeed.
+ */
+AppStatus_t App_ErtcReadTime(AppDateTime_t *pDateTime);
+
+/**
+ * @brief Write a datetime into the eRTC time registers (00h..07h, BCD).
+ *
+ *        One-shot seed from the network time sync path - the eRTC
+ *        calendar then runs autonomously from its TCXO.
+ *
+ * @param[in] pDateTime  Calendar time to store (year%100 is stored).
+ * @return APP_STATUS_OK when write + read-back verify succeed.
+ */
+AppStatus_t App_ErtcWriteTime(const AppDateTime_t *pDateTime);
+
+/**
+ * @brief Check whether the eRTC holds a plausible, running calendar time.
+ *
+ *        Reads the registers and validates ranges (month 1..12, day 1..31,
+ *        hour 0..23, min/sec 0..59, year >= 2000+APP_ERTC_MIN_YEAR).
+ *        A POR-fresh eRTC (2000-01-01) is rejected by the year floor.
+ *
+ * @return 1 when the eRTC time is usable, 0 otherwise.
+ */
+uint8_t App_ErtcIsTimeValid(void);
 
 #ifdef __cplusplus
 }
