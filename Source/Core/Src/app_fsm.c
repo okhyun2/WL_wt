@@ -162,12 +162,10 @@ typedef struct
     uint8_t phase;
     uint32_t holdUntilDateKey;
     uint32_t holdUntilMsOfDay;
-    uint32_t remainingWakeupSeconds;
 } AppFsmUsimHoldContext_t;
 
 #define APP_FSM_USIM_SUSPEND_HOLD_HOURS      (48u)
 #define APP_FSM_USIM_TERMINATED_HOLD_HOURS   (168u)
-#define APP_FSM_USIM_HOLD_WUT_MAX_SECONDS    (0x10000u)
 
 static AppFsmContext_t g_appFsmContext;
 static AppFsmMeterScheduleContext_t g_appFsmMeterSchedule;
@@ -3350,8 +3348,6 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
 {
     AppStatus_t status;
     uint32_t holdHours;
-    uint32_t holdSeconds;
-    uint32_t wakeupChunk;
     uint8_t hasHoldDeadline = APP_FALSE;
 
     if (phase == (uint8_t)APP_BC95_NET_PHASE_USIM_SUSPEND)
@@ -3414,21 +3410,15 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
         return APP_STATUS_OK;
     }
 
-    g_appFsmUsimHold.rtcValidMode = APP_FALSE;
-    holdSeconds = holdHours * 3600u;
-    g_appFsmUsimHold.remainingWakeupSeconds = holdSeconds;
-
-    wakeupChunk = (g_appFsmUsimHold.remainingWakeupSeconds > APP_FSM_USIM_HOLD_WUT_MAX_SECONDS) ?
-                  APP_FSM_USIM_HOLD_WUT_MAX_SECONDS : g_appFsmUsimHold.remainingWakeupSeconds;
-    status = App_SystemRequestShortRtcWakeup(wakeupChunk);
-    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    g_appFsmUsimHold.remainingWakeupSeconds -= wakeupChunk;
-
-    APP_LOGW("FSM", "[[UsimHold]] phase=%s RTC invalid -> block meter/service/mgmt tx %luh, first retry wake in %lus remaining=%lus",
+    /* [[SUSPEND-HOLD]] RTC 무효 시에도 기본 시각 세팅 경로가 항상 선행되므로
+     * (부팅 시 App_SystemInit 직후 eRTC 복원 또는 APP_DEFAULT_RTC_* 세팅),
+     * 구식 WUT 청크 재시도 스케줄링(요청 횟수로 hold 예산이 소진되는 이중
+     * 소진 결함 원인)은 제거한다. RTC 무효 도달은 하드웨어 이상 케이스뿐 -
+     * 이 경우 hold blocked만 유지하고, 주기 wake는 슬립 경로의 기존 WUT
+     * 폴백(1h)이 담당한다. 재wake 주기 정밀도는 포기(정지 유심 실용 영향 없음). */
+    APP_LOGW("FSM", "[[UsimHold]] phase=%s RTC invalid -> block meter/service/mgmt tx %luh (chunk retry removed, WUT fallback keeps periodic wake)",
              App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
-             (unsigned long)holdHours,
-             (unsigned long)wakeupChunk,
-             (unsigned long)g_appFsmUsimHold.remainingWakeupSeconds);
+             (unsigned long)holdHours);
     return APP_STATUS_OK;
 }
 
@@ -3438,7 +3428,6 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
     AppDateTime_t now;
     uint32_t nowDateKey;
     uint32_t nowMsOfDay;
-    uint32_t wakeupChunk;
 
     APP_RETURN_IF_FALSE(p_blocked != NULL, APP_STATUS_INVALID_PARAM);
     *p_blocked = APP_FALSE;
@@ -3483,25 +3472,12 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
         return APP_STATUS_OK;
     }
 
-    if (g_appFsmUsimHold.remainingWakeupSeconds > 0u)
-    {
-        wakeupChunk = (g_appFsmUsimHold.remainingWakeupSeconds > APP_FSM_USIM_HOLD_WUT_MAX_SECONDS) ?
-                      APP_FSM_USIM_HOLD_WUT_MAX_SECONDS : g_appFsmUsimHold.remainingWakeupSeconds;
-        status = App_SystemRequestShortRtcWakeup(wakeupChunk);
-        APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-        g_appFsmUsimHold.remainingWakeupSeconds -= wakeupChunk;
-        *p_blocked = APP_TRUE;
-
-        APP_LOGN("FSM", "[[UsimHold]] phase=%s RTC invalid -> skip meter/tx, next retry wake in %lus remaining=%lus",
-                 App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase),
-                 (unsigned long)wakeupChunk,
-                 (unsigned long)g_appFsmUsimHold.remainingWakeupSeconds);
-        return APP_STATUS_OK;
-    }
-
-    APP_LOGN("FSM", "[[UsimHold]] phase=%s hold expired -> allow meter/tx retry",
+    /* [[SUSPEND-HOLD]] 청크 재시도 경로 제거에 따라 RTC 무효 hold는 계속 blocked
+     * 상태를 유지한다(기존 "RTC lost -> keep blocked"와 동일 처리). 주기 wake는
+     * 슬립 경로의 WUT 폴백이 담당하며, 만료 판정은 다음 RTC 유효 부팅에서 수행. */
+    APP_LOGN("FSM", "[[UsimHold]] phase=%s RTC invalid -> keep meter/tx blocked (no chunk retry)",
              App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase));
-    App_FsmUsimHoldClear();
+    *p_blocked = APP_TRUE;
     return APP_STATUS_OK;
 }
 
