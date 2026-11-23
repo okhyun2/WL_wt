@@ -486,8 +486,10 @@ static AppStatus_t App_NfcSeoulBuildResponsePayload(uint8_t cmd2, uint8_t *p_pay
             }
             else
             {
-                snapshot.commState = APP_NFC_SEOUL_COMM_BUSY;
-                APP_LOGW("NFC", "Seoul realtime meter probe FAIL status=%d", (int)liveStatus);
+                /* 계량기 무응답(미연결 포함): COMM_OFF 로 응답하여 앱이
+                 * "계량기 미연결" 상태를 구분해 표시할 수 있도록 한다. */
+                snapshot.commState = APP_NFC_SEOUL_COMM_OFF;
+                APP_LOGW("NFC", "Seoul realtime meter probe FAIL status=%d (commState=OFF)", (int)liveStatus);
             }
         }
     }
