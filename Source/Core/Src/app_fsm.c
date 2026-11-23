@@ -3385,7 +3385,19 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             return APP_STATUS_OK;
         }
 
-        APP_LOGW("FSM", "[[UsimHold]] phase=%s RTC valid -> keep AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
+        /* [[SUSPEND-HOLD]] hold 기간 중 주기 미터 검침 wake(AlarmA)도 해제한다 -
+         * 검침값이 전송 불가한 상태에서 매시 wake+계량기 통신은 전류 낭비.
+         * hold 만료 후 스케줄 재계산 경로에서 AlarmA가 자동 재무장된다.
+         * 해제 실패 시에도 hold 자체는 진행한다(알람은 남지만 스킵 게이트가 보호). */
+        {
+            AppStatus_t disarmStatus = App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[[AlarmA(meter)]]");
+            if (disarmStatus != APP_STATUS_OK)
+            {
+                APP_LOGW("FSM", "[[UsimHold]] AlarmA disarm failed st=%ld -> keep armed (skip gate protects)", (long)disarmStatus);
+            }
+        }
+
+        APP_LOGW("FSM", "[[UsimHold]] phase=%s RTC valid -> disarm AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
                  App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
                  (unsigned long)holdHours,
                  (unsigned long)g_appFsmUsimHold.holdUntilDateKey,

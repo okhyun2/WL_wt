@@ -207,6 +207,7 @@ void App_SystemHandleRtcCallBack(void);
 void App_SystemHandleExtiCallBack(uint16_t GPIO_Pin);
 uint32_t App_SystemGetWakeSourceMask(void);
 uint32_t App_SystemGetPendingRtcAlarmFlags(void);
+AppStatus_t App_SystemRtcAlarmDisarm(uint32_t alarmId, const char *p_label); /* [[SUSPEND-HOLD]] AlarmA/B 해제 */
 uint32_t App_SystemConsumeRtcAlarmFlags(void);
 AppStatus_t App_SystemRequestShortRtcWakeup(uint32_t wakeupSeconds);
 const AppSystemContext_t *App_SystemGetContext(void);

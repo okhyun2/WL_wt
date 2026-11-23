@@ -559,6 +559,40 @@ static AppStatus_t App_SystemRtcConfigureWakeupTimer(uint32_t *pWakeupSeconds)
 #endif
 }
 
+/* [[SUSPEND-HOLD]] RTC 알람 해제 - 정지/해지 유심 hold 기간 중 불필요한
+ * 알람(주기 미터 검침 AlarmA 등)을 해제해 wake 자체를 막는다. 재무장은
+ * hold 해제 후 기존 스케줄 경로(슬립 진입 직전 Configure)에서 자동 수행된다. */
+AppStatus_t App_SystemRtcAlarmDisarm(uint32_t alarmId, const char *p_label)
+{
+    APP_RETURN_IF_FALSE((alarmId == RTC_ALARM_A) || (alarmId == RTC_ALARM_B), APP_STATUS_INVALID_PARAM);
+    APP_RETURN_IF_FALSE(p_label != NULL, APP_STATUS_INVALID_PARAM);
+
+    if (App_SystemRtcInitBase() != APP_STATUS_OK)
+    {
+        return APP_STATUS_INIT_FAILED;
+    }
+
+    if (HAL_RTC_DeactivateAlarm(&hrtc, alarmId) != HAL_OK)
+    {
+        APP_LOGW("RTC", "[[AlarmDisarm]] %s deactivate failed", p_label);
+        return APP_STATUS_INIT_FAILED;
+    }
+
+    if (alarmId == RTC_ALARM_A)
+    {
+        __HAL_RTC_ALARM_EXTI_CLEAR_FLAG();
+        __HAL_RTC_ALARM_CLEAR_FLAG(&hrtc, RTC_FLAG_ALRAF);
+    }
+    else
+    {
+        __HAL_RTC_ALARM_EXTI_CLEAR_FLAG();
+        __HAL_RTC_ALARM_CLEAR_FLAG(&hrtc, RTC_FLAG_ALRBF);
+    }
+
+    APP_LOGN("RTC", "[[AlarmDisarm]] %s disarmed (hold active)", p_label);
+    return APP_STATUS_OK;
+}
+
 static AppStatus_t App_SystemRtcConfigureAlarmInternal(const AppDateTime_t *p_dueTime,
                                                        uint32_t alarmId,
                                                        const char *p_label)
