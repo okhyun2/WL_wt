@@ -1247,6 +1247,42 @@ static void App_SystemRecoverNfcAfterWake(uint8_t standbyPrepareState)
     (void)standbyPrepareState;
 }
 
+/* [[SLEEP-SCHEDULE]] 날짜 넘김을 포함한 시각 차분용 스칼라(2000-01-01 기준 초).
+ * 종전 [[SleepSchedule]] 로그는 시/분/초만 써서 '일' 을 무시했다 - hold 로
+ * 48시간 뒤로 밀린 AlarmB 가 "+276s" 로 찍히는 오독의 원인이다.
+ * 윤년 규칙은 %4 로 근사한다(2000~2099 구간에서 정확). */
+static uint32_t App_SystemDateTimeToScalar(const AppDateTime_t *p_time)
+{
+    static const uint8_t kDaysInMonth[12] = { 31u, 28u, 31u, 30u, 31u, 30u, 31u, 31u, 30u, 31u, 30u, 31u };
+    uint32_t days = 0u;
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  leap;
+
+    leap = ((p_time->year % 4u) == 0u) ? 1u : 0u;
+
+    for (year = 2000u; year < p_time->year; year++)
+    {
+        days += (((year % 4u) == 0u) ? 366u : 365u);
+    }
+
+    for (month = 1u; month < p_time->month; month++)
+    {
+        days += kDaysInMonth[month - 1u];
+        if ((month == 2u) && (leap != 0u))
+        {
+            days += 1u;
+        }
+    }
+
+    days += (uint32_t)(p_time->day - 1u);
+
+    return (days * 86400u) +
+           ((uint32_t)p_time->hour * 3600u) +
+           ((uint32_t)p_time->minute * 60u) +
+           (uint32_t)p_time->second;
+}
+
 static AppStatus_t App_SystemEnterStopMode(void)
 {
     AppStatus_t status;
@@ -1264,13 +1300,41 @@ static AppStatus_t App_SystemEnterStopMode(void)
         AppDateTime_t txDue;
         uint8_t meterOk = (App_FsmGetNextMeterDueTime(&meterDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
         uint8_t txOk = (App_FsmGetNextTxDueTime(&txDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+        const char *meterState;
+        const char *txState;
+
+        /* [[SLEEP-SCHEDULE]] 이 줄은 "스케줄 due" 만 본다 - 실제 무장 여부는 무장 후에
+         * 찍히는 아래 [[SleepSchedule]] 줄이 담당한다. hold 중에는 AlarmA 가 해제되므로
+         * due 가 있어도 "ok" 로 적으면 무장된 것으로 오독된다. */
+        if (App_FsmUsimHoldIsActive() != 0u)
+        {
+            meterState = (meterOk == APP_TRUE) ? "hold-skip" : "not-armed";
+        }
+        else
+        {
+            meterState = (meterOk == APP_TRUE) ? "sched" : "not-armed";
+        }
+        txState = (txOk == APP_TRUE) ? "sched" : "not-armed";
+
+        /* hold 중에는 아래 무장 단계가 AlarmB 를 tx due 대신 hold 만료에 건다.
+         * 요약 줄이 실제 무장 시각과 어긋나지 않도록 여기서 같은 값을 쓴다. */
+        {
+            AppDateTime_t holdDue;
+            if ((App_FsmUsimHoldIsActive() != 0u) &&
+                (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+            {
+                txDue = holdDue;
+                txOk  = APP_TRUE;
+                txState = "hold-expiry";
+            }
+        }
 
         APP_LOGN("LP",
                  "[[StopEnter]] next wake: meter(A)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | tx(B)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu",
-                 (meterOk == APP_TRUE) ? "ok" : "not-armed",
+                 meterState,
                  (unsigned long)meterDue.year, (unsigned long)meterDue.month, (unsigned long)meterDue.day,
                  (unsigned long)meterDue.hour, (unsigned long)meterDue.minute, (unsigned long)meterDue.second,
-                 (txOk == APP_TRUE) ? "ok" : "not-armed",
+                 txState,
                  (unsigned long)txDue.year, (unsigned long)txDue.month, (unsigned long)txDue.day,
                  (unsigned long)txDue.hour, (unsigned long)txDue.minute, (unsigned long)txDue.second);
     }
@@ -1292,8 +1356,8 @@ static AppStatus_t App_SystemEnterStopMode(void)
     {
         uint8_t alarmAConfigured = APP_FALSE;
         uint8_t alarmBConfigured = APP_FALSE;
-        AppDateTime_t alarmADue;
-        AppDateTime_t alarmBDue;
+        AppDateTime_t alarmADue = {0};
+        AppDateTime_t alarmBDue = {0};
         uint8_t forcedShortConfigured = APP_FALSE;
         uint8_t allowPeriodicFallback = APP_FALSE;
         uint32_t wakeupSeconds = 0;
@@ -1327,7 +1391,39 @@ static AppStatus_t App_SystemEnterStopMode(void)
             }
         }
 
-        alarmBStatus = App_SystemRtcConfigureAlarmBForReporting(&alarmBConfigured, &alarmBDue);
+        /* [[SUSPEND-HOLD]] hold 중에는 attach/send 자체가 게이트로 막힌다.
+         * AlarmB 를 다음 tx due(≈2h)에 무장하면 48h 동안 약 22회 깨어나 hold 확인 후
+         * 다시 STOP 으로 들어가는 무효 wake 가 된다(전류 낭비). hold 만료 시각에만
+         * 1회 무장해 "48h sleep 후 attach 재시도" 스펙을 그대로 만족시킨다.
+         * RTC 무효 hold(절대 시각 없음)면 기존 경로를 그대로 쓴다(회귀 없음). */
+        {
+            AppDateTime_t holdDue;
+
+            if ((App_FsmUsimHoldIsActive() != 0u) &&
+                (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+            {
+                alarmBStatus = App_SystemRtcConfigureAlarmInternal(&holdDue, RTC_ALARM_B, "[[AlarmB(tx)]]");
+                if (alarmBStatus == APP_STATUS_OK)
+                {
+                    alarmBDue = holdDue;   /* 퓨즈 보정 반영된 실무장 시각 */
+                    alarmBConfigured = APP_TRUE;
+                    APP_LOGN("LP",
+                             "[[AlarmB(tx)]] hold-aware arm -> %04u-%02u-%02u %02u:%02u:%02u (hold expiry, single wake)",
+                             (unsigned int)holdDue.year, (unsigned int)holdDue.month, (unsigned int)holdDue.day,
+                             (unsigned int)holdDue.hour, (unsigned int)holdDue.minute, (unsigned int)holdDue.second);
+                }
+                else
+                {
+                    APP_LOGW("LP", "AlarmB hold-aware arm fail st=%ld -> fall back to tx due", (long)alarmBStatus);
+                    alarmBStatus = App_SystemRtcConfigureAlarmBForReporting(&alarmBConfigured, &alarmBDue);
+                }
+            }
+            else
+            {
+                alarmBStatus = App_SystemRtcConfigureAlarmBForReporting(&alarmBConfigured, &alarmBDue);
+            }
+        }
+
         if ((alarmBStatus != APP_STATUS_OK) && (alarmBStatus != APP_STATUS_NOT_INITIALIZED))
         {
             APP_LOGD("LP", "AlarmB cfg fail st=%ld", (long)alarmBStatus);
@@ -1345,23 +1441,22 @@ static AppStatus_t App_SystemEnterStopMode(void)
 
             if (RTC_GetTime(&now) == APP_STATUS_OK)
             {
-                nowSec = ((uint32_t)now.hour * 3600u) +
-                         ((uint32_t)now.minute * 60u) +
-                         (uint32_t)now.second;
-                aSec = ((uint32_t)alarmADue.hour * 3600u) +
-                       ((uint32_t)alarmADue.minute * 60u) +
-                       (uint32_t)alarmADue.second;
-                bSec = ((uint32_t)alarmBDue.hour * 3600u) +
-                       ((uint32_t)alarmBDue.minute * 60u) +
-                       (uint32_t)alarmBDue.second;
+                /* 날짜까지 반영한 차분. 시/분/초만 쓰면 일(day)이 무시되어
+                 * 48시간 뒤 알람이 "+276s" 처럼 하루 이내로 오독된다. */
+                nowSec = App_SystemDateTimeToScalar(&now);
+                aSec   = App_SystemDateTimeToScalar(&alarmADue);
+                bSec   = App_SystemDateTimeToScalar(&alarmBDue);
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%02u:%02u:%02u | next wake AlarmA(meter)=%02u:%02u:%02u (+%lus, %s) | AlarmB(tx)=%02u:%02u:%02u (+%lus, %s)",
+                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u:%02u:%02u (+%lus, %s) | AlarmB(tx)=%02u-%02u-%02u %02u:%02u:%02u (+%lus, %s)",
+                         (unsigned)now.year, (unsigned)now.month, (unsigned)now.day,
+
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
                          (unsigned)alarmADue.hour, (unsigned)alarmADue.minute, (unsigned)alarmADue.second,
-                         (unsigned long)((aSec > nowSec) ? (aSec - nowSec) : ((86400u + aSec) - nowSec)),
+                         (unsigned long)((aSec > nowSec) ? (aSec - nowSec) : 0u),
                          (alarmAConfigured == APP_TRUE) ? "armed" : "not-armed",
+                         (unsigned)alarmBDue.year, (unsigned)alarmBDue.month, (unsigned)alarmBDue.day,
                          (unsigned)alarmBDue.hour, (unsigned)alarmBDue.minute, (unsigned)alarmBDue.second,
-                         (unsigned long)((bSec > nowSec) ? (bSec - nowSec) : ((86400u + bSec) - nowSec)),
+                         (unsigned long)((bSec > nowSec) ? (bSec - nowSec) : 0u),
                          (alarmBConfigured == APP_TRUE) ? "armed" : "not-armed");
             }
         }

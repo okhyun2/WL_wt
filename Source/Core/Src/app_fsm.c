@@ -3344,6 +3344,23 @@ uint8_t App_FsmUsimHoldIsActive(void)
     return (g_appFsmUsimHold.active == APP_TRUE) ? 1u : 0u;
 }
 
+/* [[SUSPEND-HOLD]] hold 만료 시각 공개 조회 - 슬립 경로의 hold-aware AlarmB 무장용.
+ * rtcValidMode 가 아닌 hold(RTC 무효)는 절대 시각이 없으므로 NOT_INITIALIZED 를
+ * 반환하고, 호출자는 기존 무장 경로를 그대로 쓴다(동작 회귀 없음). */
+AppStatus_t App_FsmUsimHoldGetDeadline(AppDateTime_t *p_dueTime)
+{
+    APP_RETURN_IF_FALSE(p_dueTime != NULL, APP_STATUS_INVALID_PARAM);
+
+    if ((g_appFsmUsimHold.active != APP_TRUE) || (g_appFsmUsimHold.rtcValidMode != APP_TRUE))
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    return App_FsmScheduleComposeDateTime(g_appFsmUsimHold.holdUntilDateKey,
+                                          g_appFsmUsimHold.holdUntilMsOfDay,
+                                          p_dueTime);
+}
+
 static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
 {
     AppStatus_t status;
