@@ -1370,8 +1370,11 @@ static AppStatus_t App_SystemEnterStopMode(void)
             AppDateTime_t holdDue;
             if (App_FsmUsimHoldIsPermanent() != 0u)
             {
-                /* [[TERMINATED-HOLD]] 무기한 hold - 만료 wake 자체가 없다. */
-                txState = "hold-forever";
+                /* [[TERMINATED-HOLD]] 무기한 hold - 만료 wake 는 없지만 주기 WUT(1h)으로
+                 * 깨어나 게이트만 확인하고 다시 잠든다(외부 워치독 DONE 피드 겸용).
+                 * 실제 무장 초는 슬립 직전 [[WUT]] keepalive armed 줄에서 확인한다.
+                 * 종전 "hold-forever" 표기는 "영원히 안 깨어난다"로 오독되므로 정정. */
+                txState = "wut-keepalive";
                 txOk    = APP_FALSE;
             }
             else if ((App_FsmUsimHoldIsActive() != 0u) &&
@@ -1551,6 +1554,15 @@ static AppStatus_t App_SystemEnterStopMode(void)
             }
         }
 
+        /* [[TERMINATED-KEEPALIVE]] 위 [[SleepSchedule]] 줄은 알람만 본다. 해지 무기한
+         * hold 는 알람이 둘 다 해제되므로 (+n/a, not-armed) 로만 보여 "영원히 안 깨어난다"로
+         * 오독된다. 실제로는 주기 WUT 으로 깨어나므로 그 사실을 notice 로 남긴다. */
+        if (App_FsmUsimHoldIsPermanent() != 0u)
+        {
+            APP_LOGN("RTC", "[[SleepSchedule]] terminated hold: alarms off, next wake via WUT keepalive (~%lus, EWDT feed)",
+                     (unsigned long)((APP_RTC_WAKEUP_PERIOD_MS + 999u) / 1000u));
+        }
+
         if (forcedWakeupSeconds > 0u)
         {
             status = App_SystemRtcConfigureWakeupTimerSeconds(forcedWakeupSeconds, &wakeupSeconds);
@@ -1587,8 +1599,8 @@ static AppStatus_t App_SystemEnterStopMode(void)
          * attach/send 는 게이트가 차단하므로 망접속 이력은 0회다. */
         if (App_FsmUsimHoldIsPermanent() != 0u)
         {
+            /* 실제 무장 초는 아래 fallback 분기에서 성공 후 notice 로 남긴다. */
             allowPeriodicFallback = APP_TRUE;
-            APP_LOGN("LP", "[[WUT]] terminated hold -> periodic keepalive ON (EWDT feed only, no attach)");
         }
 
         if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
@@ -1621,6 +1633,18 @@ static AppStatus_t App_SystemEnterStopMode(void)
             }
 
             APP_LOGD("RTC", "STOP periodic fallback:%ds", wakeupSeconds);
+
+            /* [[TERMINATED-KEEPALIVE]] 실무장 초를 notice 로 남긴다.
+             * 외부 워치독 TPL5010 은 REXT=150k 로 tIP≈5400s(90분) 이고 WAKE 핀이
+             * 미연결이라, 이 WUT 이 DONE(PB5) 을 먹이는 유일한 수단이다.
+             * 여기 찍히는 초가 5400 에 근접하거나 넘으면 EWDT 리셋 위험이다. */
+            if (App_FsmUsimHoldIsPermanent() != 0u)
+            {
+                long marginSec = 5400L - (long)wakeupSeconds;
+                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (TPL5010 tIP~5400s, margin %lds)%s",
+                         (unsigned long)wakeupSeconds, marginSec,
+                         (marginSec <= 0L) ? " ** DANGER: tIP exceeded **" : "");
+            }
         }
         else
         {
