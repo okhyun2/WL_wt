@@ -41,7 +41,9 @@ void App_CommLadderReset(void);
 AppCommSignalState_t  App_CommGetSignalState(void);
 AppCommSuccessState_t App_CommGetSuccessState(void);
 void App_CommParamRecompose(void);
-void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality, int16_t csqRssiDbm, uint8_t noCellAfterProbe);
+/* simRejected=1 이면 USIM 정지/해지로 인한 abort 이므로 리포트 주기 사다리를 올리지 않는다. */
+void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality, int16_t csqRssiDbm,
+                              uint8_t noCellAfterProbe, uint8_t simRejected);
 void App_CommApplyServiceSessionCost(const AppCommServiceSessionMetrics_t *p_metrics);
 uint8_t App_CommIsExtremeWeak(void);
 uint8_t App_CommShouldAbortRemainingServerTx(void);

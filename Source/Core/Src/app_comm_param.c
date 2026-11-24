@@ -222,7 +222,8 @@ void App_CommLadderOnServiceResult(uint8_t allFailed)
 
 void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality,
                               int16_t csqRssiDbm,
-                              uint8_t noCellAfterProbe)
+                              uint8_t noCellAfterProbe,
+                              uint8_t simRejected)
 {
     AppBc95Quality_t pseudoQuality;
     uint8_t haveQuality = APP_FALSE;
@@ -262,7 +263,19 @@ void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality,
      * service all-failed와 유사하게 cost/downshift에 반영한다.
      */
     App_CommSuccessUpdate(0u, APP_TRUE);
-    App_CommLadderOnServiceResult(APP_TRUE);   /* abort도 약전계 세션 완료로 사다리 반영 */
+
+    /* [SIM-REJECT-LADDER] USIM 정지/해지는 전계 문제가 아니다.
+     * 여기서 사다리를 올리면 유심을 정상으로 되돌려도 6h/12h/24h 주기가 EEPROM 에 남아
+     * 다음 서비스 성공 전까지 늘어난 주기로 동작한다. 거부 세션은 사다리에서 제외한다. */
+    if (simRejected != APP_FALSE)
+    {
+        APP_LOGN("COMM", "[[CommLadder]] USIM rejected session -> ladder unchanged (%uh, not a weak-signal case)",
+                 (unsigned)app_comm_ladder_weak_hours());
+    }
+    else
+    {
+        App_CommLadderOnServiceResult(APP_TRUE);   /* abort도 약전계 세션 완료로 사다리 반영 */
+    }
     App_CommParamRecompose();
 
     APP_LOGD("COMM", "pre-attach abort applied: csq=%d noCell=%u signal=%s success=%s cost=%u extremeWeak=%u abort=%u",

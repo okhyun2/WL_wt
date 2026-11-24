@@ -1061,6 +1061,34 @@ AppStatus_t App_SimIdentityGuardCheck(void)
         APP_LOGW("SIMG", "[[SimGuard]] device config re-save FAILED (fingerprint not stored)");
     }
 
+    /* [SIM-GUARD-OPTS-SEED] 방금 비운 검침 옵션을 기본값으로 즉시 다시 채워 저장한다.
+     *
+     * 왜 필요한가: Clear 이후 옵션 슬롯이 무효 상태로 남으면, 다음 부팅의
+     * STORAGE_INIT(App_FSM_STATE_STORAGE_INIT) 이 USIM 판독 전에 Load()->SetDefaults()
+     * 결과를 저장해 "46 FF FF FF FF" 가 EEPROM 에 한 번 들어간다. 그러다 같은 부팅의
+     * 뒤쪽 Load 에서 rebuild 가 이를 복구한다(실측 2026-11-24: 유심 교체 2회차 부팅에서
+     * rebuild + persist 1회 발생, 3회차엔 미발생).
+     * 여기서 미리 채우면 그 중간 FF 상태가 사라지고, USIM serial 이 이미 확보된
+     * 상태(정지/해지 유심도 force read 로 ICCID/Serial 확보됨)라 일련번호도 정상값으로
+     * 처음부터 저장된다. */
+    {
+        AppMeterServerFormatOptions_t seededOpt;
+        AppStatus_t seedLoadStatus = App_MeterServerOptionsLoad(&seededOpt);   /* 비어 있으므로 SetDefaults 적용 */
+
+        if (App_MeterServerOptionsSave(&seededOpt) != APP_STATUS_OK)
+        {
+            APP_LOGW("SIMG", "[[SimGuard]] options reseed save FAILED (load=%d) -> next boot will seed",
+                     (int)seedLoadStatus);
+        }
+        else
+        {
+            APP_LOGN("SIMG", "[[SimGuard]] options reseeded with defaults (serial %02X %02X %02X %02X %02X)",
+                     (unsigned)seededOpt.deviceSerialBcd[0], (unsigned)seededOpt.deviceSerialBcd[1],
+                     (unsigned)seededOpt.deviceSerialBcd[2], (unsigned)seededOpt.deviceSerialBcd[3],
+                     (unsigned)seededOpt.deviceSerialBcd[4]);
+        }
+    }
+
     APP_LOGN("SIMG", "[[SimGuard]] purge done (kept logLevel=%u linkType=%u)",
              (unsigned)preservedLogLevel, (unsigned)preservedLinkType);
     return APP_STATUS_NOT_INITIALIZED;

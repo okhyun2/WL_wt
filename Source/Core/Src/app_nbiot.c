@@ -1342,6 +1342,42 @@ static void App_NbiotPreAttachAbortDefer(AppNbiotPreAttachAbortPending_t *p_pend
 }
 
 /* 최종 실패 시에만 학습 모듈(cost/badStreak/extremeWeak/nightOnly)에 1회 반영 */
+/* [SIM-REJECT-LADDER] 마지막 attach 거부가 "USIM 정지/해지" 때문인지 보관한다.
+ * 유심 거부(rejectCause 8/19/...)는 전계 약화가 아니므로, 이를 근거로 리포트 주기
+ * 사다리(2..24h)를 올리면 정상 유심으로 되돌아온 뒤에도 6h/12h 같은 늘어난 주기가
+ * EEPROM 에 남는다(실측 2026-11-24 해지 유심 2회차: [[CommLadder]] weak session done ->
+ * report period 6h 가 OptionsUpdate 로 저장되어 3회차 부팅이 6h 로 시작).
+ * 0 = 이번 세션에 USIM 거부 없음. */
+static uint16_t s_appNbiotSimRejectCause = 0u;
+
+static uint8_t App_NbiotIsSimRejectCause(uint16_t cause)
+{
+    return (uint8_t)(((cause == (uint16_t)APP_NBIOT_REJECT_CAUSE_SUSPEND) ||
+                      (cause == (uint16_t)APP_NBIOT_REJECT_CAUSE_TERMINATED_1) ||
+                      (cause == (uint16_t)APP_NBIOT_REJECT_CAUSE_TERMINATED_2) ||
+                      (cause == (uint16_t)APP_NBIOT_REJECT_CAUSE_TERMINATED_3)) ? 1u : 0u);
+}
+
+/* [SIM-PHASE-LOG] 최종 실패 로그용 phase 보정.
+ * camp probe 로 조기 종료되는 경로(apply deferred abort)에서는 CEREG 조회가
+ * not_registered 로 끝나 netStatus.phase 가 init 으로 남는다. 그런데 실제 거부 사유는
+ * 이미 CEER 로 확정된 USIM 정지/해지다(실측 2026-11-24 해지 유심 3회차:
+ * "[[Actach]] fail ... phase=init" 인데 바로 다음 줄이 rejectCause=8 terminated).
+ * 판정/동작은 바꾸지 않고 로그의 phase 만 실제 사유로 표기한다. */
+static AppBc95NetPhase_t App_NbiotResolveNetPhaseForLog(AppBc95NetPhase_t phase)
+{
+    if (phase != APP_BC95_NET_PHASE_INIT) { return phase; }
+    if (s_appNbiotSimRejectCause == (uint16_t)APP_NBIOT_REJECT_CAUSE_SUSPEND)
+    {
+        return APP_BC95_NET_PHASE_USIM_SUSPEND;
+    }
+    if (App_NbiotIsSimRejectCause(s_appNbiotSimRejectCause) != 0u)
+    {
+        return APP_BC95_NET_PHASE_USIM_TERMINATED;
+    }
+    return phase;
+}
+
 static void App_NbiotPreAttachAbortFlush(AppNbiotPreAttachAbortPending_t *p_pending)
 {
     if ((p_pending == NULL) || (p_pending->pending != APP_TRUE)) { return; }
@@ -1355,7 +1391,8 @@ static void App_NbiotPreAttachAbortFlush(AppNbiotPreAttachAbortPending_t *p_pend
     App_CommOnPreAttachAbort(
         (p_pending->qualityValid == APP_TRUE) ? &p_pending->quality : NULL,
         p_pending->rssiDbm,
-        p_pending->noCell);
+        p_pending->noCell,
+        App_NbiotIsSimRejectCause(s_appNbiotSimRejectCause));   /* [SIM-REJECT-LADDER] */
 
     p_pending->pending = APP_FALSE;
 }
@@ -6170,6 +6207,7 @@ AppStatus_t App_Bc95AtWaitForNetwork(uint32_t totalTimeoutMs, AppBc95NetStatus_t
 
             if (snapshot.phase == APP_BC95_NET_PHASE_USIM_SUSPEND)
             {
+                s_appNbiotSimRejectCause = snapshot.rejectCause;   /* [SIM-REJECT-LADDER] */
                 APP_LOGE("NBIOT", APP_NBIOT_REPORT_LOG_ATTACH
                     " USIM suspended by network (rejectCause=%u)",
                          (unsigned)snapshot.rejectCause);
@@ -6179,6 +6217,7 @@ AppStatus_t App_Bc95AtWaitForNetwork(uint32_t totalTimeoutMs, AppBc95NetStatus_t
 
             if (snapshot.phase == APP_BC95_NET_PHASE_USIM_TERMINATED)
             {
+                s_appNbiotSimRejectCause = snapshot.rejectCause;   /* [SIM-REJECT-LADDER] */
                 APP_LOGE("NBIOT", APP_NBIOT_REPORT_LOG_ATTACH
                     " USIM terminated by network (rejectCause=%u)",
                          (unsigned)snapshot.rejectCause);
@@ -10986,6 +11025,7 @@ AppStatus_t App_NBIoTCarrierAttachMandatory(void)
     g_appNbiotCarrierContext.attachStartTick = HAL_GetTick();
     /* [ATTACH-ONE] 이전 세션의 실측값이 남지 않도록 초기화한다. */
     g_appNbiotCarrierContext.attachElapsedMs = 0u;
+    s_appNbiotSimRejectCause = 0u;   /* [SIM-REJECT-LADDER] 이번 세션 거부 없음으로 시작 */
     g_appNbiotCarrierContext.attachState = APP_NBIOT_ATTACH_STATE_BOOT_WAIT;
     g_appNbiotCarrierContext.powerOffState = APP_NBIOT_POWEROFF_STATE_IDLE;
     g_appNbiotCarrierContext.lastResetType = APP_NBIOT_CARRIER_RESET_NONE;
@@ -11158,7 +11198,7 @@ attach_finalize:
                  " fail attempt=%u status=%d phase=%s CEREG=%s CGATT=%u ip=%s specialWake=%u",
                  (unsigned)g_appNbiotCarrierContext.attachAttemptCount,
                  (int)status,
-                 App_Bc95AtGetNetPhaseString(netStatus.phase),
+                 App_Bc95AtGetNetPhaseString(App_NbiotResolveNetPhaseForLog(netStatus.phase)),
                  App_Bc95AtGetCeregStatString(netStatus.ceregStat),
                  (unsigned)netStatus.cgattState,
                  netStatus.ipAddr,
