@@ -7,6 +7,7 @@
 #include "app_build_config.h"
 #include "app_meter_storage.h"
 #include "app_log.h"
+#include "app_aux.h"    /* [[BATT-MEAS]] Battery_ReadVoltage_Averaged_mV */
 
 #define APP_METER_SERVER_FORMAT_FIXED_LORA_QUALITY_BYTES   (2u)
 #define APP_METER_SERVER_FORMAT_FIXED_NBIOT_QUALITY_BYTES  (10u)
@@ -226,6 +227,37 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
     return APP_STATUS_OK;
 }
 
+/* [DEV-SERIAL-LOG-ONCE] 일련번호 NOTICE 로그를 "값이 바뀔 때 1회"로 제한한다.
+ * BuildDeviceSerialBcd 는 SetDefaults()/OptionsLoad() 마다 호출되므로 매번 찍으면
+ * 한 세션에 40줄 이상이 DevSerial 로 도배되어 다른 로그를 가린다
+ * (실측 2026-11-24: code+usim 29회 + rebuild 4회 + keep 4회 + not-ready 반복).
+ * 값이 같으면 침묵하므로 정상 부팅에서는 "USIM 확보 전(FF) 1회 + 확보 후(실값) 1회"만 남는다. */
+static uint8_t s_appDevSerialLoggedValid = APP_FALSE;
+static uint8_t s_appDevSerialLogged[5];
+/* [DEV-SERIAL-ONCE] USIM 미확보 경고 전용 플래그.
+ * LogDeviceSerialOnce() 는 USIM 확보 시에만 호출되므로 위 플래그는 not-ready 구간에서
+ * 계속 FALSE 로 남는다 -> 0029 의 가드가 무력화되어 같은 경고가 부팅당 5회 반복됐다
+ * (실측 2026-11-24 16:22 로그: code-only 3쌍 + 2쌍). 별도 플래그로 1회만 남긴다.
+ * static 이므로 전원 사이클마다 자동 초기화된다(= 부팅당 1회). */
+static uint8_t s_appDevSerialNotReadyLogged = APP_FALSE;
+ 
+static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialBcd[5], const char *p_simSerial)
+{
+    if ((s_appDevSerialLoggedValid == APP_TRUE) &&
+        (memcmp(s_appDevSerialLogged, serialBcd, 5u) == 0))
+    {
+        return;
+    }
+
+    (void)memcpy(s_appDevSerialLogged, serialBcd, 5u);
+    s_appDevSerialLoggedValid = APP_TRUE;
+
+    APP_LOGN("FMT", "[[DevSerial]] %02X %02X %02X %02X %02X (code+usim %s)",
+             (unsigned)serialBcd[0], (unsigned)serialBcd[1], (unsigned)serialBcd[2],
+             (unsigned)serialBcd[3], (unsigned)serialBcd[4],
+             (p_simSerial != NULL) ? p_simSerial : "(not ready)");
+}
+
 /* [[DEV-SERIAL]] 단말기 일련번호(5B BCD) 생성.
  *   byte0   = 장치코드 (APP_POLICY_DEFAULT_DEVICE_CODE_BCD, BCD 2자리)
  *   byte1~4 = USIM serial 8자리 → BCD 4바이트 (예: "12345678" -> 0x12 0x34 0x56 0x78)
@@ -252,8 +284,12 @@ void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5])
 
     if (App_NBIoTGetSimSerial(simSerial, sizeof(simSerial)) != APP_TRUE)
     {
-        APP_LOGW("FMT", "deviceSerial: USIM serial not ready -> code only (0x%02X FF FF FF FF)",
-                 (unsigned)serialBcd[0]);
+        if (s_appDevSerialNotReadyLogged == APP_FALSE)
+        {
+            s_appDevSerialNotReadyLogged = APP_TRUE;
+            APP_LOGW("FMT", "deviceSerial: USIM serial not ready -> code only (0x%02X FF FF FF FF)",
+                     (unsigned)serialBcd[0]);
+        }
         return;
     }
 
@@ -274,9 +310,64 @@ void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5])
                                        ((uint8_t)(lo - (uint8_t)'0')));
     }
 
-    APP_LOGD("FMT", "deviceSerial=%02X %02X %02X %02X %02X (code+usim %s)",
-             (unsigned)serialBcd[0], (unsigned)serialBcd[1], (unsigned)serialBcd[2],
-             (unsigned)serialBcd[3], (unsigned)serialBcd[4], simSerial);
+    App_MeterServerLogDeviceSerialOnce(serialBcd, simSerial);
+}
+
+/* [BATT-MEAS] 단말 배터리 전압(0.1V 단위) 실측.
+ * 종전에는 SetDefaults 가 volt=36(3.6V) 고정값을 넣어, 실제 측정값(예: vb=3606mV)과
+ * 무관하게 서버에는 항상 3.6V/정상으로 보고됐다(실측 2026-11-24: 자가진단 3606mV,
+ * 서버 화면 3.6V 고정). ADC 실패/미준비 구간에서만 종전 고정값으로 폴백한다.
+ * SetDefaults 는 패킷 빌드마다 호출되므로 ADC 반복 측정(HAL_Delay 포함)을 피하려고
+ * 측정값을 60초 캐시한다. */
+#define APP_METER_SERVER_BATTERY_VOLT_FALLBACK_X10   (36u)
+#define APP_METER_SERVER_BATTERY_VOLT_MAX_X10        (63u)      /* 6bit 필드 상한 */
+#define APP_METER_SERVER_BATTERY_CACHE_MS            (60000u)
+
+static uint8_t  s_meterServerBattVoltX10 = (uint8_t)APP_METER_SERVER_BATTERY_VOLT_FALLBACK_X10;
+static uint32_t s_meterServerBattTickMs  = 0u;
+static uint8_t  s_meterServerBattValid   = APP_FALSE;
+static uint8_t  s_meterServerBattLogged  = APP_FALSE;
+
+static uint8_t App_MeterServerReadBatteryVoltX10(void)
+{
+    uint32_t nowMs = HAL_GetTick();
+    uint32_t vbatMv = 0u;
+    uint32_t voltX10;
+
+    if ((s_meterServerBattValid == APP_TRUE) &&
+        ((uint32_t)(nowMs - s_meterServerBattTickMs) < (uint32_t)APP_METER_SERVER_BATTERY_CACHE_MS))
+    {
+        return s_meterServerBattVoltX10;
+    }
+
+    if (Battery_ReadVoltage_Averaged_mV(NULL, NULL, NULL, &vbatMv) != HAL_OK)
+    {
+        /* ADC 미준비/측정 실패 - 종전 고정값 유지(캐시 갱신 안 함 -> 다음 호출 재시도) */
+        return (uint8_t)APP_METER_SERVER_BATTERY_VOLT_FALLBACK_X10;
+    }
+
+    voltX10 = (vbatMv + 50u) / 100u;
+    if (voltX10 > (uint32_t)APP_METER_SERVER_BATTERY_VOLT_MAX_X10)
+    {
+        voltX10 = (uint32_t)APP_METER_SERVER_BATTERY_VOLT_MAX_X10;
+    }
+
+    s_meterServerBattTickMs  = nowMs;
+    s_meterServerBattValid   = APP_TRUE;
+
+    /* [BATT-LOAD] 첫 측정은 값이 종전 고정값과 같아도 1회 남긴다(실측 경로가 실제로 도는지
+     * 로그로 확인할 수 있어야 한다 - 36->36 이면 침묵해서 패치 탑재 여부를 판별할 수 없었다).
+     * 이후에는 값이 바뀔 때만 기록해 60초 캐시 만료마다 도배되는 것을 막는다. */
+    if ((s_meterServerBattLogged == APP_FALSE) || ((uint8_t)voltX10 != s_meterServerBattVoltX10))
+    {
+        s_meterServerBattLogged = APP_TRUE;
+        APP_LOGN("FMT", "[[BattMeas]] terminal battery=%u.%uV (prev %u.%uV, vbat=%lumV)",
+                 (unsigned)(voltX10 / 10u), (unsigned)(voltX10 % 10u),
+                 (unsigned)(s_meterServerBattVoltX10 / 10u), (unsigned)(s_meterServerBattVoltX10 % 10u),
+                 (unsigned long)vbatMv);
+    }
+    s_meterServerBattVoltX10 = (uint8_t)voltX10;
+    return s_meterServerBattVoltX10;
 }
 
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
@@ -300,7 +391,8 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->firmwareVersion[1] = (uint8_t)APP_FW_VERSION_MINOR;
 
     p_options->terminalBattery.b.alarm = 0;
-    p_options->terminalBattery.b.volt = 36; //volt * 10
+    /* [BATT-MEAS] 고정 36 대신 ADC 실측값(0.1V). 실패 시 36 폴백. */
+    p_options->terminalBattery.b.volt = App_MeterServerReadBatteryVoltX10();
 
     p_options->meteringPeriodHours = (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
     p_options->reportingPeriodHours = (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
@@ -750,6 +842,59 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
     }
 
     APP_RETURN_IF_FALSE(App_MeterServerOptionsValidate(p_options) == APP_STATUS_OK, APP_STATUS_INVALID_PARAM);
+
+    /* [DEV-SERIAL] deviceSerialBcd 는 장치코드 + USIM ICCID 파생값이므로 EEPROM 값을 신뢰하지 않는다.
+     * 이 필드는 OptionsSave() 가 옵션 구조체 전체를 저장할 때 함께 기록되므로, USIM serial 확보
+     * 이전 시점(부팅 초기/모뎀 전)에 한 번이라도 저장되면 "46 FF FF FF FF" 가 EEPROM 에 고정되고
+     * found=TRUE 경로에서는 SetDefaults() 가 다시 불리지 않아 영구히 복구되지 않는다.
+     * 실측 2026-11-24: 패킷 빌드 경로(app_nbiot)는 SetDefaults() 없이 Load() 만 호출하므로
+     * 서버에는 계속 장치코드만("46") 실렸고, 로그의 USIM serial(02132125)과 모순됐다.
+     * USIM serial 이 확보된 경우에만 EEPROM 값을 덮어쓴다(미확보 시 기존 값 유지). */
+    {
+        uint8_t freshSerial[5];
+        uint8_t freshValid;
+
+        App_MeterServerBuildDeviceSerialBcd(freshSerial);
+        freshValid = (uint8_t)(((freshSerial[1] != 0xFFu) || (freshSerial[2] != 0xFFu) ||
+                                (freshSerial[3] != 0xFFu) || (freshSerial[4] != 0xFFu)) ? 1u : 0u);
+
+        if (freshValid != 0u)
+        {
+            if (memcmp(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial)) != 0)
+            {
+                APP_LOGN("FMT", "[[DevSerial]] rebuild %02X %02X %02X %02X %02X (eeprom %02X %02X %02X %02X %02X)",
+                         (unsigned)freshSerial[0], (unsigned)freshSerial[1],
+                         (unsigned)freshSerial[2], (unsigned)freshSerial[3],
+                         (unsigned)freshSerial[4],
+                         (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
+                         (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
+                         (unsigned)p_options->deviceSerialBcd[4]);
+                (void)memcpy(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial));
+            }
+        }
+        else if (s_appDevSerialNotReadyLogged == APP_FALSE)
+        {
+            s_appDevSerialNotReadyLogged = APP_TRUE;
+            /* USIM 확보 전에는 매 Load 마다 같은 경고가 반복되므로 최초 1회만 남긴다. */
+            APP_LOGW("FMT", "[[DevSerial]] USIM serial not ready -> keep eeprom %02X %02X %02X %02X %02X",
+                     (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
+                     (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
+                     (unsigned)p_options->deviceSerialBcd[4]);
+        }
+    }
+
+    /* [BATT-LOAD] terminalBattery.volt 도 deviceSerialBcd 와 같은 문제였다.
+     * SetDefaults() 에만 실측값을 넣어 두면 found=TRUE 경로에서는 영원히 실행되지 않아,
+     * EEPROM 에 굳은 36(3.6V) 이 계속 전송된다 - 실측 2026-11-24 로그에 [[BattMeas]] 가
+     * 한 번도 없고 서버 화면도 3.6V 고정이었다(SetDefaults 미호출의 증거).
+     * 배터리 전압은 저장 대상이 아니라 "측정 시점 값" 이므로 Load 시점에 매번 갱신한다.
+     * alarm 비트는 임계 기준이 확정되지 않아 손대지 않는다(기존 값 유지). */
+    {
+        uint8_t measuredVoltX10 = App_MeterServerReadBatteryVoltX10();
+
+        p_options->terminalBattery.b.volt = (uint8_t)(measuredVoltX10 & 0x3Fu);
+    }
+
     return APP_STATUS_OK;
 }
 

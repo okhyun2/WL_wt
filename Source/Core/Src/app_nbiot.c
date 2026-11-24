@@ -3224,6 +3224,18 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             break;   /* 도달하지 않음(방어) */
 
         case APP_DL_CMD_PERIOD:
+        {
+            /* [PERIOD-0] 서버 규격 6.6 의 payload 0 은 "해당 주기 변경 없음" 이다
+             * (서버 VALID_PERIODS=[0,1,2,3,4,6,12], 주석 "0 = 변경 없음").
+             * 종전 코드는 0 을 그대로 구조체에 대입했고 App_MeterServerOptionsValidate 가
+             * 0 을 미지원으로 보고 APP_POLICY_DEFAULT_METERING_PERIOD_HOURS(1h) 로 폴백시켰다
+             * -> 운용 6h 단말이 서버의 "변경 없음" 프레임 한 번에 1h 로 조용히 리셋됐다.
+             * 실측 2026-11-24: DL 로그는 "applied meter=0h report=0h (saved)" 로 찍혀
+             * 실제 저장값(1h)과도 달랐다 - Save() 가 내부 복사본만 정규화하기 때문이다.
+             * 조치: 0 은 대입하지 않고 기존 값 유지, 미지원 값도 기존 값 유지(1h 리셋 방지),
+             *       실제 변경이 없으면 EEPROM 쓰기를 생략한다. */
+            uint8_t periodChanged = 0u;
+
             if (len < 6u)
             {
                 APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) payload short (len=%u) -> ignore", (unsigned)len);
@@ -3235,12 +3247,53 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
                 APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) options load fail (%d) -> ignore", (int)optStatus);
                 break;
             }
-            opt.meteringPeriodHours = p_frame[3];   /* 측정 주기(h) */
-            opt.reportingPeriodHours = p_frame[4];  /* 보고 주기(h) */
+            if (p_frame[3] != 0u)   /* 측정 주기(h) : 0 = 변경 없음 */
+            {
+                if (App_MeterServerOptionsIsPeriodSupported(p_frame[3]) == APP_TRUE)
+                {
+                    if (opt.meteringPeriodHours != p_frame[3])
+                    {
+                        opt.meteringPeriodHours = p_frame[3];
+                        periodChanged = 1u;
+                    }
+                }
+                else
+                {
+                    APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) meter %uh unsupported -> keep %uh",
+                             (unsigned)p_frame[3], (unsigned)opt.meteringPeriodHours);
+                }
+            }
+            if (p_frame[4] != 0u)   /* 보고 주기(h) : 0 = 변경 없음 */
+            {
+                if (App_MeterServerOptionsIsPeriodSupported(p_frame[4]) == APP_TRUE)
+                {
+                    if (opt.reportingPeriodHours != p_frame[4])
+                    {
+                        opt.reportingPeriodHours = p_frame[4];
+                        periodChanged = 1u;
+                    }
+                }
+                else
+                {
+                    APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) report %uh unsupported -> keep %uh",
+                             (unsigned)p_frame[4], (unsigned)opt.reportingPeriodHours);
+                }
+            }
+            if (periodChanged == 0u)
+            {
+                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) no change (req m=%uh r=%uh, cur m=%uh r=%uh) -> skip save",
+                         (unsigned)p_frame[3], (unsigned)p_frame[4],
+                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
+                break;
+            }
+            /* 저장 전에 정규화해 로그가 실제 저장값과 일치하도록 한다(보고주기 축소 시
+             * 분산 간격 클램프 등 포함). Save() 내부에서도 동일하게 정규화된다. */
+            (void)App_MeterServerOptionsValidate(&opt);
             if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh (saved)",
-                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
+                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh spread=%uh (saved)",
+                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours,
+                         (unsigned)opt.reportingSpreadHours);
             }
             else
             {
@@ -3248,6 +3301,7 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
                          (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
             }
             break;
+        }
 
         case APP_DL_CMD_SPREAD:
             if (len < 5u)
@@ -9618,12 +9672,15 @@ static AppStatus_t App_Bc95AtWaitUdpAck(int32_t socketId, uint32_t timeoutMs, ui
                                                                    (uint16_t)(frameLen + 3u),
                                                                    &frameCmd) == APP_STATUS_OK)
                                         {
-                                            if (servicePath == APP_TRUE)
-                                            {
-                                                App_DlAckCountFrame(&p_scan[scanStart],
-                                                                    (uint16_t)(frameLen + 3u),
-                                                                    APP_TRUE);
-                                            }
+                                            /* [DL-ACK-COUNT] mgmt 경로도 cmd별 카운트를 누적한다.
+                                             * 종전에는 service 경로만 계수해서 mgmt ACK 을 정상 수신하고도
+                                             * "[[DlCmd]] ack(6.8) ... count=0" 으로 찍혀 미수신처럼 보였다
+                                             * (실측 2026-11-24: ack 수신 로그 직후 count=0).
+                                             * service 총계(s_appNbiotServiceAppAckCount)는 함수 내부에서
+                                             * isServicePath 로 분기하므로 mgmt 호출은 service 통계를 바꾸지 않는다. */
+                                            App_DlAckCountFrame(&p_scan[scanStart],
+                                                                (uint16_t)(frameLen + 3u),
+                                                                servicePath);
                                             App_DlCmdExecute(&p_scan[scanStart],
                                                              (uint16_t)(frameLen + 3u),
                                                              servicePath);
