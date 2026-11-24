@@ -112,6 +112,8 @@ uint8_t App_FsmUsimHoldIsPermanent(void);
 /* [[SUSPEND-HOLD]] hold 만료 시각(절대). 슬립 경로가 AlarmB 를 hold 만료에만
  * 무장할 때 사용한다. hold 비활성 또는 RTC 무효 hold 면 NOT_INITIALIZED. */
 AppStatus_t App_FsmUsimHoldGetDeadline(AppDateTime_t *p_dueTime);
+/* [[HOLD-KEEPALIVE]] hold 중 다음 wake = min(now+1h, 만료). 무기한 hold 는 NOT_INITIALIZED. */
+AppStatus_t App_FsmUsimHoldGetNextWake(AppDateTime_t *p_dueTime);
 
 #ifdef DEBUG
 #define APP_FSM_DEBUG_PRINT(module, fmt, ...)                         \

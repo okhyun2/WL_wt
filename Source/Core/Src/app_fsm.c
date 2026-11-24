@@ -177,6 +177,15 @@ typedef struct
  * 해제(유심 재개통)는 현장 리셋 또는 서버/NFC 명령으로만 이루어진다. */
 #define APP_FSM_USIM_TERMINATED_HOLD_FOREVER (APP_TRUE)
 
+/* [[HOLD-KEEPALIVE]] 정지 hold 중 wake 주기(ms).
+ * 외부 워치독 TPL5010(REXT=150k, tIP≈90분)은 MCU 가 DONE(PB5) 을 먹여야만 살아있고,
+ * WAKE 핀은 미연결이라 MCU 를 깨워주지 못한다. 따라서 STOP 이 tIP 를 넘기면
+ * 무조건 NRST 리셋이다. hold 만료(48h)까지 잠들어 있으면 90분마다 리셋되어
+ * "48시간 후 재시도" 규격이 깨지므로, 1시간마다 깨어 게이트만 확인하고 다시 잠든다.
+ * (attach/send 는 게이트가 차단하므로 망접속 이력은 0회 유지)
+ * 반드시 TPL5010 tIP(90분) - 여유 보다 작아야 한다. */
+#define APP_FSM_USIM_HOLD_KEEPALIVE_MS       (3600000u)   /* 1h */
+
 static AppFsmContext_t g_appFsmContext;
 static AppFsmMeterScheduleContext_t g_appFsmMeterSchedule;
 static AppFsmTxScheduleContext_t g_appFsmTxSchedule;      /* service server */
@@ -3382,6 +3391,61 @@ AppStatus_t App_FsmUsimHoldGetDeadline(AppDateTime_t *p_dueTime)
     return App_FsmScheduleComposeDateTime(g_appFsmUsimHold.holdUntilDateKey,
                                           g_appFsmUsimHold.holdUntilMsOfDay,
                                           p_dueTime);
+}
+
+/* [[HOLD-KEEPALIVE]] hold 중 다음 wake 시각 = min(now + keepalive, hold 만료).
+ * 목적 2가지:
+ *   ① 외부 워치독(TPL5010) DONE 피드 유지 - tIP(90분) 를 넘기지 않게 1시간마다 wake
+ *   ② 마지막 hop 은 정확히 hold 만료에 맞춰 "48시간 후 재시도" 시점을 지킨다
+ * 무기한(해지) hold 는 만료가 없으므로 NOT_INITIALIZED 를 반환하고, 호출자는
+ * 주기 WUT 폴백 경로를 그대로 쓴다(그 wake 가 같은 목적으로 EWDT 를 먹인다). */
+AppStatus_t App_FsmUsimHoldGetNextWake(AppDateTime_t *p_dueTime)
+{
+    AppDateTime_t now;
+    uint32_t nowDateKey;
+    uint32_t nowMsOfDay;
+    uint32_t keepDateKey;
+    uint32_t keepMsOfDay;
+
+    APP_RETURN_IF_FALSE(p_dueTime != NULL, APP_STATUS_INVALID_PARAM);
+
+    if ((g_appFsmUsimHold.active != APP_TRUE) || (g_appFsmUsimHold.rtcValidMode != APP_TRUE))
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+    if (g_appFsmUsimHold.permanent == APP_TRUE)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    if (RTC_GetTime(&now) != APP_STATUS_OK)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    nowDateKey  = App_FsmMeterScheduleDateKey(&now);
+    nowMsOfDay  = App_FsmMeterScheduleMsOfDay(&now);
+    keepDateKey = nowDateKey;
+    keepMsOfDay = nowMsOfDay;
+
+    if (App_FsmScheduleAddMs(nowDateKey, nowMsOfDay,
+                             (uint32_t)APP_FSM_USIM_HOLD_KEEPALIVE_MS,
+                             &keepDateKey, &keepMsOfDay) != APP_STATUS_OK)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    /* 만료가 keepalive 보다 이르거나 같으면 만료에 건다(마지막 hop). */
+    if ((g_appFsmUsimHold.holdUntilDateKey < keepDateKey) ||
+        ((g_appFsmUsimHold.holdUntilDateKey == keepDateKey) &&
+         (g_appFsmUsimHold.holdUntilMsOfDay <= keepMsOfDay)))
+    {
+        return App_FsmScheduleComposeDateTime(g_appFsmUsimHold.holdUntilDateKey,
+                                             g_appFsmUsimHold.holdUntilMsOfDay,
+                                             p_dueTime);
+    }
+
+    return App_FsmScheduleComposeDateTime(keepDateKey, keepMsOfDay, p_dueTime);
 }
 
 /* [[TERMINATED-HOLD]] hold 상태 스냅샷(진단 전용, 동작 변경 없음).

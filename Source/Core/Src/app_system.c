@@ -1466,20 +1466,36 @@ static AppStatus_t App_SystemEnterStopMode(void)
                     APP_LOGW("LP", "AlarmB disarm on terminated hold failed st=%ld -> leave state", (long)alarmBStatus);
                 }
                 alarmBConfigured = APP_FALSE;
-                APP_LOGN("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset)");
+                APP_LOGN("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset, WUT 1h keeps EWDT fed)");
             }
             else if ((App_FsmUsimHoldIsActive() != 0u) &&
-                     (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+                     (App_FsmUsimHoldGetNextWake(&holdDue) == APP_STATUS_OK))
             {
                 alarmBStatus = App_SystemRtcConfigureAlarmInternal(&holdDue, RTC_ALARM_B, "[[AlarmB(tx)]]");
                 if (alarmBStatus == APP_STATUS_OK)
                 {
+                    AppDateTime_t holdDeadline;
+                    uint32_t dueSec = 0u;
+                    uint32_t deadlineSec = 0u;
+                    uint8_t isExpiry = APP_FALSE;
+
+                    /* [[HOLD-KEEPALIVE]] 만료 시점이면 마지막 hop, 아니면 1시간 keepalive.
+                     * 두 경우 모두 AlarmB 하나만 사용한다(알람 소스 단일 유지). */
+                    if ((App_FsmUsimHoldGetDeadline(&holdDeadline) == APP_STATUS_OK) &&
+                        (App_SystemDateTimeToScalar(&holdDeadline, &deadlineSec) == APP_TRUE) &&
+                        (App_SystemDateTimeToScalar(&holdDue, &dueSec) == APP_TRUE) &&
+                        (dueSec == deadlineSec))
+                    {
+                        isExpiry = APP_TRUE;
+                    }
+
                     alarmBDue = holdDue;   /* 퓨즈 보정 반영된 실무장 시각 */
                     alarmBConfigured = APP_TRUE;
                     APP_LOGN("LP",
-                             "[[AlarmB(tx)]] hold-aware arm -> %04u-%02u-%02u %02u:%02u:%02u (hold expiry, single wake)",
+                             "[[AlarmB(tx)]] hold arm -> %04u-%02u-%02u %02u:%02u:%02u (%s)",
                              (unsigned int)holdDue.year, (unsigned int)holdDue.month, (unsigned int)holdDue.day,
-                             (unsigned int)holdDue.hour, (unsigned int)holdDue.minute, (unsigned int)holdDue.second);
+                             (unsigned int)holdDue.hour, (unsigned int)holdDue.minute, (unsigned int)holdDue.second,
+                             (isExpiry == APP_TRUE) ? "hold expiry -> retry attach" : "hold keepalive (EWDT feed, no attach)");
                 }
                 else
                 {
@@ -1565,6 +1581,15 @@ static AppStatus_t App_SystemEnterStopMode(void)
 #else
         allowPeriodicFallback = APP_TRUE;
 #endif
+        /* [[TERMINATED-KEEPALIVE]] 해지 무기한 hold 는 AlarmA/AlarmB 가 모두 해제된다.
+         * 이때 주기 WUT(1h) 는 "불필요한 wake" 가 아니라 외부 워치독(TPL5010) DONE 을
+         * 먹이는 유일한 수단이다(tIP≈90분, WAKE 핀 미연결). 따라서 반드시 유지한다.
+         * attach/send 는 게이트가 차단하므로 망접속 이력은 0회다. */
+        if (App_FsmUsimHoldIsPermanent() != 0u)
+        {
+            allowPeriodicFallback = APP_TRUE;
+            APP_LOGN("LP", "[[WUT]] terminated hold -> periodic keepalive ON (EWDT feed only, no attach)");
+        }
 
         if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
             (forcedShortConfigured != APP_TRUE))
