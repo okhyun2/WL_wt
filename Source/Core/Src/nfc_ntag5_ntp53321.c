@@ -924,28 +924,34 @@ static NFC_Result_t nfc_i2c_mem_write(NFC_NTP53321_Handle_t *h,
         h->stats.i2c_error_count++;
         if (retry == NFC_NTP53321_I2C_RETRY_MAX - 1U)
         {
+            /* [MEM-IO-LOG] 마지막 시도 = 재시도 소진 최종 실패 -> ERROR("err").
+             * 종전에는 여기서 finalFail=APP_FALSE 를 넘겨 WARN("retry") 로 찍혀,
+             * 쟁짜로 실패한 경우에도 로그에 ERROR 가 한 줄도 남지 않았다. */
             nfc_i2c_log_mem_io("Mem_Write",
                                block_addr,
                                len,
                                retry,
                                hal_ret,
                                hal_err,
-        /* 마지막 시도가 아니면 WARN("retry"), 최종 실패만 ERROR("err") 로 남긴다.
-         * 종전에는 모든 시도에 finalFail=APP_TRUE 를 넘겨, 재시도로 복구된 경우에도
-         * ERROR "Mem_Write err" 가 찍혀 실제 실패로 오독되었다. */
                                (uint32_t)HAL_I2C_GetState(h->hi2c),
-                               APP_FALSE);
+                               APP_TRUE);
             return NFC_RESULT_ERROR_I2C_RETRY;
         }
 
+        /* [MEM-IO-LOG] 재시도 가능한 중간 실패 -> WARN("retry").
+         * 종전에는 여기서 finalFail=APP_TRUE 를 넘겨 첫 시도 실패가 ERROR("err") 로 찍혀,
+         * 재시도로 복구되는 정상 동작이 "쓰기 오류"로 오독되었다.
+         * 실측 2026-11-24: "retry=0 ERROR err" 직후 "recovered after 1 retry" 가 매 부팅 반복.
+         * APP_FALSE -> nfc_i2c_log_mem_io() 가 WARN("%s retry ...") 로 출력한다.
+         * Mem_Read() 는 이 두 자리가 이미 올바르게 들어가 있으므로 손대지 않는다. */
         nfc_i2c_log_mem_io("Mem_Write",
                            block_addr,
                            len,
                            retry,
                            hal_ret,
                            hal_err,
-                           (uint32_t)HAL_I2C_GetState(h->hi2c), 
-                           APP_TRUE);
+                           (uint32_t)HAL_I2C_GetState(h->hi2c),
+                           APP_FALSE);
 
         HAL_Delay(5U);
         retry++;

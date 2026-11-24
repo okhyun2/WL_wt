@@ -438,6 +438,14 @@ uint8_t App_ClockIsTimeSynced(void)
 
 void App_ClockMarkTimeSynced(void)
 {
+    /* [TIMEBASE-NET] 승격 시 1회만 기록. 네트웍 동기 경로는 세션 중 여러 번 불리므로
+     * (start / soft) 매번 찍으면 로그가 반복된다. 전이 시점만 남긴다. */
+    if (g_timeSrc != APP_TIME_SRC_NETWORK)
+    {
+        APP_LOGN("CLK", "[[Timebase]] absolute time valid -> NETWORK (prev %s, base=%u)",
+                 App_ClockTimeSrcToString(g_timeSrc), (unsigned)g_timeBaseSet);
+    }
+
     g_timeBaseSet = 1u;
     g_timeSrc     = APP_TIME_SRC_NETWORK;
 }

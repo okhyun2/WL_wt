@@ -10705,6 +10705,18 @@ AppStatus_t App_ClockSyncFromNbiot(const AppBc95Time_t *nbTime)
         App_FsmInvalidateRtcSchedules();
     }
 
+    /* [TIMEBASE-NET] 여기 도달 = 네트웍 시각 확보 + RTC 가 그 시각에 정렬됨
+     * (위에서 설정했거나, 허용오차 이내라 유지). 절대시각 유효 상태로 승격한다.
+     * 종전에는 App_ClockMarkTimeSynced() 호출처가 아예 없어 g_timeSrc 가
+     * LAST_KNOWN/DEFAULT 에 머물렀고, App_ClockIsTimeSynced() 가 항상 FALSE 라
+     * 모든 검침 레코드의 TIME_VALID(bit2)가 구조적으로 0 이었다
+     * (실측 2026-11-24 17:10: RTC 17:10:28 네트웍 동기 완료 후에도 flags=0x08,
+     *  "Store record without TIME_VALID flag" 경고 + NFC readingTime=FF).
+     * RTC_SetTime() 안이 아니라 여기서 부르는 이유: RTC_SetTime 은 main.c 가
+     * eRTC 백업시각(LAST_KNOWN)/기본시각(DEFAULT) 복원에도 쓰므로, 그 경로까지
+     * NETWORK 로 승격되면 실제로 동기되지 않은 시각이 유효로 둔갑한다. */
+    App_ClockMarkTimeSynced();
+
     return APP_STATUS_OK;
 }
 
