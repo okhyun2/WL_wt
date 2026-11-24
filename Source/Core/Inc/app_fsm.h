@@ -107,8 +107,6 @@ AppStatus_t App_NfcInit(void);
  * NULL 이면 "[[BootLiveTx]]" 로 폴백한다. */
 AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                                      AppMeterStorageRecord_t *p_liveRecord);
-uint8_t App_FsmUsimHoldIsActive(void);                                /* [[SUSPEND-HOLD]] UsimHold 활성 여부 */
-/* [[SUSPEND-HOLD]] UsimHold 활성 여부 */
 uint8_t App_FsmUsimHoldIsActive(void);
 /* [[TERMINATED-HOLD]] 해지 유심 무기한 hold 여부(슬립 경로 AlarmB 무장 차단용) */
 uint8_t App_FsmUsimHoldIsPermanent(void);

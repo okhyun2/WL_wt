@@ -2418,14 +2418,15 @@ static AppStatus_t App_FsmCheckMeterScheduledState(uint8_t *p_state)
     dueSlotKey = (g_appFsmMeterSchedule.nextDueDateKey * 100u) +
                  (g_appFsmMeterSchedule.nextDueMsOfDay / ((uint32_t)g_appFsmMeterSchedule.periodHours * 3600000u));
 #endif // APP_DEBUG_METER_PERIOD_MS
-    /* [[HOLD-KEEPALIVE]] 다음 wake 가 만료인지 1시간 keepalive 인지 구분해 표기. */
-    txState = "hold-keepalive";
-    if ((App_FsmUsimHoldGetDeadline(&holdDeadline) == APP_STATUS_OK) &&
-        (App_SystemDateTimeToScalar(&holdDeadline, &deadlineSec) == APP_TRUE) &&
-        (App_SystemDateTimeToScalar(&holdDue, &dueSec) == APP_TRUE) &&
-        (dueSec == deadlineSec))
+    /* [[HOLD-METER-GATE]] 정지/해지 유심 hold 중에는 주기 검침 due 를 소비하지 않는다.
+     * AlarmA 는 해제되지만 keepalive WUT wake 가 검침 스케줄(1h)과 겹치면
+     * WakeRoutine 이 이 경로를 그대로 태워 미연결 계량기 placeholder 레코드를
+     * EEPROM 에 1건씩 적재한다(실측 2026-11-24: hold 1시간째 wake 에서 1/72).
+     * due 를 소비하지 않으므로 hold 해제 후 정상 재개된다. */
+    if (App_FsmUsimHoldIsActive() != 0u)
     {
-        txState = "hold-expiry";
+        APP_LOGN("FSM", "[[MeterSchedule]] hold active -> skip meter due (no probe, no record)");
+        return APP_STATUS_MSGQ_EMPTY;
     }
 
     if (dueSlotKey == g_appFsmMeterSchedule.lastDispatchedSlotKey)
