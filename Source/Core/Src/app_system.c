@@ -1368,8 +1368,14 @@ static AppStatus_t App_SystemEnterStopMode(void)
          * 요약 줄이 실제 무장 시각과 어긋나지 않도록 여기서 같은 값을 쓴다. */
         {
             AppDateTime_t holdDue;
-            if ((App_FsmUsimHoldIsActive() != 0u) &&
-                (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+            if (App_FsmUsimHoldIsPermanent() != 0u)
+            {
+                /* [[TERMINATED-HOLD]] 무기한 hold - 만료 wake 자체가 없다. */
+                txState = "hold-forever";
+                txOk    = APP_FALSE;
+            }
+            else if ((App_FsmUsimHoldIsActive() != 0u) &&
+                     (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
             {
                 txDue = holdDue;
                 txOk  = APP_TRUE;
@@ -1447,8 +1453,22 @@ static AppStatus_t App_SystemEnterStopMode(void)
         {
             AppDateTime_t holdDue;
 
-            if ((App_FsmUsimHoldIsActive() != 0u) &&
-                (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+            if (App_FsmUsimHoldIsPermanent() != 0u)
+            {
+                /* [[TERMINATED-HOLD]] 해지 유심은 재시도 시점이 없다 - AlarmB(전송)
+                 * 를 무장하지 않고 해제 상태로 둔다. 깨어날 이유가 없는데 주기
+                 * wake 를 걸면 게이트에서 막히는 무효 wake 만 반복된다.
+                 * 해제는 리셋 또는 NFC/서버 명령 경로로만 이루어진다. */
+                alarmBStatus = App_SystemRtcAlarmDisarm(RTC_ALARM_B, "[[AlarmB(tx)]]");
+                if (alarmBStatus != APP_STATUS_OK)
+                {
+                    APP_LOGW("LP", "AlarmB disarm on terminated hold failed st=%ld -> leave state", (long)alarmBStatus);
+                }
+                alarmBConfigured = APP_FALSE;
+                APP_LOGW("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset)");
+            }
+            else if ((App_FsmUsimHoldIsActive() != 0u) &&
+                     (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
             {
                 alarmBStatus = App_SystemRtcConfigureAlarmInternal(&holdDue, RTC_ALARM_B, "[[AlarmB(tx)]]");
                 if (alarmBStatus == APP_STATUS_OK)

@@ -160,12 +160,22 @@ typedef struct
     uint8_t active;
     uint8_t rtcValidMode;
     uint8_t phase;
+    uint8_t permanent;      /* [[TERMINATED-HOLD]] 1=해지 유심: 재시도 없이 리셋까지 차단 */
     uint32_t holdUntilDateKey;
     uint32_t holdUntilMsOfDay;
 } AppFsmUsimHoldContext_t;
 
 #define APP_FSM_USIM_SUSPEND_HOLD_HOURS      (48u)
 #define APP_FSM_USIM_TERMINATED_HOLD_HOURS   (168u)
+
+/* [[TERMINATED-HOLD]] 해지 유심(EMM 8 / 2 / 26)은 Attach 를 재시도하지 않는다.
+ * 근거: 체크리스트 해지 시나리오 - "단말은 지속적으로 망접속 이력이 없어야 함",
+ *       "EMM 26 상태에서도 단말의 추가적인 Attach 는 없어야 함".
+ * 종전 168h(7일) 만료 후 자동 재attach 는 7일마다 망접속 이력을 만들므로 규격 위반.
+ * APP_TRUE  : 무기한 hold - 리셋(재부팅)으로만 해제된다. 자동 해제 조건 없음.
+ * APP_FALSE : 아래 HOLD_HOURS 사용(종전 동작).
+ * 해제(유심 재개통)는 현장 리셋 또는 서버/NFC 명령으로만 이루어진다. */
+#define APP_FSM_USIM_TERMINATED_HOLD_FOREVER (APP_TRUE)
 
 static AppFsmContext_t g_appFsmContext;
 static AppFsmMeterScheduleContext_t g_appFsmMeterSchedule;
@@ -3344,6 +3354,14 @@ uint8_t App_FsmUsimHoldIsActive(void)
     return (g_appFsmUsimHold.active == APP_TRUE) ? 1u : 0u;
 }
 
+/* [[TERMINATED-HOLD]] 해지 유심 무기한 hold 여부 공개 조회.
+ * 슬립 경로가 AlarmB(전송 wake)를 아예 무장하지 않도록 하는 판단 근거. */
+uint8_t App_FsmUsimHoldIsPermanent(void)
+{
+    return ((g_appFsmUsimHold.active == APP_TRUE) &&
+            (g_appFsmUsimHold.permanent == APP_TRUE)) ? 1u : 0u;
+}
+
 /* [[SUSPEND-HOLD]] hold 만료 시각 공개 조회 - 슬립 경로의 hold-aware AlarmB 무장용.
  * rtcValidMode 가 아닌 hold(RTC 무효)는 절대 시각이 없으므로 NOT_INITIALIZED 를
  * 반환하고, 호출자는 기존 무장 경로를 그대로 쓴다(동작 회귀 없음). */
@@ -3384,6 +3402,32 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
     App_FsmUsimHoldClear();
     g_appFsmUsimHold.active = APP_TRUE;
     g_appFsmUsimHold.phase = phase;
+
+    /* [[TERMINATED-HOLD]] 해지 유심은 만료 시각을 만들지 않는다.
+     * rtcValidMode 를 세우지 않으므로 App_FsmUsimHoldGetDeadline() 은
+     * NOT_INITIALIZED 를 반환하고, 슬립 경로는 hold-expiry 무장도 하지 않는다.
+     * 즉 "깨어나서 만료를 확인하는 wake" 자체를 만들지 않고 영구 차단한다. */
+    if ((phase == (uint8_t)APP_BC95_NET_PHASE_USIM_TERMINATED) &&
+        (APP_FSM_USIM_TERMINATED_HOLD_FOREVER == APP_TRUE))
+    {
+        g_appFsmUsimHold.permanent = APP_TRUE;
+        g_appFsmUsimHold.rtcValidMode = APP_FALSE;
+
+        {
+            AppStatus_t disarmStatus = App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[[AlarmA(meter)]]");
+            if (disarmStatus != APP_STATUS_OK)
+            {
+                APP_LOGW("FSM", "[[UsimHold]] AlarmA disarm failed st=%ld -> keep armed (skip gate protects)", (long)disarmStatus);
+            }
+        }
+
+        APP_LOGW("FSM", "[[UsimHold]] phase=%s timebase=%s emm=%u ceer=%s -> TERMINATED: hold indefinite (no retry until reset)",
+                 App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
+                 App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
+                 (unsigned)App_NbiotGetLastRejectCause(),
+                 App_NbiotGetLastCeer());
+        return APP_STATUS_OK;
+    }
 
     /* [[TIMEBASE]] hold deadline은 "기준시각 유효"에서만 계산한다.
      * IsUpdatedRTC()는 RTC_ISR_INITS(달력 초기화 여부)일 뿐이라 default base에서도 참이다. */
@@ -3477,6 +3521,16 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
 
     if (g_appFsmUsimHold.active != APP_TRUE)
     {
+        return APP_STATUS_OK;
+    }
+
+    /* [[TERMINATED-HOLD]] 무기한 hold 는 만료 판정 없이 항상 차단한다.
+     * 아래 RTC 무효 경로로 흘리면 "RTC invalid" 로그가 남아 원인을 오독하게 된다. */
+    if (g_appFsmUsimHold.permanent == APP_TRUE)
+    {
+        *p_blocked = APP_TRUE;
+        APP_LOGN("FSM", "[[UsimHold]] phase=%s terminated hold -> block attach/send until reset (no retry)",
+                 App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase));
         return APP_STATUS_OK;
     }
 
