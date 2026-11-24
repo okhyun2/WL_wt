@@ -360,6 +360,8 @@ AppStatus_t App_NBIoTNetworkBringUp(void);
 AppStatus_t App_NBIoTCarrierAttachMandatory(void);
 AppStatus_t App_NBIoTCarrierPowerOffMandatory(void);
 const AppNbiotCarrierContext_t *App_NBIoTCarrierGetContext(void);
+/* [SIM-GUARD] ICCID 강제 재조회 (IMEI/IMSI 의존 없음). APP_TRUE = 캐시 채워짐 */
+uint8_t App_NBIoTForceReadSimIccid(void);
 AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo);
 /* [USIM-CACHE] 캐시를 건너뛰고 AT 재조회를 강제 (프로비저닝/모뎀 리셋 후 용도) */
 AppStatus_t App_NBIoTReadIdentityForce(uint8_t bSaveInfo);

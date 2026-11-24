@@ -888,6 +888,18 @@ uint8_t App_NBIoTGetSimIccid(char *p_out, size_t outSize)
     return APP_TRUE;
 }
 
+/* [SIM-GUARD] ICCID 만 독립적으로 재조회.
+ * App_NBIoTReadIdentity() 는 IMEI -> IMSI 순으로 조회하고 어느 하나라도 실패하면
+ * 조기 반환하므로, ICCID(그 뒤에 읽힘)까지 도달하지 못한다.
+ * 정지/해지 유심은 attach 가 abort 되어 IMEI 조회가 실패할 수 있으므로,
+ * 지문 판정에 필요한 ICCID 만 NCCID 로 직접 읽는 경로를 따로 둔다. */
+uint8_t App_NBIoTForceReadSimIccid(void)
+{
+    g_appBc95SimInfo.iccidValid = APP_FALSE;
+    App_Bc95SimLogIccid();
+    return (g_appBc95SimInfo.iccidValid == APP_TRUE) ? APP_TRUE : APP_FALSE;
+}
+
 uint8_t App_NBIoTGetSimMdnEst(char *p_out, size_t outSize)
 {
     if ((p_out == NULL) || (outSize < APP_NBIOT_SIM_MDN_BUF_SIZE)) { return APP_FALSE; }

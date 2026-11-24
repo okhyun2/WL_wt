@@ -4,7 +4,7 @@
 
 #include "app_build_config.h"
 #include "app_log.h"
-#include "app_nbiot.h"            /* [SIM-GUARD] App_NBIoTGetSimIccid */
+#include "app_nbiot.h"            /* [SIM-GUARD] App_NBIoTGetSimIccid / ForceReadSimIccid */
 #include "app_meter_server_format.h"  /* [SIM-GUARD] App_MeterServerOptionsClear */
 
 typedef struct APP_METER_STORAGE_PACKED
@@ -977,8 +977,26 @@ AppStatus_t App_SimIdentityGuardCheck(void)
 
     if (App_NBIoTGetSimIccid(iccid, sizeof(iccid)) != APP_TRUE)
     {
-        /* ICCID 미확보 - 아직 판단할 수 없다. 아무것도 건드리지 않는다. */
-        return APP_STATUS_INIT_FAILED;
+        /* [SIM-GUARD-FORCE-READ] 캐시가 비어 있으면 직접 1회 조회한다.
+         *
+         * 왜 필요한가: ICCID 캐시는 App_NbiotSyncPlatformParams() 가 채우는데,
+         * 그 함수는 provisioning 단계 안에서 호출된다. provisioning 은 attach 가
+         * 성공해야 도달하므로, 정지(가입 일시정지)/해지 유심처럼 HSS 가 attach 를
+         * 거부하는 경우 ICCID 캐시가 영원히 비어 있게 된다.
+         * 그 상태로 두면 "유심 교체"를 영원히 감지할 수 없다(실측 로그 2026-11-24:
+         * attach=13273ms 성공 후 000003 에서야 첫 [[Usim]] ICCID= 가 찍힘).
+         *
+         * AT+NCCID?/AT+CIMI/AT+CGSN 은 모두 SIM 카드/모뎀 로컬 판독이라
+         * 네트워크 등록 여부와 무관하게 동작한다(CPIN=READY 만 확인되면 된다).
+         * 그래서 attach 실패 경로에서도 여기서 직접 읽어 판정할 수 있다. */
+        APP_LOGN("SIMG", "[[SimGuard]] iccid cache empty -> force read (attach may have failed)");
+        (void)App_NBIoTForceReadSimIccid();
+        if (App_NBIoTGetSimIccid(iccid, sizeof(iccid)) != APP_TRUE)
+        {
+            /* 여기까지 실패하면 유심 미삽입/모뎀 무응답 - 교체로 오판하지 않는다. */
+            APP_LOGW("SIMG", "[[SimGuard]] iccid unavailable after force read -> keep EEPROM");
+            return APP_STATUS_INIT_FAILED;
+        }
     }
 
     (void)memset(&config, 0, sizeof(config));
