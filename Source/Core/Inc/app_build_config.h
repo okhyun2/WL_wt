@@ -198,6 +198,7 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_FALSE)
+#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
 #else
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
 #define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
@@ -208,6 +209,7 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
+#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
 
 //////////////////////////////////////////////////////////////////////////////////////
@@ -407,12 +409,24 @@ extern "C" {
 #define APP_POLICY_MGMT_ACK_POLL_MS                (100u)
 /* [SERVICE 경로] 플랫폼 UL(QLWULDATAEX) 후 앱 ACK(+NNMI) 대기 — QLWULDATASTATUS=4(1차 ACK) 이후.
  * 서버가 DL 응답을 생성해 단말 +NNMI로 도달하기까지의 상한. 0이 아닌 값 유지 필요. */
-#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
+/* [ACK-40S 2026-11-24] NBIoT 예외처리 시나리오 v01.07.00 <4. UDP - UL> 기준 40초.
+ * 종전 3초는 서버 응답이 조금만 늦어도 성공한 UL 을 실패로 오판해 불필요한 재전송
+ * (중복 검침)을 유발했다. 재시도 횟수(UDP_SEND_RETRY_MAX=3)는 그대로, 대기만 40초.
+ * 40s x 3회 = 최대 120초 소요 - 주기/부팅 예산 확인 필요. */
+//#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
 #define APP_POLICY_SERVICE_ACK_POLL_MS             (100u)
 /* 공용: NSORF 읽기 요청 바이트(경로 무관) */
 #define APP_POLICY_SERVER_ACK_READ_BYTES           (64u)
 #define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
-#define APP_POLICY_REPORT_SPREAD_FALLBACK_MS       (APP_NBIOT_XMIT_OFFSET_MAX_SEC * 1000u)
+/* [SPREAD-600S 2026-11-24] 서비스 최적화 가이드 v01.00.00 <2. 전송 시점 분산>:
+ * "단말 Serial Number 를 활용하여 1/600(초)로 분산" 예시값 적용.
+ * 적용처(모두 단말 고유 UID 해시 기반):
+ *   ① 일 스케줄 고정 오프셋 - APP_FSM_TX_DEVICE_SPREAD_MAX_MS (= 이 값 x 1000)
+ *   ② 재시도 지터 - App_FsmTxScheduleApplyRetryJitter() 의 나머지 연산
+ * 종전 폭은 60s(고정 오프셋) / 300s(재시도 지터) 였다. */
+#define APP_POLICY_REPORT_SPREAD_MAX_SEC           (600u)
+#define APP_POLICY_REPORT_SPREAD_FALLBACK_MS       (APP_POLICY_REPORT_SPREAD_MAX_SEC * 1000u)
+
 /* [[DEV-SERIAL]] 단말기 일련번호(5B BCD, 10진 10자리)는 더 이상 고정 매크로가 아니라
  *   [장치코드 2자리] + [USIM serial 8자리] 로 런타임 생성한다.
  *   USIM serial = AT+NCCID? 로 읽은 ICCID[10..17] (app_nbiot 이 RAM 캐시).

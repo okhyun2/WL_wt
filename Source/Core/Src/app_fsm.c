@@ -3293,7 +3293,8 @@ static AppStatus_t App_FsmTxScheduleDelayHoursFromNowCommon(AppFsmTxScheduleCont
 
 /* [FLEET-JITTER] 재시도 소진(네트워크 혼잡) 후 다음 due에 기기별 지터를
  * 더한다 - 고정 간격이면 혼잡 시 단말들이 동기화돼 같이 재시도한다(눈사태).
- * Uid 해시 기반 고정 지터(0~5분)로 재혼잡을 분산한다. */
+ * Uid 해시 기반 고정 지터(0~APP_POLICY_REPORT_SPREAD_MAX_SEC, 기본 600초)로 분산한다.
+ * [SPREAD-600S] 서비스 최적화 가이드 §2 의 mod 600 예시에 맞춰 300 -> 600 확대. */
 static void App_FsmTxScheduleApplyRetryJitter(void)
 {
     uint32_t jitterMs;
@@ -3304,7 +3305,8 @@ static void App_FsmTxScheduleApplyRetryJitter(void)
         return;
     }
 
-    jitterMs = ((App_ClockGetDeviceUidHash() ^ 0x52545259u) % 300u) * 1000u;
+    jitterMs = ((App_ClockGetDeviceUidHash() ^ 0x52545259u) %
+                (uint32_t)APP_POLICY_REPORT_SPREAD_MAX_SEC) * 1000u;
     if (jitterMs == 0u)
     {
         return;
