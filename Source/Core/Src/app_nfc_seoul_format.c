@@ -491,7 +491,7 @@ static AppStatus_t App_NfcSeoulBuildResponsePayload(uint8_t cmd2, uint8_t *p_pay
         if (cmd2 == APP_NFC_SEOUL_CMD_RT_ALL_RES)
         {
             (void)memset(&liveRecord, 0, sizeof(liveRecord));
-            liveStatus = App_FsmMeterProbeNoStore(&liveRecord);
+            liveStatus = App_FsmMeterProbeNoStore("[[NfcRtProbe]]", &liveRecord);
             if (liveStatus == APP_STATUS_OK)
             {
                 App_NfcSeoulApplyRecordToSnapshot(&snapshot, &liveRecord);

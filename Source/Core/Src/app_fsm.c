@@ -491,7 +491,15 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
 #endif
 }
 
-AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
+/* [[PROBE-TAG]] 로그 태그를 호출자가 지정한다.
+ * 종전에는 부팅 1차 프로브 태그("[[BootLiveTx]]")가 하드코딩되어, NFC 태깅으로
+ * 실시간 검침을 해도 부팅 로그처럼 보여 원인 추적이 어려웠다.
+ *   부팅 1차 프로브 : "[[BootLiveTx]]"
+ *   NFC 실시간 검침 : "[[NfcRtProbe]]"
+ * p_logTag == NULL 이면 종전과 동일하게 "[[BootLiveTx]]" 로 폴백한다.
+ * 동작(검침/저장/응답)은 변경하지 않는다 - 로그 구분자만 달라진다. */
+AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
+                                     AppMeterStorageRecord_t *p_liveRecord)
 {
 #if defined(SUPPORT_METER_NORMAL)
     static const uint8_t meterWakeFrame[] = { 0x10, 0x5B, 0x01, 0x5C, 0x16 };
@@ -499,10 +507,12 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
     AppStatus_t status;
     uint32_t elapsedSincePowerOffDoneMs;
 
+    const char *p_tag;
     APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
+    p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
 
-    elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[BootLiveTx]]");
-    APP_LOGN("FSM", "[[BootLiveTx]] first meter probe start (no storage, since NBIOT power-off done=%lu ms)",
+    elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
+    APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
              (unsigned long)elapsedSincePowerOffDoneMs);
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
     HAL_Delay(100u);
@@ -511,7 +521,7 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
     if (status != APP_STATUS_OK)
     {
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        APP_LOGW("FSM", "[[BootLiveTx]] uart reinit failed status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
     }
@@ -522,7 +532,7 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
                           APP_SELFTEST_UART_TIMEOUT_MS) != HAL_OK)
     {
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        APP_LOGW("FSM", "[[BootLiveTx]] uart tx failed -> build placeholder live record");
+        APP_LOGW("FSM", "%s uart tx failed -> build placeholder live record", p_tag);
         return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
     }
 
@@ -534,7 +544,7 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("FSM", "[[BootLiveTx]] uart rx failed/timeout status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         /* [DIAG-BITS] TX0_MON 판독 결과 저장 */
         if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
@@ -554,20 +564,22 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
                                                       p_liveRecord);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("FSM", "[[BootLiveTx]] build live record failed status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s build live record failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
     }
-    APP_LOGN("FSM", "[[BootLiveTx]] first meter record prepared for service+mgmt send (not stored)");
+    APP_LOGN("FSM", "%s first meter record prepared for service+mgmt send (not stored)", p_tag);
     return APP_STATUS_OK;
 #elif defined(SUPPORT_METER_SC1xxx)
     uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
     AppStatus_t status;
     uint32_t elapsedSincePowerOffDoneMs;
 
+    const char *p_tag;
     APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
-    elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[BootLiveTx]]");
-    APP_LOGN("FSM", "[[BootLiveTx]] first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)",
+    p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
+    elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
+    APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
              (unsigned long)elapsedSincePowerOffDoneMs);
 
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
@@ -584,7 +596,7 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
     status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("FSM", "[[BootLiveTx]] uart reinit failed status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
     }
@@ -596,7 +608,7 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("FSM", "[[BootLiveTx]] uart rx failed/timeout status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         /* [DIAG-BITS] TX0_MON 판독 결과 저장 */
         if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
@@ -616,14 +628,16 @@ AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord)
                                                             p_liveRecord);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("FSM", "[[BootLiveTx]] build live record failed status=%ld -> build placeholder live record",
+        APP_LOGW("FSM", "%s build live record failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
         return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
     }
-    APP_LOGN("FSM", "[[BootLiveTx]] first SC1xxx meter record prepared for service+mgmt send (not stored)");
+    APP_LOGN("FSM", "%s first SC1xxx meter record prepared for service+mgmt send (not stored)", p_tag);
     return APP_STATUS_OK;
 #else
+    const char *p_tag;
     APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
+    p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
     return App_MeterBuildPlaceholderRecord(p_liveRecord,
                                             APP_METER_STORAGE_SRC_DIGITAL_UART,
                                             APP_METER_STORAGE_METER_TYPE_DIGITAL_UART);
@@ -4269,7 +4283,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                     }
 
                     (void)memset(&bootLiveRecord, 0, sizeof(bootLiveRecord));
-                    liveProbeStatus = App_FsmMeterProbeNoStore(&bootLiveRecord);
+                    liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
 
                     if (liveProbeStatus != APP_STATUS_OK)
                     {

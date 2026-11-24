@@ -103,7 +103,10 @@ AppStatus_t App_FsmNfcCliExecute(const char *p_subcommand,
 
 AppStatus_t App_MeterInit(void);
 AppStatus_t App_NfcInit(void);
-AppStatus_t App_FsmMeterProbeNoStore(AppMeterStorageRecord_t *p_liveRecord);
+/* [[PROBE-TAG]] p_logTag: 로그 구분자. 부팅="[[BootLiveTx]]", NFC 실시간="[[NfcRtProbe]]".
+ * NULL 이면 "[[BootLiveTx]]" 로 폴백한다. */
+AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
+                                     AppMeterStorageRecord_t *p_liveRecord);
 uint8_t App_FsmUsimHoldIsActive(void);                                /* [[SUSPEND-HOLD]] UsimHold 활성 여부 */
 /* [[SUSPEND-HOLD]] UsimHold 활성 여부 */
 uint8_t App_FsmUsimHoldIsActive(void);
