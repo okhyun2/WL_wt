@@ -343,6 +343,7 @@ typedef struct
     AppStatus_t lastStatus;
     AppStatus_t lastPowerOffCfun0Status;
     uint32_t attachStartTick;
+    uint32_t attachElapsedMs;   /* [ATTACH-ONE] 마지막 attach 결과의 단일 실측 소요시간(구간 한정) */
     uint32_t lastAttemptTick;
     uint32_t lastDetachTick;
     uint32_t lastPowerOffDoneTick;

@@ -240,6 +240,10 @@ static uint8_t s_appDevSerialLogged[5];
  * (실측 2026-11-24 16:22 로그: code-only 3쌍 + 2쌍). 별도 플래그로 1회만 남긴다.
  * static 이므로 전원 사이클마다 자동 초기화된다(= 부팅당 1회). */
 static uint8_t s_appDevSerialNotReadyLogged = APP_FALSE;
+/* [DEV-SERIAL-REBUILD-ONCE] OptionsLoad() 는 부팅 1회에 2회 이상 호출되지만 EEPROM
+ * 저장을 하지 않으므로 같은 (eeprom -> fresh) 조합이 매 호출 반복 출력된다(실측 2줄).
+ * 값 보정(memcpy)은 그대로 수행하고 로그만 부팅당 1회로 제한한다. */
+static uint8_t s_appDevSerialRebuildLogged = APP_FALSE;
  
 static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialBcd[5], const char *p_simSerial)
 {
@@ -829,6 +833,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
 {
     uint8_t found;
     AppStatus_t status;
+    uint8_t serialPersistNeeded = APP_FALSE;   /* [DEV-SERIAL-PERSIST] rebuild 결과 EEPROM 반영 필요 */
 
     APP_RETURN_IF_FALSE(p_options != NULL, APP_STATUS_INVALID_PARAM);
 
@@ -862,14 +867,20 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
         {
             if (memcmp(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial)) != 0)
             {
-                APP_LOGN("FMT", "[[DevSerial]] rebuild %02X %02X %02X %02X %02X (eeprom %02X %02X %02X %02X %02X)",
-                         (unsigned)freshSerial[0], (unsigned)freshSerial[1],
-                         (unsigned)freshSerial[2], (unsigned)freshSerial[3],
-                         (unsigned)freshSerial[4],
-                         (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
-                         (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
-                         (unsigned)p_options->deviceSerialBcd[4]);
+                if (s_appDevSerialRebuildLogged == APP_FALSE)
+                {
+                    s_appDevSerialRebuildLogged = APP_TRUE;
+                    APP_LOGN("FMT", "[[DevSerial]] rebuild %02X %02X %02X %02X %02X (eeprom %02X %02X %02X %02X %02X)",
+                             (unsigned)freshSerial[0], (unsigned)freshSerial[1],
+                             (unsigned)freshSerial[2], (unsigned)freshSerial[3],
+                             (unsigned)freshSerial[4],
+                             (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
+                             (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
+                             (unsigned)p_options->deviceSerialBcd[4]);
+                }
+
                 (void)memcpy(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial));
+                serialPersistNeeded = APP_TRUE;
             }
         }
         else if (s_appDevSerialNotReadyLogged == APP_FALSE)
@@ -893,6 +904,34 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
         uint8_t measuredVoltX10 = App_MeterServerReadBatteryVoltX10();
 
         p_options->terminalBattery.b.volt = (uint8_t)(measuredVoltX10 & 0x3Fu);
+    }
+
+    /* [DEV-SERIAL-PERSIST] rebuild 한 deviceSerialBcd 를 EEPROM 에 1회 반영한다.
+     *
+     * 왜 필요한가: rebuild 는 지금까지 RAM 사본만 고쳤으므로(저장 없음) 매 Load 마다
+     * EEPROM 의 옛 값("46 FF FF FF FF")을 다시 읽어 같은 보정을 반복했다. 그 결과
+     * OptionsSave() 를 호출하는 다른 경로(예: 주기 설정 변경)가 나중에 실행되기 전까지
+     * EEPROM 은 계속 stale 상태로 남고, 그 사이 재부팅하면 다시 보정이 필요했다.
+     *
+     * 저장 시점을 배터리 갱신 뒤로 미룬 이유: 그 앞에서 저장하면 terminalBattery.volt 가
+     * 아직 옛 값이라 방금 측정한 값이 EEPROM 에서 한 번 되돌아간다.
+     *
+     * 쓰기 횟수: memcmp 불일치일 때만 이 플래그가 서고, 저장이 성공하면 다음 Load 부터는
+     * EEPROM 값과 일치해 더 이상 쓰지 않는다(부팅당 최대 1회). 저장 실패 시에는 플래그가
+     * 다음 Load 에서 다시 서므로 자연 재시도된다. */
+    if (serialPersistNeeded != APP_FALSE)
+    {
+        if (App_MeterServerOptionsSave(p_options) == APP_STATUS_OK)
+        {
+            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%02X %02X %02X %02X %02X)",
+                     (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
+                     (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
+                     (unsigned)p_options->deviceSerialBcd[4]);
+        }
+        else
+        {
+            APP_LOGW("FMT", "[[DevSerial]] persist fail -> retry on next load");
+        }
     }
 
     return APP_STATUS_OK;

@@ -2207,6 +2207,12 @@ static uint8_t s_bc95EvtindReadyVerifyPending = 0u;
  * 마지막 값(last)만 저장하면 :0(등록완료)이 :3/:8에 덮여 유실되므로
  * ready 판정은 마스크 기준으로 한다. */
 static volatile uint16_t s_bc95EVTINDSeenMask = 0u;
+/* [EVTIND-LATCH-ONCE] 같은 부팅에서 동일한 (last,mask) 래치 결과가 연속 2회
+ * 출력되던 것을 1회로 제한한다(attach-verify -> post-provision 재attach).
+ * 판정에는 영향 없고 로그만 생략한다. RAM static 이므로 부팅마다 자동 초기화된다. */
+static int8_t   s_evtindLatchLoggedLast = -1;
+static uint16_t s_evtindLatchLoggedMask = 0u;
+static uint8_t  s_evtindLatchLogged     = 0u;
 /* [FIX-EVTIND-3] 스캔 경로 부분 URC continuation:
  * 버퍼 경계에서 잘린 "+QLWEVTIND:" 접두어/라인을 다음 스캔에서 이어 붙여
  * 파싱한다. 비어 있음은 tailLen==0 으로 판정. */
@@ -7583,9 +7589,13 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
     (void)memset(&sessionMetrics, 0, sizeof(sessionMetrics));
     pCarrier = App_NBIoTCarrierGetContext();
-    if ((pCarrier != NULL) && (pCarrier->attachStartTick != 0u))
+    if (pCarrier != NULL)
     {
-        sessionMetrics.attachElapsedMs = HAL_GetTick() - pCarrier->attachStartTick;
+        /* [ATTACH-ONE] attach 구간만의 단일 실측값을 그대로 싣는다.
+         * 종전 HAL_GetTick() - attachStartTick 는 이 지점이 selftest/계량기 프로브/
+         * 부팅 송신/모뎀 NRB 복구 뒤라 실제 attach(예 12.8s) 대신 세션 누적(40s+)이
+         * 찍혔다. 누적값과 단일 실측값을 혼용하지 않는다. */
+        sessionMetrics.attachElapsedMs = pCarrier->attachElapsedMs;
     }
     sessionMetrics.extremeWeak = App_CommIsExtremeWeak();
     App_CommApplyServiceSessionCost(&sessionMetrics);
@@ -8102,10 +8112,22 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
     if ((App_Bc95AtPlatformEventIsReady(s_bc95LastEVTIND) == APP_TRUE) ||
         (App_Bc95AtEVTINDMaskReady(s_bc95EVTINDSeenMask) == APP_TRUE))
     {
+        uint8_t evtindLatchDup;
         /* [v17 ADD] 기본 규칙(4:0:3) 충족이 아니라 폴백(0+(3|8))으로
          * 진입한 경우를 로그에서 구분한다: ev=4 유실 복구 경로의
          * 실측 추적용 (마스크가 0x0119가 아닌데 ready로 진입한 세션) */
-        if (App_Bc95AtEVTINDMaskReadyFallbackOnly(s_bc95EVTINDSeenMask) == APP_TRUE)
+        evtindLatchDup = ((s_evtindLatchLogged != 0u) &&
+                          (s_evtindLatchLoggedLast == (int8_t)s_bc95LastEVTIND) &&
+                          (s_evtindLatchLoggedMask == s_bc95EVTINDSeenMask)) ? 1u : 0u;
+        s_evtindLatchLoggedLast = (int8_t)s_bc95LastEVTIND;
+        s_evtindLatchLoggedMask = s_bc95EVTINDSeenMask;
+        s_evtindLatchLogged     = 1u;
+
+        if (evtindLatchDup != 0u)
+        {
+            /* [EVTIND-LATCH-ONCE] 같은 부팅에서 동일 결과 반복 - 로그 생략 */
+        }
+        else if (App_Bc95AtEVTINDMaskReadyFallbackOnly(s_bc95EVTINDSeenMask) == APP_TRUE)
         {
             APP_LOGN("NBIOT", "[[BootTrack]] EVTIND-latch captured(0:3|8 fallback) mask=0x%04X. Ready UL/DL",
                      s_bc95EVTINDSeenMask);
@@ -10962,6 +10984,8 @@ AppStatus_t App_NBIoTCarrierAttachMandatory(void)
     (void)memset(&g_appNbiotCarrierContext, 0, sizeof(g_appNbiotCarrierContext));
     g_appBc95RegisteringStuckRecoveryUsed = APP_FALSE;
     g_appNbiotCarrierContext.attachStartTick = HAL_GetTick();
+    /* [ATTACH-ONE] 이전 세션의 실측값이 남지 않도록 초기화한다. */
+    g_appNbiotCarrierContext.attachElapsedMs = 0u;
     g_appNbiotCarrierContext.attachState = APP_NBIOT_ATTACH_STATE_BOOT_WAIT;
     g_appNbiotCarrierContext.powerOffState = APP_NBIOT_POWEROFF_STATE_IDLE;
     g_appNbiotCarrierContext.lastResetType = APP_NBIOT_CARRIER_RESET_NONE;
@@ -11117,10 +11141,11 @@ attach_finalize:
 #ifdef NBIOT_SUPPORT_DNS
             (void)App_Bc95AtWarmupDns(WARMUPDNS_SERVER_DOMAIN);
 #endif // NBIOT_SUPPORT_DNS
+            g_appNbiotCarrierContext.attachElapsedMs = HAL_GetTick() - g_appNbiotCarrierContext.attachStartTick;   /* [ATTACH-ONE] attach 구간 단일 실측 */
             APP_LOGN("NBIOT", APP_NBIOT_REPORT_LOG_ATTACH
                      " success attempt=%u elapsed=%lums phase=%s ip=%s specialWake=%u",
                      (unsigned)g_appNbiotCarrierContext.attachAttemptCount,
-                     (unsigned long)(HAL_GetTick() - g_appNbiotCarrierContext.attachStartTick),
+                     (unsigned long)g_appNbiotCarrierContext.attachElapsedMs,
                      App_Bc95AtGetNetPhaseString(netStatus.phase),
                      netStatus.ipAddr,
                      (unsigned)specialWakePolicy);
