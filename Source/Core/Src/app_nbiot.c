@@ -197,10 +197,25 @@
 #define APP_NBIOT_REPORT_LOG_DETACH         "[[Detach]]"
 #define APP_NBIOT_REPORT_LOG_POWEROFF       "[[PowerOff]]"
 
+/* EMM cause 매핑. 19 = "ESM failure"(3GPP TS 24.301) - EMM 계층 자체가 아니라
+ * 그 안에 담긴 ESM(PDN) 메시지가 실패했다는 뜻이고, 진짜 사유는 한 계층 아래
+ * ESM cause 에 있다(APN/PDN 오설정·PGW 도달 불가·일시적 자원 부족 등).
+ * 다만 이 사업자 구간에서는 "일시정지" 통보도 19 로 관측되었으므로
+ * (2026-11 정지유심 실측: rejectCause=19) 정지 판정은 19 로 유지한다.
+ * 진성 해지/무효는 통상 7/8/2/26 으로 온다. hold 기간은 cause 와 무관하게
+ * 규격 고정값을 쓰고(정지 48h / 해지 168h), 이 cause 값은 진단·로그용으로만 쓴다. */
+
 #define APP_NBIOT_REJECT_CAUSE_SUSPEND        (19)
 #define APP_NBIOT_REJECT_CAUSE_TERMINATED_1   (8)
 #define APP_NBIOT_REJECT_CAUSE_TERMINATED_2   (2)
 #define APP_NBIOT_REJECT_CAUSE_TERMINATED_3   (26)
+
+/* [[CEER-CAPTURE]] 마지막 attach 거부의 AT+CEER 원문 보관(세션 RAM 전용).
+ * 종전에는 APP_LOGN 으로 1회 출력하고 버려서, hold 판정과 사후 로그 대조에
+ * 쓸 수 없었다. 이제 보관해 두고 로그가 같은 값을 참조한다. */
+#define APP_NBIOT_CEER_TEXT_MAX               (64u)
+static char    g_appNbiotLastCeer[APP_NBIOT_CEER_TEXT_MAX] = {0};
+static uint8_t g_appNbiotLastCeerValid = APP_FALSE;
 
 /* [NNMI] 서비스 서버 ACK 대기 (2차 ACK): QLWULDATASTATUS=4(1차, 플랫폼 CoAP) 이후 호출.
  * 서버 응답은 +NNMI 푸시이므로 NSORF 폴링이 아닌 래치 카운터 폴링으로 대기(문서 §1.5).
@@ -5713,6 +5728,22 @@ static uint8_t App_Bc95AtIsTerminatedRejectCause(int32_t rejectCause)
             (rejectCause == APP_NBIOT_REJECT_CAUSE_TERMINATED_3)) ? APP_TRUE : APP_FALSE;
 }
 
+/* [[CEER-CAPTURE]] 마지막 attach 거부의 EMM cause 원값과 CEER 문구 조회.
+ * 진단 로그가 공유한다(hold 기간 산정에는 쓰지 않는다 - 규격 고정값). */
+uint16_t App_NbiotGetLastRejectCause(void)
+{
+    return g_appNbiotCarrierContext.lastNetStatus.rejectCause;
+}
+
+const char *App_NbiotGetLastCeer(void)
+{
+    if (g_appNbiotLastCeerValid != APP_TRUE)
+    {
+        return "n/a";
+    }
+    return g_appNbiotLastCeer;
+}
+
 static uint8_t App_Bc95AtIsUsimFatalCme(int32_t cmeErr)
 {
     switch (cmeErr)
@@ -6002,7 +6033,16 @@ AppStatus_t App_Bc95AtWaitForNetwork(uint32_t totalTimeoutMs, AppBc95NetStatus_t
                             }
                             (void)memcpy(ceerLine, p_ceer, ceerLen);
                             ceerLine[ceerLen] = '\0';
-                            APP_LOGN("NBIOT", "[[CEER]] %s", ceerLine);
+                            /* [[CEER-CAPTURE]] 원문을 보관하고 EMM cause 와 함께 남긴다.
+                             * cause 만으로는 19 의 실제 사유(정지/APN/PDN)를 구분할 수 없다. */
+                            (void)memcpy(g_appNbiotLastCeer, ceerLine,
+                                         (ceerLen < (size_t)APP_NBIOT_CEER_TEXT_MAX)
+                                             ? (ceerLen + 1u) : (size_t)APP_NBIOT_CEER_TEXT_MAX);
+                            g_appNbiotLastCeer[APP_NBIOT_CEER_TEXT_MAX - 1u] = '\0';
+                            g_appNbiotLastCeerValid = APP_TRUE;
+                            APP_LOGN("NBIOT", "[[CEER]] %s (EMM cause=%u)",
+                                     ceerLine, (unsigned)snapshot.rejectCause);
+
                         }
                     }
                 }

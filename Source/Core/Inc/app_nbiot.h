@@ -399,6 +399,12 @@ void        App_DlAckCountFrame(const uint8_t *p_frame, uint16_t len, uint8_t is
 uint32_t    App_DlAckGetCount(uint8_t cmd);
 const char *App_DlAckNameOf(uint8_t cmd);
 
+/* [[CEER-CAPTURE]] 마지막 attach 거부의 EMM cause 원값 / AT+CEER 원문.
+ * hold 기간은 규격(48h) 고정이지만, APN 오설정 등 다른 사유로 같은 cause 가 온 경우를
+ * 사후에 구분하기 위한 진단 근거로 쓴다. */
+uint16_t    App_NbiotGetLastRejectCause(void);
+const char *App_NbiotGetLastCeer(void);
+
 #ifdef __cplusplus
 }
 #endif

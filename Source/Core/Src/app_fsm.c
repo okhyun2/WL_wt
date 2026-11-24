@@ -3437,9 +3437,14 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             }
         }
 
-        APP_LOGW("FSM", "[[UsimHold]] phase=%s timebase=%s -> disarm AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
+        /* [[CEER-CAPTURE]] hold 기간은 규격 고정값(정지 48h / 해지 168h)이다.
+         * cause/ceer 는 APN 오설정 등 다른 사유로 같은 cause 가 온 경우를
+         * 사후에 구분하기 위한 진단 필드일 뿐, 기간 산정에 쓰지 않는다. */
+        APP_LOGW("FSM", "[[UsimHold]] phase=%s timebase=%s emm=%u ceer=%s -> disarm AlarmA, hold AlarmB(service/mgmt) %luh until %lu %02lu:%02lu:%02lu",
                  App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
                  App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
+                 (unsigned)App_NbiotGetLastRejectCause(),
+                 App_NbiotGetLastCeer(),
                  (unsigned long)holdHours,
                  (unsigned long)g_appFsmUsimHold.holdUntilDateKey,
                  (unsigned long)(g_appFsmUsimHold.holdUntilMsOfDay / 3600000u),

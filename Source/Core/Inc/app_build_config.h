@@ -80,8 +80,18 @@ extern "C" {
  *  - 활성화: 아래 주석을 해제한다 (#define). 부트로더 사이드
  *    (SUPPORT_BOOTLOADER_UPDATE)와 별개 스위치다.
  * ============================================================ */
-/* #define APP_NBIOT_FW_UPD_ENABLE */
+/* [DFOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
+ *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
+ *      처리 코드가 전부 컴파일에서 제외되어 바이너리에 남지 않는다.
+ *  1 = 제공. 아래 APP_NBIOT_FW_UPD_ENABLE 이 자동으로 켜진다.
+ *  ※ 모듈(BC95) FOTA — AT+QLWFOTAIND=0 / QLWEVTIND:5 hold — 는 모뎀 벤더 기능으로
+ *    이 스위치와 무관하게 항상 유지된다. */
+#define APP_SUPPORT_DFOTA                           (0)
 
+#if (APP_SUPPORT_DFOTA == 1)
+#define APP_NBIOT_FW_UPD_ENABLE                     (1)
+#endif
+ 
 /* flash layout (bootloader + single application) */
 /*
 #define APP_FLASH_TARGET_SIZE_BYTES                 (128u * 1024u) //128KB:128u*1024u, 192KB:192u*1024u
