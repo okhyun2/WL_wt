@@ -229,6 +229,13 @@ static uint8_t g_appNbiotLastCeerValid = APP_FALSE;
  * 실행 결과는 APP_LOGN으로 남기며, period/spread 저장 실패 시에도 수신 자체는
  * ack 카운트된다(수신-실행 분리).
  * ========================================================================== */
+/* [DL-ACK] 6.8 서버 ACK — 단말이 보낸 프레임에 대한 서버 확인응답.
+ * payload 없음(프레임 총 4바이트: A3 | msgLen | cmd | checksum). 실행 동작은 없고
+ * 수신 사실만 로그로 남긴다. 종전에는 case 가 없어 default 로 빠져
+ * "[[DlCmd]] unhandled cmd=0x10(ack)" 로 출력됐다(미구현 항목처럼 오독됨 - 실측 2026-11-24).
+ * 수신 카운트는 App_DlAckCountFrame() 이 프레임 분류 단계에서 이미 누적하므로
+ * 이 case 에서 다시 세지 않는다(중복 카운트 방지). */
+#define APP_DL_CMD_ACK                        (0x10u)
 #define APP_DL_CMD_RESET                      (0x50u)
 #define APP_DL_CMD_PERIOD                     (0x51u)
 #define APP_DL_CMD_SPREAD                     (0x52u)
@@ -2877,7 +2884,7 @@ void App_DlAckInit(void)
 {
     (void)memset((void *)&s_appDlAckTable, 0, sizeof(s_appDlAckTable));
     s_appDlAckInitDone = 1u;
-    (void)App_DlAckRegisterCmd(0x10u, "ack");      /* [2026-11-05] 6.8 서버 ACK — 응답 확인용, 실행 없음 */
+    (void)App_DlAckRegisterCmd(APP_DL_CMD_ACK, "ack");   /* [2026-11-05] 6.8 서버 ACK — 응답 확인용, 실행 없음 */
     (void)App_DlAckRegisterCmd(0x50u, "reset");
     (void)App_DlAckRegisterCmd(0x51u, "period");
     (void)App_DlAckRegisterCmd(0x52u, "spread");
@@ -3199,6 +3206,16 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
 
     switch (cmd)
     {
+        case APP_DL_CMD_ACK:
+            /* [DL-ACK] 서버 확인응답 - 실행할 동작 없음.
+             * 카운트는 App_DlAckCountFrame() 이 이미 누적했으므로 조회만 한다.
+             * ACK 대기(App_Bc95AtWaitUdpAck)는 프레임 종류와 무관하게 소켓 수신으로
+             * 완료 판정하므로 이 case 는 규격 증빙용 기록이다. */
+            APP_LOGN("NBIOT", "[[DlCmd]] ack(6.8) received len=%u path=%s -> no action (count=%lu)",
+                     (unsigned)len, (isServicePath != APP_FALSE) ? "service" : "mgmt",
+                     (unsigned long)App_DlAckGetCount(APP_DL_CMD_ACK));
+            break;
+
         case APP_DL_CMD_RESET:
             APP_LOGN("NBIOT", "[[DlCmd]] reset(6.5) requested -> system reset in %u ms",
                      (unsigned)APP_DL_CMD_RESET_DELAY_MS);
@@ -10210,6 +10227,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     }
     else if ((status == APP_STATUS_OK) && (waitServerAck == APP_TRUE))
     {
+        AppStatus_t ackStatus;
         const char *p_ackPath = (isMgmtPath != APP_FALSE) ? "mgmt" : "service";
         uint8_t ackPathEnabled = (isMgmtPath != APP_FALSE)
                                  ? (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE
@@ -10220,8 +10238,26 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
         }
         else
         {
-            APP_LOGD("NBIOT", "%s wait %s ACK timeout=%lu ms poll=%lu ms", p_logTag, p_ackPath, (unsigned long)ackTimeoutMs, (unsigned long)ackPollMs);
-            status = App_Bc95AtWaitUdpAck(socketId, ackTimeoutMs, ackPollMs);
+            APP_LOGN("NBIOT", "[SOCKDIAG] %s wait %s ACK timeout=%lu ms poll=%lu ms", p_logTag, p_ackPath, (unsigned long)ackTimeoutMs, (unsigned long)ackPollMs);
+            ackStatus = App_Bc95AtWaitUdpAck(socketId, ackTimeoutMs, ackPollMs);
+        }
+
+        /* [ACK-VS-SEND] NSOSTR status=1 로 모듈이 송신을 확정한 뒤의 ACK 부재는
+         * "전송 실패"가 아니다. 종전에는 ACK 타임아웃이 status 를 덮어써 상위에서
+         * mgmt send failed(UART_TIMEOUT) 로 오보되었고, 저장 레코드 경로에서는
+         * sent-mark/삭제가 건너뛰어져 다음 세션에 같은 레코드가 중복 송신될 수 있었다.
+         * (실측 2026-11-24: NSOSTR confirmed 1049ms -> mgmt ACK 3000ms 무응답 ->
+         *  stage=5 status=13 으로 실패 보고. 원인은 서버 하향 응답 부재)
+         * 전송 확정은 유지하고 ACK 부재는 경고 로그로만 남긴다.
+         * service 경로는 종전 동작(ACK 부재 시 실패 반환)을 그대로 둔다. */
+        if ((ackStatus != APP_STATUS_OK) && (isMgmtPath != APP_FALSE))
+        {
+            APP_LOGW("NBIOT", "[SOCKDIAG] %s mgmt ACK absent (%d) but send confirmed -> treat as sent",
+                     p_logTag, (int)ackStatus);
+        }
+        else if (ackStatus != APP_STATUS_OK)
+        {
+            status = ackStatus;
         }
     }
     else if ((status == APP_STATUS_OK) && (waitServerAck != APP_TRUE))
@@ -11548,6 +11584,7 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
     AppMeterServerFormatResult_t buildResult;
     uint8_t packet[APP_METER_SERVER_FORMAT_MAX_PACKET_SIZE];
     uint8_t effectiveDeleteStorage;
+    AppStatus_t ackStatus = APP_STATUS_OK;
 
     APP_RETURN_IF_FALSE((p_logTag != NULL) && (p_host != NULL), APP_STATUS_INVALID_PARAM);
 
@@ -11668,14 +11705,15 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
 
     if (status == APP_STATUS_OK)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] %s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u",
+        APP_LOGN("NBIOT", "[SOCKDIAG] %s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u ack=%d(%s)",
                  p_logTag,
                  (int)sendResult.lastStage,
                  sendResult.resolvedIp,
                  port,
                  (unsigned)sendResult.sentBytes,
                  (unsigned)sendResult.seqNumber,
-                 (unsigned)sendResult.sendConfirmed);
+                 (unsigned)sendResult.sendConfirmed,
+                 (int)ackStatus, App_NbiotDiagStatusName(ackStatus));
 #if (APP_TEST_SERVER_TX_BUZZER_ENABLE == APP_TRUE)
                 App_NbiotTestNotifyServerTxBuzzer();
 #endif
