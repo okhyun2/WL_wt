@@ -1433,7 +1433,8 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 APP_LOGW("LP", "AlarmA disarm on hold failed -> leave state");
             }
             alarmAConfigured = APP_FALSE;
-            APP_LOGN("LP", "AlarmA skip arm: usim hold active");
+            APP_LOGN("LP", "[[AlarmA(meter)]] skip arm: usim hold active permanent=%u",
+                     (unsigned)App_FsmUsimHoldIsPermanent());
         }
         else
         {
@@ -1465,7 +1466,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                     APP_LOGW("LP", "AlarmB disarm on terminated hold failed st=%ld -> leave state", (long)alarmBStatus);
                 }
                 alarmBConfigured = APP_FALSE;
-                APP_LOGW("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset)");
+                APP_LOGN("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset)");
             }
             else if ((App_FsmUsimHoldIsActive() != 0u) &&
                      (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))

@@ -181,6 +181,9 @@ static AppFsmContext_t g_appFsmContext;
 static AppFsmMeterScheduleContext_t g_appFsmMeterSchedule;
 static AppFsmTxScheduleContext_t g_appFsmTxSchedule;      /* service server */
 static AppFsmUsimHoldContext_t g_appFsmUsimHold;
+/* [[TERMINATED-HOLD]] 부팅 후 첫 게이트 평가에서 hold 상태를 1회 출력하기 위한 플래그.
+ * hold 컨텍스트는 RAM(.bss) 전용이므로 리셋하면 초기화된다 - 그 사실을 로그로 남긴다. */
+static uint8_t s_appFsmHoldBootSnapshotLogged = APP_FALSE;
 extern NFC_LP_Handle_t g_nfcLpHandle;
 
 static void App_FsmMarkComponent(AppFsmComponentId_t id,
@@ -3379,6 +3382,38 @@ AppStatus_t App_FsmUsimHoldGetDeadline(AppDateTime_t *p_dueTime)
                                           p_dueTime);
 }
 
+/* [[TERMINATED-HOLD]] hold 상태 스냅샷(진단 전용, 동작 변경 없음).
+ * notice 레벨이므로 제품 빌드(APP_LOG_STRIP_VERBOSE=TRUE)에서도 출력된다.
+ *   boot             : 리셋 직후 상태(RAM 전용이므로 항상 inactive)
+ *   hold-enter       : 정지(48h) hold 진입, deadline=set retry=scheduled
+ *   terminated-enter : 해지 무기한 hold 진입, deadline=none retry=never
+ *   expired          : 정지 hold 만료 -> 해제
+ *   terminated-gate  : attach/send 차단 1회마다 */
+static void App_FsmUsimHoldLogState(const char *p_tag)
+{
+    AppDateTime_t deadline;
+    uint8_t hasDeadline = APP_FALSE;
+
+    if (App_FsmUsimHoldGetDeadline(&deadline) == APP_STATUS_OK)
+    {
+        hasDeadline = APP_TRUE;
+    }
+
+    APP_LOGN("FSM",
+             "[[UsimHold]] state tag=%s active=%u phase=%s permanent=%u rtcValid=%u deadline=%s retry=%s",
+             (p_tag != NULL) ? p_tag : "-",
+             (unsigned)g_appFsmUsimHold.active,
+             (g_appFsmUsimHold.active == APP_TRUE)
+                 ? App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase)
+                 : "none",
+             (unsigned)g_appFsmUsimHold.permanent,
+             (unsigned)g_appFsmUsimHold.rtcValidMode,
+             (hasDeadline == APP_TRUE) ? "set" : "none",
+             (g_appFsmUsimHold.permanent == APP_TRUE)
+                 ? "never"
+                 : ((g_appFsmUsimHold.active == APP_TRUE) ? "scheduled" : "n/a"));
+}
+
 static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
 {
     AppStatus_t status;
@@ -3421,11 +3456,13 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             }
         }
 
-        APP_LOGW("FSM", "[[UsimHold]] phase=%s timebase=%s emm=%u ceer=%s -> TERMINATED: hold indefinite (no retry until reset)",
+        APP_LOGN("FSM", "[[UsimHold]] phase=%s timebase=%s emm=%u ceer=%s -> TERMINATED: hold indefinite (no retry until reset)",
                  App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)phase),
                  App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
                  (unsigned)App_NbiotGetLastRejectCause(),
                  App_NbiotGetLastCeer());
+        App_FsmUsimHoldLogState("terminated-enter");
+        APP_LOGN("FSM", "[[UsimHold]] terminated-alarm A=disarm B=disarm-on-sleep (no expiry wake)");
         return APP_STATUS_OK;
     }
 
@@ -3494,6 +3531,7 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
                  (unsigned long)(g_appFsmUsimHold.holdUntilMsOfDay / 3600000u),
                  (unsigned long)((g_appFsmUsimHold.holdUntilMsOfDay % 3600000u) / 60000u),
                  (unsigned long)((g_appFsmUsimHold.holdUntilMsOfDay % 60000u) / 1000u));
+        App_FsmUsimHoldLogState("hold-enter");
         return APP_STATUS_OK;
     }
 
@@ -3519,6 +3557,14 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
     APP_RETURN_IF_FALSE(p_blocked != NULL, APP_STATUS_INVALID_PARAM);
     *p_blocked = APP_FALSE;
 
+    /* [[TERMINATED-HOLD]] 부팅 후 첫 평가 1회: hold 컨텍스트가 RAM 전용임을 로그로 남긴다.
+     * 리셋 후 이 줄이 active=0 permanent=0 이면 "리셋이 해지 hold 를 지웠다"는 증거다. */
+    if (s_appFsmHoldBootSnapshotLogged != APP_TRUE)
+    {
+        s_appFsmHoldBootSnapshotLogged = APP_TRUE;
+        App_FsmUsimHoldLogState("boot");
+    }
+
     if (g_appFsmUsimHold.active != APP_TRUE)
     {
         return APP_STATUS_OK;
@@ -3529,8 +3575,10 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
     if (g_appFsmUsimHold.permanent == APP_TRUE)
     {
         *p_blocked = APP_TRUE;
-        APP_LOGN("FSM", "[[UsimHold]] phase=%s terminated hold -> block attach/send until reset (no retry)",
-                 App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase));
+        APP_LOGN("FSM", "[[UsimHold]] phase=%s permanent=%u -> block attach/send until reset (no retry)",
+                 App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase),
+                 (unsigned)g_appFsmUsimHold.permanent);
+        App_FsmUsimHoldLogState("terminated-gate");
         return APP_STATUS_OK;
     }
 
@@ -3567,6 +3615,7 @@ static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked)
         APP_LOGN("FSM", "[[UsimHold]] phase=%s hold expired -> allow retry",
                  App_Bc95AtGetNetPhaseString((AppBc95NetPhase_t)g_appFsmUsimHold.phase));
         App_FsmUsimHoldClear();
+        App_FsmUsimHoldLogState("expired");
         return APP_STATUS_OK;
     }
 
