@@ -1566,17 +1566,6 @@ static AppStatus_t App_SystemEnterStopMode(void)
         allowPeriodicFallback = APP_TRUE;
 #endif
 
-        /* [[TERMINATED-WUT]] 해지 유심 무기한 hold 에서는 AlarmA/AlarmB 가 모두 해제되어
-         * 위 로직이 주기 WUT(1h) 폴백을 켠다. 이 경우 매시간 wake->즉시 재슬립만 반복하고
-         * 망접속은 어차피 게이트가 막으므로 폴백을 끈다. 아래 else 분기에서
-         * App_SystemRtcDisableWakeupTimer() 가 호출되어 WUTE/WUTIE 가 실제로 해제된다.
-         * forcedWakeupSeconds(단발 강제 wake) 경로는 그대로 둔다 - 명시적 1회 요청이다. */
-        if (App_FsmUsimHoldIsPermanent() != 0u)
-        {
-            allowPeriodicFallback = APP_FALSE;
-            APP_LOGN("LP", "[[WUT]] terminated hold -> periodic fallback OFF (wake only by NFC/reset)");
-        }
-
         if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
             (forcedShortConfigured != APP_TRUE))
         {
