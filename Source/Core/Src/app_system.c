@@ -1378,11 +1378,23 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 txOk    = APP_FALSE;
             }
             else if ((App_FsmUsimHoldIsActive() != 0u) &&
-                     (App_FsmUsimHoldGetDeadline(&holdDue) == APP_STATUS_OK))
+                     (App_FsmUsimHoldGetNextWake(&holdDue) == APP_STATUS_OK))
             {
+                AppDateTime_t holdDeadline;
+                uint32_t dueSec = 0u;
+                uint32_t deadlineSec = 0u;
+
                 txDue = holdDue;
                 txOk  = APP_TRUE;
-                txState = "hold-expiry";
+                /* [[HOLD-KEEPALIVE]] 다음 wake 가 만료인지 1시간 keepalive 인지 구분해 표기. */
+                txState = "hold-keepalive";
+                if ((App_FsmUsimHoldGetDeadline(&holdDeadline) == APP_STATUS_OK) &&
+                    (App_SystemDateTimeToScalar(&holdDeadline, &deadlineSec) == APP_TRUE) &&
+                    (App_SystemDateTimeToScalar(&holdDue, &dueSec) == APP_TRUE) &&
+                    (dueSec == deadlineSec))
+                {
+                    txState = "hold-expiry";
+                }
             }
         }
 

@@ -2417,7 +2417,17 @@ static AppStatus_t App_FsmCheckMeterScheduledState(uint8_t *p_state)
 #else
     dueSlotKey = (g_appFsmMeterSchedule.nextDueDateKey * 100u) +
                  (g_appFsmMeterSchedule.nextDueMsOfDay / ((uint32_t)g_appFsmMeterSchedule.periodHours * 3600000u));
-#endif // APP_DEBUG_METER_PERIOD_MS 
+#endif // APP_DEBUG_METER_PERIOD_MS
+    /* [[HOLD-KEEPALIVE]] 다음 wake 가 만료인지 1시간 keepalive 인지 구분해 표기. */
+    txState = "hold-keepalive";
+    if ((App_FsmUsimHoldGetDeadline(&holdDeadline) == APP_STATUS_OK) &&
+        (App_SystemDateTimeToScalar(&holdDeadline, &deadlineSec) == APP_TRUE) &&
+        (App_SystemDateTimeToScalar(&holdDue, &dueSec) == APP_TRUE) &&
+        (dueSec == deadlineSec))
+    {
+        txState = "hold-expiry";
+    }
+
     if (dueSlotKey == g_appFsmMeterSchedule.lastDispatchedSlotKey)
     {
         return APP_STATUS_MSGQ_EMPTY;
