@@ -31,6 +31,8 @@ void SysTick_Handler(void)
 
 void LPUART1_IRQHandler(void)
 {
+#if (APP_SUPPORT_DFOTA == 1)
     /* [FW-UPD] 관리서버 UDP 다운로드 수신 (boot_udp_dl.c 내부 HAL 처리 위임) */
     BootUdpDlUartIrq();
+#endif
 }

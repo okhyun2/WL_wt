@@ -20,9 +20,11 @@ int main(void)
     BootInfoLoad(&info);
     BootSaveOrResetDefaults(&info);
 
+#if (APP_SUPPORT_DFOTA == 1)
     /* [FW-UPD] 관리서버 UDP 앱 업데이트: DlMeta.active=1이면 여기서 다운로드 수행.
      * 성공 시 플래그 소거 + 새 이미지가 APP 슬롯에 기록되어 아래 점프에서 반영. */
     BootUdpDlRun();
+#endif
 
     if (info.bootState == BOOT_STATE_UPDATE_REQUESTED)
     {
