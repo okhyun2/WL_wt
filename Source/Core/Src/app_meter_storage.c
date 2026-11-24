@@ -4,6 +4,8 @@
 
 #include "app_build_config.h"
 #include "app_log.h"
+#include "app_nbiot.h"            /* [SIM-GUARD] App_NBIoTGetSimIccid */
+#include "app_meter_server_format.h"  /* [SIM-GUARD] App_MeterServerOptionsClear */
 
 typedef struct APP_METER_STORAGE_PACKED
 {
@@ -908,6 +910,142 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
 {
     APP_RETURN_IF_FALSE(p_config != NULL, APP_STATUS_INVALID_PARAM);
     return App_ConfigSlotSave(&g_appDeviceConfigRegion, p_config);
+}
+
+/* ================================================================
+ * [SIM-GUARD] 유심 변경 감지 -> EEPROM 전체 초기화
+ *
+ * 왜 필요한가: EEPROM 에는 유심에서 파생된 값이 섞여 저장된다.
+ *   - meter options : deviceSerialBcd(= 장치코드 + ICCID[10..17]), 주기, ACK 설정
+ *   - meter records : 72슬롯 검침 이력(이전 유심/계량기 기준)
+ * 유심을 교체하면 이전 유심의 파생값이 그대로 남아, 새 유심인데 서버에는
+ * 옛 일련번호로 보고되는 등 추적 불가 상태가 된다.
+ *
+ * 지문(fingerprint)은 AppDeviceConfig_t 의 reserved[32] 를 쓴다.
+ *   reserved[0]      = APP_SIM_GUARD_MARKER (지문 유효)
+ *   reserved[1]      = 길이
+ *   reserved[2..]    = ICCID ASCII
+ * 구조체 크기(39B)를 바꾸지 않으므로 기존 EEPROM 과 호환되며,
+ * 종전 펌웨어가 남긴 reserved 는 0 이라 "지문 없음 = 최초 실행" 으로 판정된다.
+ *
+ * 초기화 범위: meter options + meter records + device config(bootCount).
+ * 단, logLevel / linkType 은 유심과 무관한 진단/구성 값이므로 보존한다
+ * (초기화로 로그 레벨이 기본값으로 떨어지면 이후 디버깅 자체가 불가능해진다).
+ * ================================================================ */
+#define APP_SIM_GUARD_MARKER        (0xA5u)
+#define APP_SIM_GUARD_ICCID_MAX     (20u)     /* reserved[2..21] */
+#define APP_SIM_GUARD_OFS_MARKER    (0u)
+#define APP_SIM_GUARD_OFS_LEN       (1u)
+#define APP_SIM_GUARD_OFS_ICCID     (2u)
+
+static uint8_t App_SimGuardFingerprintValid(const AppDeviceConfig_t *p_config)
+{
+    return (uint8_t)((p_config->reserved[APP_SIM_GUARD_OFS_MARKER] == APP_SIM_GUARD_MARKER) ? 1u : 0u);
+}
+
+static void App_SimGuardWriteFingerprint(AppDeviceConfig_t *p_config, const char *p_iccid)
+{
+    size_t len = strlen(p_iccid);
+
+    if (len > (size_t)APP_SIM_GUARD_ICCID_MAX) { len = (size_t)APP_SIM_GUARD_ICCID_MAX; }
+
+    p_config->reserved[APP_SIM_GUARD_OFS_MARKER] = APP_SIM_GUARD_MARKER;
+    p_config->reserved[APP_SIM_GUARD_OFS_LEN]    = (uint8_t)len;
+    (void)memset(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], 0,
+                 sizeof(p_config->reserved) - APP_SIM_GUARD_OFS_ICCID);
+    (void)memcpy(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], p_iccid, len);
+}
+
+static uint8_t App_SimGuardFingerprintEquals(const AppDeviceConfig_t *p_config, const char *p_iccid)
+{
+    uint8_t len = p_config->reserved[APP_SIM_GUARD_OFS_LEN];
+    size_t curLen = strlen(p_iccid);
+
+    if ((size_t)len != curLen) { return APP_FALSE; }
+    if (len == 0u)             { return APP_FALSE; }
+    return (uint8_t)((memcmp(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], p_iccid, (size_t)len) == 0)
+                     ? APP_TRUE : APP_FALSE);
+}
+
+AppStatus_t App_SimIdentityGuardCheck(void)
+{
+    AppDeviceConfig_t config;
+    char    iccid[APP_NBIOT_SIM_ICCID_BUF_SIZE];
+    uint8_t preservedLogLevel;
+    uint8_t preservedLinkType;
+    uint8_t hadFingerprint;
+
+    if (App_NBIoTGetSimIccid(iccid, sizeof(iccid)) != APP_TRUE)
+    {
+        /* ICCID 미확보 - 아직 판단할 수 없다. 아무것도 건드리지 않는다. */
+        return APP_STATUS_INIT_FAILED;
+    }
+
+    (void)memset(&config, 0, sizeof(config));
+    if (App_DeviceConfigLoad(&config) != APP_STATUS_OK)
+    {
+        /* 설정 슬롯을 읽지 못하면 지문 판정 불가 - 초기화하지 않고 보류. */
+        APP_LOGW("SIMG", "[[SimGuard]] device config load fail -> skip (iccid=%s)", iccid);
+        return APP_STATUS_INIT_FAILED;
+    }
+
+    hadFingerprint = App_SimGuardFingerprintValid(&config);
+
+    if (hadFingerprint == 0u)
+    {
+        /* 최초 실행 / 종전 펌웨어에서 올라온 경우: 현재 유심을 기준으로 기록만 한다.
+         * 여기서 초기화하면 기존 단말의 검침 이력이 펌웨어 업데이트만으로 날아간다. */
+        App_SimGuardWriteFingerprint(&config, iccid);
+        (void)App_DeviceConfigSave(&config);
+        APP_LOGN("SIMG", "[[SimGuard]] baseline recorded (iccid=%s) -> no purge", iccid);
+        return APP_STATUS_OK;
+    }
+
+    if (App_SimGuardFingerprintEquals(&config, iccid) == APP_TRUE)
+    {
+        return APP_STATUS_OK;   /* 동일 유심 - 조용히 통과 */
+    }
+
+    /* --- 유심 변경 확정 --- */
+    {
+        char oldIccid[APP_SIM_GUARD_ICCID_MAX + 1u];
+        uint8_t oldLen = config.reserved[APP_SIM_GUARD_OFS_LEN];
+        if (oldLen > (uint8_t)APP_SIM_GUARD_ICCID_MAX) { oldLen = (uint8_t)APP_SIM_GUARD_ICCID_MAX; }
+        (void)memcpy(oldIccid, &config.reserved[APP_SIM_GUARD_OFS_ICCID], oldLen);
+        oldIccid[oldLen] = '\0';
+
+        APP_LOGN("SIMG", "[[SimGuard]] USIM changed: old=%s new=%s -> purge EEPROM", oldIccid, iccid);
+    }
+
+    preservedLogLevel = config.logLevel;
+    preservedLinkType = config.linkType;
+
+    /* 1) 검침 옵션(일련번호/주기/ACK) */
+    if (App_MeterServerOptionsClear() != APP_STATUS_OK)
+    {
+        APP_LOGW("SIMG", "[[SimGuard]] meter options clear FAILED");
+    }
+    /* 2) 검침 이력 72슬롯 */
+    if (App_MeterStorageClearAll() != APP_STATUS_OK)
+    {
+        APP_LOGW("SIMG", "[[SimGuard]] meter storage clear FAILED");
+    }
+    /* 3) 디바이스 설정 - bootCount 리셋, logLevel/linkType 은 보존 후 새 지문 기록 */
+    (void)App_DeviceConfigClear();
+    (void)memset(&config, 0, sizeof(config));
+    config.bootCountValid = 1u;
+    config.bootCount      = 0u;
+    config.logLevel       = preservedLogLevel;
+    config.linkType       = preservedLinkType;
+    App_SimGuardWriteFingerprint(&config, iccid);
+    if (App_DeviceConfigSave(&config) != APP_STATUS_OK)
+    {
+        APP_LOGW("SIMG", "[[SimGuard]] device config re-save FAILED (fingerprint not stored)");
+    }
+
+    APP_LOGN("SIMG", "[[SimGuard]] purge done (kept logLevel=%u linkType=%u)",
+             (unsigned)preservedLogLevel, (unsigned)preservedLinkType);
+    return APP_STATUS_NOT_INITIALIZED;
 }
 
 AppStatus_t App_DeviceConfigClear(void)

@@ -4240,6 +4240,17 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             {
                 //start cold-boot reset/provision flow
                 trackStatus = App_NBIoTColdBootResetTrack();
+
+                /* [SIM-GUARD] 유심 교체 감지 -> EEPROM 초기화.
+                 * 호출 위치를 selftest ifdef 밖 / attach 성패 판정 앞에 둔다:
+                 *   ① 비-selftest 빌드에서도 반드시 수행
+                 *   ② 정지/해지 유심은 attach 가 실패해 trackStatus != OK 로 조기 반환되므로,
+                 *      그 앞에서 호출해야 교체가 감지된다.
+                 * ICCID 는 App_NbiotSyncPlatformParams() 가 attach 이전에 AT+NCCID? 로
+                 * 이미 확보한다(로컬 SIM 파일 판독이므로 네트워크 등록과 무관).
+                 * 확보 실패(유심 없음/모뎀 무응답)면 INIT_FAILED 로 아무것도 지우지 않는다. */
+                (void)App_SimIdentityGuardCheck();
+
                 if (trackStatus != APP_STATUS_OK)
                 {
                     return App_FsmHandleWakeupLowPower("boot reset track fail", trackStatus);

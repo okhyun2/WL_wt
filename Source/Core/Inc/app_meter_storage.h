@@ -133,6 +133,13 @@ AppStatus_t App_DeviceConfigInit (void);
 AppStatus_t App_DeviceConfigLoad (AppDeviceConfig_t *p_config);
 AppStatus_t App_DeviceConfigSave (const AppDeviceConfig_t *p_config);
 AppStatus_t App_DeviceConfigClear(void);
+
+/* [SIM-GUARD] 유심(USIM/ICCID) 변경 감지 시 EEPROM 전체 초기화.
+ * 부팅 시 ICCID 확보 직후 1회 호출. 반환값:
+ *   APP_STATUS_OK               : 변화 없음(또는 최초 기준 기록만 수행)
+ *   APP_STATUS_INIT_FAILED      : ICCID 미확보 - 아직 판단 불가(다음 부팅 재시도)
+ *   APP_STATUS_NOT_INITIALIZED  : 유심이 바뀌어 EEPROM 을 초기화했다 */
+AppStatus_t App_SimIdentityGuardCheck(void);
 void        App_DeviceConfigInfo (void);
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config);
 
