@@ -1100,13 +1100,15 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
              (p_config->linkType == 1u) ? "NB-IoT" : "unknown");
 
     /* reserved 영역 중 0이 아닌 바이트만 표시 (디버깅용) */
+    #ifdef DEBUG
     for (i = 0u; i < sizeof(p_config->reserved); i++)
     {
         if (p_config->reserved[i] != 0u)
         {
-            APP_LOGI("CFG", "  reserved[%lu]   : 0x%02X", i, p_config->reserved[i]);
+            APP_LOGD("CFG", "  reserved[%lu]   : 0x%02X", i, p_config->reserved[i]);
         }
     }
+    #endif
 
     APP_LOGI("CFG", "  slot(idx=%u, seq=%u)",
              (unsigned)g_appDeviceConfigRegion.latestSlotIndex,
