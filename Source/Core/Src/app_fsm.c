@@ -133,6 +133,9 @@ typedef struct
     uint8_t enabled;
     uint8_t periodHours;
     uint8_t rtcReadyLogged;
+    uint8_t holdSkipLogged;      /* [[HOLD-SKIP-LOG]] 1=현재 hour 버킷 skip 로그 출력됨 */
+    uint8_t holdSkipLoggedHour;
+    uint32_t holdSkipLoggedDateKey;
     uint32_t nextDueDateKey;
     uint32_t nextDueMsOfDay;
     uint32_t lastDispatchedSlotKey;
@@ -2343,6 +2346,7 @@ static AppStatus_t App_FsmMeterScheduleEnsureInitialized(void)
         g_appFsmMeterSchedule.initialized = APP_FALSE;
         g_appFsmMeterSchedule.enabled = APP_FALSE;
         g_appFsmMeterSchedule.rtcReadyLogged = APP_FALSE;
+        g_appFsmMeterSchedule.holdSkipLogged = APP_FALSE;
         return APP_STATUS_NOT_INITIALIZED;
     }
 
@@ -2425,9 +2429,23 @@ static AppStatus_t App_FsmCheckMeterScheduledState(uint8_t *p_state)
      * due 를 소비하지 않으므로 hold 해제 후 정상 재개된다. */
     if (App_FsmUsimHoldIsActive() != 0u)
     {
-        APP_LOGN("FSM", "[[MeterSchedule]] hold active -> skip meter due (no probe, no record)");
+        /* [[HOLD-SKIP-LOG]] hold 중에는 due 를 소비하지 않으므로 WakeRoutine 이 한 wake
+         * 안에서 이 함수를 2~4회 호출하면 동일 문장이 그대로 반복된다(실측 2026-11-25:
+         * 13 wake / 40줄). skip 사유는 같은 hour 버킷 안에서 동일하므로 버킷 당 1회만
+         * 남긴다. hold 해제 시 플래그를 내려 다음 hold 는 첫 wake 부터 다시 기록된다. */
+        if ((g_appFsmMeterSchedule.holdSkipLogged == APP_FALSE) ||
+            (g_appFsmMeterSchedule.holdSkipLoggedDateKey != nowDateKey) ||
+            (g_appFsmMeterSchedule.holdSkipLoggedHour != now.hour))
+        {
+            g_appFsmMeterSchedule.holdSkipLogged = APP_TRUE;
+            g_appFsmMeterSchedule.holdSkipLoggedDateKey = nowDateKey;
+            g_appFsmMeterSchedule.holdSkipLoggedHour = now.hour;
+            APP_LOGN("FSM", "[[MeterSchedule]] hold active -> skip meter due (no probe, no record)");
+        }
         return APP_STATUS_MSGQ_EMPTY;
     }
+
+    g_appFsmMeterSchedule.holdSkipLogged = APP_FALSE;
 
     if (dueSlotKey == g_appFsmMeterSchedule.lastDispatchedSlotKey)
     {
