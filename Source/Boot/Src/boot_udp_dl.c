@@ -9,10 +9,10 @@
 #include <string.h>
 #include <stdio.h>
 
-/* [DFOTA 2026-11-24] 기기 FOTA 미제공 빌드(APP_SUPPORT_DFOTA==0)에서는
+/* [FOTA 2026-11-24] 기기 FOTA 미제공 빌드(APP_SUPPORT_FOTA==0)에서는
  * 이 파일의 다운로드 상태머신·AT·플래시 기록 코드 전체를 컴파일에서 제외하고
  * 빈 스텁만 남긴다(부트로더 크기/공격면 축소). */
-#if (APP_SUPPORT_DFOTA == 1)
+#if (APP_SUPPORT_FOTA == 1)
 
 static uint8_t  s_serverIp[4];
 static uint16_t s_serverPort;
@@ -517,7 +517,7 @@ void BootUdpDlRun(void)
     DlMetaSave(&meta);
 }
 
-#else  /* (APP_SUPPORT_DFOTA == 0) : 기기 FOTA 미제공 — 호출부 호환용 빈 스텁 */
+#else  /* (APP_SUPPORT_FOTA == 0) : 기기 FOTA 미제공 — 호출부 호환용 빈 스텁 */
 
 void BootUdpDlRun(void)
 {
@@ -529,4 +529,4 @@ void BootUdpDlUartIrq(void)
     /* no-op: 기기 FOTA 미제공 빌드(UART 미초기화) */
 }
 
-#endif /* APP_SUPPORT_DFOTA */
+#endif /* APP_SUPPORT_FOTA */

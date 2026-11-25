@@ -86,7 +86,7 @@ extern "C" {
  * 부작용: 소프트웨어 파워사이클(App_HwNbiotPowerCycle)이 실제 전원을 못 끊으므로
  * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
  * 출하 빌드는 반드시 0. */
-#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
+#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_TRUE)
 
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
@@ -94,20 +94,33 @@ extern "C" {
  * 처리 경로는 실 STOP 과 동일하므로 FSM 스케줄 동작은 바뀌지 않는다.
  * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
  * 출하 빌드는 반드시 (0). */
-#define APP_DEBUG_NO_STOP                           (APP_FALSE)
+#define APP_DEBUG_NO_STOP                           (APP_TRUE)
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
 
-/* [DFOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
+/* [FOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
  *      처리 코드가 전부 컴파일에서 제외되어 바이너리에 남지 않는다.
  *  1 = 제공. 아래 APP_NBIOT_FW_UPD_ENABLE 이 자동으로 켜진다.
- *  ※ 모듈(BC95) FOTA — AT+QLWFOTAIND=0 / QLWEVTIND:5 hold — 는 모뎀 벤더 기능으로
- *    이 스위치와 무관하게 항상 유지된다. */
-#define APP_SUPPORT_DFOTA                           (0)
-#if (APP_SUPPORT_DFOTA == 1)
+ *  ※ 모듈(BC95) FOTA — AT+QLWFOTAIND / QLWEVTIND:5 hold — 는 모뎀 벤더 기능으로
+ *    이 스위치와 무관하다(아래 APP_MODULE_DFOTA_URC_ENABLE 이 따로 제어). */
+#define APP_SUPPORT_FOTA                           (0)
+#if (APP_SUPPORT_FOTA == 1)
 #define APP_NBIOT_FW_UPD_ENABLE                     (1)
 #endif
+ 
+/* [MOD-DFOTA 2026-11-25] 모듈(BC95-GV) DFOTA URC 보고 스위치.
+ *  모듈 FOTA 는 모뎀 벤더 기능이라 서버가 개시하면 모듈이 스스로 delta 를 받고
+ *  REBOOT_CAUSE_SECURITY_FOTA_UPGRADE 로 리부트한다. 이 스위치는 그 개시를
+ *  단말이 URC 로 통보받을지만 결정한다(앱/장치 FOTA 와 무관 — 위 APP_SUPPORT_DFOTA).
+ *   APP_TRUE  = AT+QLWFOTAIND=1 -> +QLWEVTIND:5 수신 시 [[DFOTA]] hold 진입.
+ *               hold(30분) 동안 UDP 송신 / SW·HW 리셋 / AT 제어를 멈춰
+ *               모듈 자체 업데이트 흐름을 보호한다.
+ *   APP_FALSE = AT+QLWFOTAIND=0 -> URC 미보고(종전 동작). hold 방어 코드는
+ *               상시 컴파일되지만 실제 개시 통보가 올라오지 않는다.
+ *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
+ *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
+#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
  
 /* flash layout (bootloader + single application) */
 /*

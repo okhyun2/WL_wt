@@ -1,11 +1,11 @@
 #ifndef BOOT_UDP_DL_H
 #define BOOT_UDP_DL_H
 
-/* [DFOTA] 기기 FOTA 마스터 스위치 기본값.
+/* [FOTA] 기기 FOTA 마스터 스위치 기본값.
  * Boot 는 app_build_config.h 를 참조하지 않으므로 여기서 독립적으로
- * 기본 0(미제공)을 보장한다. 활성화는 빌드 옵션 -DAPP_SUPPORT_DFOTA=1. */
-#ifndef APP_SUPPORT_DFOTA
-#define APP_SUPPORT_DFOTA   (0)
+ * 기본 0(미제공)을 보장한다. 활성화는 빌드 옵션 -DAPP_SUPPORT_FOTA=1. */
+#ifndef APP_SUPPORT_FOTA
+#define APP_SUPPORT_FOTA   (0)
 #endif
 
 /* [FW-UPD] 관리서버 UDP 앱 업데이트 부트로더 모듈

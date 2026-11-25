@@ -80,7 +80,21 @@
 #define APP_BC95_AT_CMD_QREGSWT_QUERY        "AT+QREGSWT?\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_1        "AT+QREGSWT=1\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_2        "AT+QREGSWT=2\r\n"
-#define APP_BC95_AT_CMD_QLWFOTAIND_OFF       "AT+QLWFOTAIND=0\r\n"
+/* [MOD-DFOTA 2026-11-25] AT+QLWFOTAIND 값은 APP_MODULE_DFOTA_URC_ENABLE
+ * (app_build_config.h) 이 결정한다. 명령 문자열과 로그 라벨을 같은 조건식에서
+ * 파생시켜, 스위치를 바꿨을 때 로그와 실제 송신이 어긋나지 않게 한다.
+ *   1 = URC 보고 ON  -> +QLWEVTIND:5 로 DFOTA 개시를 통보받아 hold 진입
+ *   0 = URC 보고 OFF -> 종전 동작(hold 경로는 대기만 함)
+ * 이 스텝은 BESTEFFORT 라 실패해도 부팅 시퀀스는 계속 진행한다. */
+#if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
+#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=1\r\n"
+#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=1"
+#else
+#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=0\r\n"
+#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=0"
+#endif
+/* [MOD-DFOTA 2026-11-25] 현재 적용값 조회 — 부팅 로그용 */
+#define APP_BC95_AT_CMD_QLWFOTAIND_QUERY     "AT+QLWFOTAIND?\r\n"
 #define APP_BC95_AT_CMD_NRB                  "AT+NRB\r\n"
 #define APP_BC95_AT_CMD_QLWSERVERIP_QUERY    "AT+QLWSERVERIP?\r\n"
 #define APP_BC95_AT_CMD_QLWEPNS_QUERY        "AT+QLWEPNS?\r\n"
@@ -6861,6 +6875,73 @@ static AppStatus_t App_Bc95AtSendRebootBestEffort(void)
     return APP_STATUS_OK;
 }
 
+/* [MOD-DFOTA 2026-11-25] 부팅 시 모듈 DFOTA 지원/URC 상태를 NOTICE 로 남긴다.
+ *  AT+QLWFOTAIND? 응답의 "+QLWFOTAIND:<n>" 을 직접 파싱해
+ *   (a) 모듈 FW 가 이 명령을 아는지(= DFOTA URC 지원 여부)
+ *   (b) 실제 적용된 값이 빌드 스위치(APP_MODULE_DFOTA_URC_ENABLE)와 일치하는지
+ *  를 한 줄로 보여준다. 조회 실패/미지원이어도 부팅 흐름에는 영향이 없다.
+ *  ※ BESTEFFORT 설정 스텝(=0/=1)은 모듈이 거부해도 조용히 넘어가므로,
+ *    이 줄이 "설정이 실제로 먹었는가" 를 판별하는 유일한 근거다. */
+static void App_Bc95AtLogModuleDfotaSupport(void)
+{
+    uint16_t rxLen = 0u;
+    const char *p_resp;
+    const char *p_val;
+    long indValue = -1L;
+    const char *p_build = (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE) ? "ON" : "OFF";
+
+    if (App_Bc95AtSendCommand(APP_BC95_AT_CMD_QLWFOTAIND_QUERY,
+                              g_appBc95AtRxBuf,
+                              (uint16_t)sizeof(g_appBc95AtRxBuf),
+                              APP_BC95_AT_RX_TIMEOUT_MS,
+                              &rxLen) != APP_STATUS_OK)
+    {
+        APP_LOGW("NBIOT", "[[DFOTA]] module DFOTA URC: query failed (no AT+QLWFOTAIND? response) build=%s",
+                 p_build);
+        return;
+    }
+
+    if (rxLen >= (uint16_t)sizeof(g_appBc95AtRxBuf))
+    {
+        rxLen = (uint16_t)(sizeof(g_appBc95AtRxBuf) - 1u);
+    }
+    g_appBc95AtRxBuf[rxLen] = 0u;
+    p_resp = (const char *)g_appBc95AtRxBuf;
+
+    p_val = strstr(p_resp, "+QLWFOTAIND:");
+    if (p_val == NULL)
+    {
+        /* +CME ERROR 등: 모듈 FW 가 QLWFOTAIND 자체를 모르는 경우 */
+        APP_LOGW("NBIOT", "[[DFOTA]] module DFOTA URC: unsupported (no +QLWFOTAIND in response) build=%s",
+                 p_build);
+        return;
+    }
+
+    p_val += strlen("+QLWFOTAIND:");
+    while ((*p_val == ' ') || (*p_val == '\t'))
+    {
+        p_val++;
+    }
+    if ((*p_val >= '0') && (*p_val <= '9'))
+    {
+        indValue = (long)(*p_val - '0');
+    }
+
+    if (indValue < 0L)
+    {
+        APP_LOGW("NBIOT", "[[DFOTA]] module DFOTA URC: parse fail (no value after +QLWFOTAIND:) build=%s",
+                 p_build);
+        return;
+    }
+
+    APP_LOGN("NBIOT", "[[DFOTA]] module DFOTA URC: %s AT+QLWFOTAIND=%ld build=%s -> %s",
+             (indValue == 1L) ? "supported" : "disabled",
+             indValue,
+             p_build,
+             (((indValue == 1L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)) ||
+              ((indValue == 0L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_FALSE))) ? "match" : "MISMATCH");
+}
+
 static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
 {
     AppStatus_t status;
@@ -6889,7 +6970,7 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
     static const AppBc95SeqStep_t kBootCfgSeq[] =
     {
         { APP_BC95_SEQ_STEP_BESTEFFORT_QUERY, APP_BC95_AT_CMD_QGMR_QUERY,                APP_BC95_AT_RX_TIMEOUT_MS, "AT+QGMR" },
-        { APP_BC95_SEQ_STEP_BESTEFFORT_OK,    APP_BC95_AT_CMD_QLWFOTAIND_OFF,            APP_BC95_AT_RX_TIMEOUT_MS, "AT+QLWFOTAIND=0" },
+        { APP_BC95_SEQ_STEP_BESTEFFORT_OK,    APP_BC95_AT_CMD_QLWFOTAIND_CFG,            APP_BC95_AT_RX_TIMEOUT_MS, APP_BC95_AT_CMD_QLWFOTAIND_LABEL },
         { APP_BC95_SEQ_STEP_REQUIRED_OK,      APP_BC95_AT_CMD_QREGSWT_SET_2,             APP_BC95_AT_RX_TIMEOUT_MS, "AT+QREGSWT=2" },
         /* NVM debug */
         /*
@@ -6905,6 +6986,9 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
                                    (uint32_t)(sizeof(kBootCfgSeq) / sizeof(kBootCfgSeq[0])),
                                    "[[BootTrack]]");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+
+    /* [MOD-DFOTA 2026-11-25] 설정 직후 실제 적용값을 확인해 부팅 로그에 남긴다 */
+    App_Bc95AtLogModuleDfotaSupport();
 
     status = App_Bc95AtNconfigSyncIfNeeded(
                  "AUTOCONNECT", "FALSE",
