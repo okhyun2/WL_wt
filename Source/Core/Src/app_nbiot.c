@@ -541,27 +541,56 @@ static uint8_t s_appBc95IdentityCacheValid = APP_FALSE;
  * 저장 완료 여부를 따로 추적해 캐시 히트 조건에 함께 요구한다. */
 static uint8_t s_appBc95IdentitySavedToOptions = APP_FALSE;
 static uint8_t g_appBc95IdentityForceOnce  = APP_FALSE;
-/* IMSI BCD(8B, 15 digits + pad nibble) -> ASCII 15 digits */
-static uint8_t App_Bc95SimImsiBcdToDigits(const uint8_t *p_bcd, char *p_out, size_t outSize)
+
+/* [SIM-DECODE] IMSI/IMEI 공통 BCD 디코더.
+ * BCD 상위 니블부터 digitCount 자리를 ASCII 로 푼다.
+ * APP_FALSE 조건: 인자 오류 / 비BCD 니블(0xA~0xF) / 전 자리 0(미기입 버퍼). */
+static uint8_t App_Bc95SimBcdDecodeDigits(const uint8_t *p_bcd, char *p_out,
+                                          size_t outSize, uint8_t digitCount)
 {
     uint8_t i;
     uint8_t nibble;
+    uint8_t anyNonZero = 0u;
 
-    if ((p_bcd == NULL) || (p_out == NULL) ||
-        (outSize < (APP_BC95_SIM_INFO_IMSI_DIGITS + 1u)))
+    if ((p_bcd == NULL) || (p_out == NULL) || (digitCount == 0u) ||
+        (outSize < ((size_t)digitCount + 1u)))
     {
         return APP_FALSE;
     }
-    for (i = 0u; i < APP_BC95_SIM_INFO_IMSI_DIGITS; i++)
+    for (i = 0u; i < digitCount; i++)
     {
         nibble = ((i & 1u) == 0u) ? (uint8_t)(p_bcd[i >> 1] >> 4)
                                   : (uint8_t)(p_bcd[i >> 1] & 0x0Fu);
         if (nibble > 9u) { return APP_FALSE; }
+        if (nibble != 0u) { anyNonZero = 1u; }
         p_out[i] = (char)('0' + nibble);
     }
-    p_out[APP_BC95_SIM_INFO_IMSI_DIGITS] = '\0';
+    p_out[digitCount] = '\0';
+    return (anyNonZero != 0u) ? APP_TRUE : APP_FALSE;
+}
+
+/* IMSI BCD(8B, 15 digits + pad nibble) -> ASCII 15 digits */
+static uint8_t App_Bc95SimImsiBcdToDigits(const uint8_t *p_bcd, char *p_out, size_t outSize)
+{
+    if (App_Bc95SimBcdDecodeDigits(p_bcd, p_out, outSize,
+                                   (uint8_t)APP_BC95_SIM_INFO_IMSI_DIGITS) != APP_TRUE)
+    {
+        return APP_FALSE;
+    }
     /* MCC never starts with '0': rejects an unfilled (all-zero) buffer */
     return (p_out[0] != '0') ? APP_TRUE : APP_FALSE;
+}
+
+_Static_assert((APP_BC95_IMEI_BCD_BYTES * 2u) >= APP_BC95_IMEI_DIGITS,
+               "IMEI BCD buffer too small");
+
+/* IMEI BCD(8B, 15 digits + pad nibble) -> ASCII 15 digits.
+ * IMSI 와 동일한 공통 디코더를 쓰되, IMEI 는 TAC 선두가 '0' 일 수 있으므로
+ * MCC 규칙(p_out[0] != '0')을 적용하지 않는다. 미기입 판정은 공통부의 "전 자리 0". */
+static uint8_t App_Bc95SimImeiBcdToDigits(const uint8_t *p_bcd, char *p_out, size_t outSize)
+{
+    return App_Bc95SimBcdDecodeDigits(p_bcd, p_out, outSize,
+                                      (uint8_t)APP_BC95_IMEI_DIGITS);
 }
 
 /* LG U+ (45006) only: MDN(est) = '0' + IMSI[5..14]. Estimated value, not verified. */
@@ -11282,6 +11311,21 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
     }
     App_Bc95PrintBcd("IMEI", appImeiBcd, (uint32_t)APP_BC95_IMEI_BCD_BYTES);
     App_Bc95PrintDecoded("IMEI", appImeiBcd, (uint32_t)APP_BC95_IMEI_BCD_BYTES);
+
+    /* [IMEI-LOG] 기존 IMEI 표기는 위 두 줄(LOGD)뿐이라 제품/INFO 빌드에서 보이지 않았다.
+     * [[Usim]] IMSI= 와 같은 형식·같은 레벨(NOTICE)로 남겨 IMSI 바로 위에서 대조한다. */
+    {
+        char imeiDigits[APP_BC95_IMEI_DIGITS + 1u];
+
+        if (App_Bc95SimImeiBcdToDigits(appImeiBcd, imeiDigits, sizeof(imeiDigits)) == APP_TRUE)
+        {
+            APP_LOGN("NBIOT", "[[Usim]] IMEI=%s", imeiDigits);
+        }
+        else
+        {
+            APP_LOGW("NBIOT", "[[Usim]] IMEI decode fail (all-zero or malformed BCD)");
+        }
+    }
 
     status = App_Bc95AtFetchImsiWithRetry(appImsiBcd, sizeof(appImsiBcd),
                                           APP_BC95_IMSI_FETCH_RETRY_MAX);
