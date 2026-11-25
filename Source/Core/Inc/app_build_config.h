@@ -15,7 +15,7 @@ extern "C" {
 #define APP_FALSE                                   (0u)
 #define APP_TRUE                                    (1u)
 
-#define APP_NAME_STRING                             "WaterLink WaterTerminal"
+#define APP_NAME_STRING                             "WaterLink"
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
 /* ================================================================
@@ -86,7 +86,7 @@ extern "C" {
  * 부작용: 소프트웨어 파워사이클(App_HwNbiotPowerCycle)이 실제 전원을 못 끊으므로
  * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
  * 출하 빌드는 반드시 0. */
-#define APP_DEBUG_NBIOT_ALWAYS_ON                   (1)
+#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
 
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
@@ -94,7 +94,7 @@ extern "C" {
  * 처리 경로는 실 STOP 과 동일하므로 FSM 스케줄 동작은 바뀌지 않는다.
  * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
  * 출하 빌드는 반드시 (0). */
-#define APP_DEBUG_NO_STOP                           (APP_TRUE)
+#define APP_DEBUG_NO_STOP                           (APP_FALSE)
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
 
@@ -202,8 +202,8 @@ extern "C" {
 #define APP_LOG_BUFFER_SIZE                         (192u)
 #define APP_LOG_HEXDUMP_BYTES_PER_LINE              (16u)
 
-#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
-//#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+//#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 
 #if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
