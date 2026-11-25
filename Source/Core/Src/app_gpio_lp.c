@@ -650,7 +650,15 @@ AppStatus_t App_GpioLpInit(const AppGpioLpConfig_t *p_config)
 
     (void)memset(&g_appGpioLpContext, 0, sizeof(g_appGpioLpContext));
     g_appGpioLpContext.config = *p_config;
+#if (APP_DEBUG_NBIOT_ALWAYS_ON)
+    /* [DBG-NBIOT-ALWAYS-ON] 부팅 직후부터 EN 을 HIGH 로 유지한다.
+     * App_GpioLpApplyRunBaseState/OnBeforeStopEnter 는 nbiotPowered==0 이면
+     * 인터페이스를 격리(EN Low + NRST Low)하므로 초기값을 1 로 둬야 한다. */
+    g_appGpioLpContext.nbiotPowered = 1u;
+    APP_LOGN("GPIO", "[[Dbg]] NB-IoT power hold ON: power-off requests ignored (power cycle recovery disabled)");
+#else
     g_appGpioLpContext.nbiotPowered = 0u;
+#endif
     g_appGpioLpContext.nbiotInterfaceIsolated = 0u;
     g_appGpioLpContext.initialized = 1u;
 
@@ -683,6 +691,27 @@ AppStatus_t App_GpioLpSetNbiotPowered(uint8_t powered)
 {
     APP_RETURN_IF_FALSE((g_appGpioLpContext.initialized == 1u), APP_STATUS_NOT_INITIALIZED);
     APP_RETURN_IF_FALSE(((powered == 0u) || (powered == 1u)), APP_STATUS_INVALID_PARAM);
+
+#if (APP_DEBUG_NBIOT_ALWAYS_ON)
+    if (powered == 0u)
+    {
+        static uint8_t s_alwaysOnIgnoredCount;
+
+        /* [DBG-NBIOT-ALWAYS-ON] 전원 차단 요청을 무시하고 EN/NRST 를 계속 구동한다.
+         * 어떤 경로(정상 세션 종료, PowerOffMandatory force, 슬립 진입, 자가진단)가
+         * 요청했는지 확인할 수 있도록 앞 3회만 NOTICE 로 남긴다. */
+        if (s_alwaysOnIgnoredCount < 3u)
+        {
+            s_alwaysOnIgnoredCount++;
+            APP_LOGN("GPIO", "[[Dbg]] NB-IoT power off request ignored (always-on build) #%u",
+                     (unsigned)s_alwaysOnIgnoredCount);
+        }
+        g_appGpioLpContext.nbiotPowered = 1u;
+        App_GpioLpEnablePortClocks();
+        App_GpioLpRestoreNbiotInterface();
+        return APP_STATUS_OK;
+    }
+#endif
 
     g_appGpioLpContext.nbiotPowered = powered;
 

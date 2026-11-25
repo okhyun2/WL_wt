@@ -1331,6 +1331,54 @@ static const char *App_SystemFormatWakeDelta(uint8_t valid, uint32_t dueScalar, 
     return p_out;
 }
 
+#if (APP_DEBUG_NO_STOP == APP_TRUE)
+/**
+ * @brief [DBG-NO-STOP] STOP 대신 쓰는 active wait.
+ *
+ * 알람 무장은 호출 전에 이미 끝난 상태이므로, RTC 하드웨어 플래그(ALRAF/ALRBF/WUTF)
+ * 또는 웨이크 컨텍스트 pending_flags 가 뜰 때까지 대기한다. 대기 중에도 WWDG 를
+ * 계속 먹여야 하며(슬립이 없으므로 리셋 방지), 이 함수가 반환하면 이후 복구 경로는
+ * 실 STOP 과 동일하게 진행된다.
+ */
+static void App_SystemDebugNoStopWait(void)
+{
+    static uint8_t s_loggedOnce;
+    uint32_t waitedMs = 0u;
+    uint32_t rtcIsrFlags;
+
+    if (s_loggedOnce == APP_FALSE)
+    {
+        s_loggedOnce = APP_TRUE;
+        APP_LOGN("LP", "[[Dbg]] STOP disabled -> active wait (bench build, MCU stays awake)");
+    }
+
+    for (;;)
+    {
+        rtcIsrFlags = RTC->ISR;
+        if ((g_wakeup_ctx.pending_flags != WAKEUP_FLAG_NONE) ||
+            ((rtcIsrFlags & (RTC_ISR_ALRAF | RTC_ISR_ALRBF | RTC_ISR_WUTF)) != 0u))
+        {
+            break;
+        }
+        if (waitedMs >= APP_DEBUG_NO_STOP_WAIT_MAX_MS)
+        {
+            APP_LOGW("LP", "[[Dbg]] active wait ceiling %lums -> force wake",
+                     (unsigned long)waitedMs);
+            break;
+        }
+
+        APP_WWDGFeed();
+        HAL_Delay(APP_DEBUG_NO_STOP_WAIT_SLICE_MS);
+        waitedMs += APP_DEBUG_NO_STOP_WAIT_SLICE_MS;
+    }
+
+    APP_LOGN("LP", "[[Dbg]] active wait done %lums rtc_isr=0x%08lX pending=0x%08lX",
+             (unsigned long)waitedMs,
+             (unsigned long)RTC->ISR,
+             (unsigned long)g_wakeup_ctx.pending_flags);
+}
+#endif /* APP_DEBUG_NO_STOP */
+
 static AppStatus_t App_SystemEnterStopMode(void)
 {
     AppStatus_t status;
@@ -1749,19 +1797,26 @@ static AppStatus_t App_SystemEnterStopMode(void)
              (unsigned long)g_appSystemContext.oldWakeSourceMask,
              (unsigned long)g_wakeup_ctx.pending_flags);
 
+#if (APP_DEBUG_NO_STOP == APP_TRUE)
+    /* [DBG-NO-STOP] 실제 딥슬립 대신 active wait. ULP/플래시 파워다운은 적용하지 않는다. */
+    App_SystemDebugNoStopWait();
+#else
     HAL_PWREx_EnableUltraLowPower();   /* VREFINT off in Stop */
     HAL_PWREx_EnableFastWakeUp();      /* VREFINT 안정 대기 skip */
     __HAL_FLASH_SLEEP_POWERDOWN_ENABLE();
 
     HAL_SuspendTick();
     HAL_PWR_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI);
+#endif
 
     /*
     * ---- Entry STOP mode
     */
 
     status = App_ClockRecoverAfterStop();
+#if (APP_DEBUG_NO_STOP != APP_TRUE)
     HAL_ResumeTick();
+#endif
     if (status != APP_STATUS_OK)
     {
         return status;

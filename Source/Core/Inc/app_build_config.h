@@ -80,6 +80,24 @@ extern "C" {
  *  - 활성화: 아래 주석을 해제한다 (#define). 부트로더 사이드
  *    (SUPPORT_BOOTLOADER_UPDATE)와 별개 스위치다.
  * ============================================================ */
+/* [DBG-NBIOT-ALWAYS-ON] 벤치 시험용: NB-IoT 모듈 전원(EN)을 항상 ON 으로 유지한다.
+ * 1 로 두면 App_GpioLpSetNbiotPowered(0) 요청을 무시하고 EN/NRST 를 계속 구동하며,
+ * STOP 진입 시에도 NB-IoT 인터페이스를 격리하지 않는다.
+ * 부작용: 소프트웨어 파워사이클(App_HwNbiotPowerCycle)이 실제 전원을 못 끊으므로
+ * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
+ * 출하 빌드는 반드시 0. */
+#define APP_DEBUG_NBIOT_ALWAYS_ON                   (1)
+
+/* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
+ * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
+ * RTC 알람 플래그가 뜰 때까지 WWDG 를 계속 먹이며 대기한다. 대기 후의 복구/웨이크
+ * 처리 경로는 실 STOP 과 동일하므로 FSM 스케줄 동작은 바뀌지 않는다.
+ * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
+ * 출하 빌드는 반드시 (0). */
+#define APP_DEBUG_NO_STOP                           (APP_TRUE)
+#define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
+#define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
+
 /* [DFOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
  *      처리 코드가 전부 컴파일에서 제외되어 바이너리에 남지 않는다.
@@ -87,7 +105,6 @@ extern "C" {
  *  ※ 모듈(BC95) FOTA — AT+QLWFOTAIND=0 / QLWEVTIND:5 hold — 는 모뎀 벤더 기능으로
  *    이 스위치와 무관하게 항상 유지된다. */
 #define APP_SUPPORT_DFOTA                           (0)
-
 #if (APP_SUPPORT_DFOTA == 1)
 #define APP_NBIOT_FW_UPD_ENABLE                     (1)
 #endif

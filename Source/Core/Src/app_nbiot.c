@@ -9255,7 +9255,7 @@ static AppStatus_t App_Bc95AtWarmupDns(const char *p_hostname)
 /* ============================================================
  *  UDP socket / send
  * ============================================================ */
-/* [SOCKDIAG] AppStatus_t 이름표 - 제품 빌드(NOTICE)에서도 소켓 실패 원인을
+/* AppStatus_t 이름표 - 제품 빌드(NOTICE)에서도 소켓 실패 원인을
  * 숫자 코드만 남기지 않고 문자열로 함께 기록한다(진단 전용, 동작 변경 없음). */
 static const char *App_NbiotDiagStatusName(AppStatus_t status)
 {
@@ -9309,13 +9309,13 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
         diagElapsedMs = HAL_GetTick() - diagStart;
         if (status != APP_STATUS_OK)
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOCR fail status=%d(%s) elapsed=%lums rxLen=%u raw=[%s]",
+            APP_LOGW("NBIOT", "NSOCR fail status=%d(%s) elapsed=%lums rxLen=%u raw=[%s]",
                      (int)status, App_NbiotDiagStatusName(status),
                      (unsigned long)diagElapsedMs, (unsigned)rxLen,
                      (const char *)g_appBc95AtRxBuf);
             return status;
         }
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOCR ok elapsed=%lums rxLen=%u",
+        APP_LOGI("NBIOT", "NSOCR ok elapsed=%lums rxLen=%u",
                  (unsigned long)diagElapsedMs, (unsigned)rxLen);
     }
 
@@ -9323,7 +9323,7 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
     atStatus = App_Bc95AtCheckResponse((const char *)g_appBc95AtRxBuf, &cmeErr);
     if (atStatus != APP_BC95_AT_OK)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOCR resp err (parse=%s, CME=%ld)",
+        APP_LOGW("NBIOT", "NSOCR resp err (parse=%s, CME=%ld)",
                  App_Bc95AtGetStatusString(atStatus), (long)cmeErr);
         return APP_STATUS_FATAL;
     }
@@ -9344,7 +9344,7 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
 
     if (parsedSock < 0)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOCR socket id parse fail. raw=[%s]", g_appBc95AtRxBuf);
+        APP_LOGW("NBIOT", "NSOCR socket id parse fail. raw=[%s]", g_appBc95AtRxBuf);
         /* 패치: 알 수 없는 소켓 누수 방지 */
         App_Bc95AtCloseAllSockets();
         return APP_STATUS_FATAL;
@@ -9354,7 +9354,7 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
     /* [ADD] 개설 성공 소켓 추적 (범위 밖 id는 미추적) */
     if (parsedSock <= APP_BC95_UDP_SOCKET_ID_MAX)
         s_nbiotUdpSocketOpenMask |= ((uint32_t)1u << parsedSock);
-    APP_LOGN("NBIOT", "[SOCKDIAG] UDP socket created: %ld", (long)parsedSock);
+    APP_LOGI("NBIOT", "UDP socket created: %ld", (long)parsedSock);
     return APP_STATUS_OK;
 }
 
@@ -9851,14 +9851,14 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
                        (long)socketId, p_ip, (unsigned)port, (unsigned)length);
     if ((printed <= 0) || ((uint32_t)printed >= sizeof(appBc95AtCmdTxBuf)))
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOST: header build fail");
+        APP_LOGW("NBIOT", "NSOST: header build fail");
         return APP_STATUS_INVALID_PARAM;
     }
     headerLen = (uint32_t)printed;
 
     if ((headerLen + (2u * (uint32_t)length) + 16u) >= sizeof(appBc95AtCmdTxBuf))
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOST: buf too small");
+        APP_LOGW("NBIOT", "NSOST: buf too small");
         return APP_STATUS_INVALID_PARAM;
     }
     App_Bc95AtBytesToHex(p_data, length, &appBc95AtCmdTxBuf[headerLen]);
@@ -9869,11 +9869,11 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
                        ",%u\r\n", (unsigned)seqNum);
     if ((printed <= 0) || ((headerLen + (uint32_t)printed) >= sizeof(appBc95AtCmdTxBuf)))
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOST: tail build fail");
+        APP_LOGW("NBIOT", "NSOST: tail build fail");
         return APP_STATUS_INVALID_PARAM;
     }
 
-    APP_LOGN("NBIOT", "[SOCKDIAG] NSOST send sock=%ld ip=%s port=%u len=%u seq=%u confirmTo=%lums",
+    APP_LOGI("NBIOT", "NSOST send sock=%ld ip=%s port=%u len=%u seq=%u confirmTo=%lums",
              (long)socketId, p_ip, (unsigned)port, (unsigned)length, (unsigned)seqNum,
              (unsigned long)confirmTimeoutMs);
 
@@ -9884,7 +9884,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
                                    APP_BC95_SOCKET_TIMEOUT_MS, &rxLen);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOST fail status=%d(%s) rxLen=%u raw=[%s]",
+        APP_LOGW("NBIOT", "NSOST fail status=%d(%s) rxLen=%u raw=[%s]",
                  (int)status, App_NbiotDiagStatusName(status), (unsigned)rxLen,
                  (const char *)g_appBc95AtRxBuf);
         if (status == APP_STATUS_UART_RX_FAILED) return APP_STATUS_UART_RX_FAILED;
@@ -9897,7 +9897,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
     atStatus = App_Bc95AtCheckResponse(rxSnapshot, &cmeErr);
     if (atStatus != APP_BC95_AT_OK)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOST no OK (parse=%s, cme=%ld, rxLen=%lu, raw=[%s])",
+        APP_LOGW("NBIOT", "NSOST no OK (parse=%s, cme=%ld, rxLen=%lu, raw=[%s])",
                  App_Bc95AtGetStatusString(atStatus), (long)cmeErr, (unsigned long)snapLen, rxSnapshot);
         return APP_STATUS_UART_TIMEOUT;
     }
@@ -9909,11 +9909,11 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
     {
         if (parsedStatus == 1)
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR confirmed (fast): sock=%ld, seq=%u",
+            APP_LOGI("NBIOT", "NSOSTR confirmed (fast): sock=%ld, seq=%u",
                      (long)socketId, (unsigned)seqNum);
             return APP_STATUS_OK;
         }
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR fail (fast): sock=%ld, seq=%u, status=%d (transient)",
+        APP_LOGW("NBIOT", "NSOSTR fail (fast): sock=%ld, seq=%u, status=%d (transient)",
                  (long)socketId, (unsigned)seqNum, parsedStatus);
         return APP_STATUS_UART_TIMEOUT;
     }
@@ -9922,7 +9922,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
 
     if (rxLen >= bufCap)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR wait: buf full after OK (rxLen=%u)", (unsigned)rxLen);
+        APP_LOGW("NBIOT", "NSOSTR wait: buf full after OK (rxLen=%u)", (unsigned)rxLen);
         if (App_Bc95AtFindNsostrForSocketSeq(rxSnapshot,
                                              (int)socketId,
                                              (int)seqNum,
@@ -9954,14 +9954,14 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
     if (halStatus != HAL_OK)
     {
         App_Bc95AtFinishRxIt(APP_UART_NBIOT_HANDLE);
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR wait: RX_IT start fail (%d)", (int)halStatus);
+        APP_LOGW("NBIOT", "NSOSTR wait: RX_IT start fail (%d)", (int)halStatus);
         return APP_STATUS_UART_RX_FAILED;
     }
 
     if (g_appBc95AtRxContext.error == APP_TRUE)
     {
         App_Bc95AtFinishRxIt(APP_UART_NBIOT_HANDLE);
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR wait: error right after start");
+        APP_LOGW("NBIOT", "NSOSTR wait: error right after start");
         return APP_STATUS_UART_RX_FAILED;
     }
 
@@ -9982,7 +9982,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
             __HAL_UART_CLEAR_FLAG(APP_UART_NBIOT_HANDLE,
                                   UART_CLEAR_OREF | UART_CLEAR_FEF |
                                   UART_CLEAR_NEF  | UART_CLEAR_PEF);
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR wait: UART err (rxLen=%u, raw=[%s])",
+            APP_LOGW("NBIOT", "NSOSTR wait: UART err (rxLen=%u, raw=[%s])",
                      (unsigned)g_appBc95AtRxContext.receivedLength, rxSnapshot);
             return APP_STATUS_UART_RX_FAILED;
         }
@@ -9996,12 +9996,12 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
             App_Bc95AtFinishRxIt(APP_UART_NBIOT_HANDLE);
             if (parsedStatus == 1)
             {
-                APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR confirmed: sock=%ld, seq=%u (elapsed=%lums)",
+                APP_LOGI("NBIOT", "NSOSTR confirmed: sock=%ld, seq=%u (elapsed=%lums)",
                          (long)socketId, (unsigned)seqNum,
                          (unsigned long)(HAL_GetTick() - startTick));
                 return APP_STATUS_OK;
             }
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR fail: sock=%ld, seq=%u, status=%d (transient)",
+            APP_LOGW("NBIOT", "NSOSTR fail: sock=%ld, seq=%u, status=%d (transient)",
                      (long)socketId, (unsigned)seqNum, parsedStatus);
             return APP_STATUS_UART_TIMEOUT;
         }
@@ -10009,7 +10009,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
         if (g_appBc95AtRxContext.receivedLength >= bufCap)
         {
             App_Bc95AtFinishRxIt(APP_UART_NBIOT_HANDLE);
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR wait: buffer full (rxLen=%u, raw=[%s])",
+            APP_LOGW("NBIOT", "NSOSTR wait: buffer full (rxLen=%u, raw=[%s])",
                      (unsigned)g_appBc95AtRxContext.receivedLength, rxSnapshot);
             if (App_Bc95AtFindNsostrForSocketSeq(rxSnapshot,
                                                  (int)socketId,
@@ -10033,11 +10033,11 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
                                                  (int)seqNum,
                                                  &parsedStatus) == APP_BC95_AT_OK)
             {
-                APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR late-detected: sock=%ld, seq=%u, status=%d",
+                APP_LOGI("NBIOT", "NSOSTR late-detected: sock=%ld, seq=%u, status=%d",
                          (long)socketId, (unsigned)seqNum, parsedStatus);
                 return (parsedStatus == 1) ? APP_STATUS_OK : APP_STATUS_UART_TIMEOUT;
             }
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOSTR timeout (sock=%ld, seq=%u, rxLen=%u, raw=[%s])",
+            APP_LOGW("NBIOT", "NSOSTR timeout (sock=%ld, seq=%u, rxLen=%u, raw=[%s])",
                      (long)socketId, (unsigned)seqNum, (unsigned)rxLen, rxSnapshot);
             return APP_STATUS_UART_TIMEOUT;
         }
@@ -10084,7 +10084,7 @@ static AppStatus_t App_Bc95AtCloseSocketInternal(int32_t socketId,
     {
         if (quietNoSocket != APP_TRUE)
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOCL send fail (sock=%ld, status=%d)", (long)socketId, (int)status);
+            APP_LOGW("NBIOT", "NSOCL send fail (sock=%ld, status=%d)", (long)socketId, (int)status);
         }
         return status;
     }
@@ -10103,12 +10103,12 @@ static AppStatus_t App_Bc95AtCloseSocketInternal(int32_t socketId,
     {
         if (quietNoSocket != APP_TRUE)
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] NSOCL not OK (sock=%ld, parse=%s)",
+            APP_LOGW("NBIOT", "NSOCL not OK (sock=%ld, parse=%s)",
                      (long)socketId, App_Bc95AtGetStatusString(atStatus));
         }
         return APP_STATUS_FATAL;
     }
-    APP_LOGN("NBIOT", "[SOCKDIAG] UDP socket closed: %ld", (long)socketId);
+    APP_LOGI("NBIOT", "UDP socket closed: %ld", (long)socketId);
     /* [ADD] 닫기 성공 -> 추적 해제 */
     if ((socketId >= 0) && (socketId <= APP_BC95_UDP_SOCKET_ID_MAX))
         s_nbiotUdpSocketOpenMask &= ~((uint32_t)1u << socketId);
@@ -10289,7 +10289,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
         status = App_Bc95AtCreateUdpSocket(APP_BC95_UDP_LOCAL_PORT, &socketId);
         if (status == APP_STATUS_OK) break;
 
-        APP_LOGN("NBIOT", "[SOCKDIAG] NSOCR retry %lu/%lu (status=%d)",
+        APP_LOGW("NBIOT", "NSOCR retry %lu/%lu (status=%d)",
                  (unsigned long)attempt,
                  (unsigned long)APP_BC95_UDP_SEND_RETRY_MAX, (int)status);
         if (attempt < APP_BC95_UDP_SEND_RETRY_MAX)
@@ -10297,7 +10297,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     }
     if ((status != APP_STATUS_OK) || (socketId < 0))
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] UDP socket create failed");
+        APP_LOGW("NBIOT", "UDP socket create failed");
         if (p_result != NULL) (void)memcpy(p_result, &result, sizeof(*p_result));
         return (status != APP_STATUS_OK) ? status : APP_STATUS_FATAL;
     }
@@ -10325,11 +10325,11 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
         }
         if (status == APP_STATUS_INVALID_PARAM)
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] UDP send invalid param");
+            APP_LOGW("NBIOT", "UDP send invalid param");
             break;
         }
 
-        APP_LOGN("NBIOT", "[SOCKDIAG] UDP send retry %lu/%lu (status=%d)",
+        APP_LOGW("NBIOT", "UDP send retry %lu/%lu (status=%d)",
                  (unsigned long)attempt,
                  (unsigned long)APP_BC95_UDP_SEND_RETRY_MAX, (int)status);
         if (attempt < APP_BC95_UDP_SEND_RETRY_MAX)
@@ -10368,7 +10368,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
         }
         else
         {
-            APP_LOGN("NBIOT", "[SOCKDIAG] %s wait %s ACK timeout=%lu ms poll=%lu ms", p_logTag, p_ackPath, (unsigned long)ackTimeoutMs, (unsigned long)ackPollMs);
+            APP_LOGI("NBIOT", "%s wait %s ACK timeout=%lu ms poll=%lu ms", p_logTag, p_ackPath, (unsigned long)ackTimeoutMs, (unsigned long)ackPollMs);
             ackStatus = App_Bc95AtWaitUdpAck(socketId, ackTimeoutMs, ackPollMs);
         }
 
@@ -10382,7 +10382,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
          * service 경로는 종전 동작(ACK 부재 시 실패 반환)을 그대로 둔다. */
         if ((ackStatus != APP_STATUS_OK) && (isMgmtPath != APP_FALSE))
         {
-            APP_LOGW("NBIOT", "[SOCKDIAG] %s mgmt ACK absent (%d) but send confirmed -> treat as sent",
+            APP_LOGW("NBIOT", "%s mgmt ACK absent (%d) but send confirmed -> treat as sent",
                      p_logTag, (int)ackStatus);
         }
         else if (ackStatus != APP_STATUS_OK)
@@ -10404,12 +10404,12 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     if (status == APP_STATUS_OK)
     {
         result.lastStage = APP_BC95_UDP_STAGE_DONE;
-        APP_LOGN("NBIOT", "[SOCKDIAG] UDP send done: %s:%u, %u bytes, seq=%u",
+        APP_LOGI("NBIOT", "UDP send done: %s:%u, %u bytes, seq=%u",
                  ipBuf, (unsigned)port, (unsigned)length, (unsigned)seq);
     }
     else
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] UDP send/ack failed (stage=%d, status=%d)",
+        APP_LOGW("NBIOT", "UDP send/ack failed (stage=%d, status=%d)",
                  (int)result.lastStage, (int)status);
     }
 
@@ -11851,7 +11851,7 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
 
     if (status == APP_STATUS_OK)
     {
-        APP_LOGN("NBIOT", "[SOCKDIAG] %s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u ack=%d(%s)",
+        APP_LOGI("NBIOT", "%s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u ack=%d(%s)",
                  p_logTag,
                  (int)sendResult.lastStage,
                  sendResult.resolvedIp,
