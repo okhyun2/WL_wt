@@ -374,19 +374,6 @@ static uint8_t App_MeterServerReadBatteryVoltX10(void)
     return s_meterServerBattVoltX10;
 }
 
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-/* [IMEI-DBG] DP4: 패킷에 실리는 mobileIdBcd 선두 8B(IMEI)가 전부 0 인지 검사. */
-static uint8_t App_MeterServerFormatImeiAllZero(const uint8_t *p_mobileId)
-{
-    uint32_t i;
-    for (i = 0u; i < 8u; i++)
-    {
-        if (p_mobileId[i] != 0u) { return 0u; }
-    }
-    return 1u;
-}
-#endif
-
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
 {
     if (p_options == NULL)
@@ -531,14 +518,7 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
                                               p_options->mobileIdBcd,
                                               mobileIdLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-    if ((mobileIdLength != 0u) && (App_MeterServerFormatImeiAllZero(p_options->mobileIdBcd) != 0u))
-    {
-        APP_LOGW("FMT", "[[ImeiDbg]] DP4 service packet IMEI=0 cmd=0x%02X mobileIdLen=%u",
-                 (unsigned)p_options->command, (unsigned)mobileIdLength);
-    }
-#endif
- 
+
     /* 무선품질 정보 (LoRa 2B / NB-IoT 10B) */
     status = App_MeterServerFormatAppendBytes(p_packet,
                                               packetCapacity,
@@ -756,13 +736,6 @@ AppStatus_t App_MeterServerFormatBuildFromRecord(const AppMeterServerFormatOptio
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
                                               p_options->mobileIdBcd, mobileIdLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-    if ((mobileIdLength != 0u) && (App_MeterServerFormatImeiAllZero(p_options->mobileIdBcd) != 0u))
-    {
-        APP_LOGW("FMT", "[[ImeiDbg]] DP4 mgmt packet IMEI=0 cmd=0x%02X mobileIdLen=%u",
-                 (unsigned)p_options->command, (unsigned)mobileIdLength);
-    }
-#endif
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
                                               p_options->wirelessQuality, qualityLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);

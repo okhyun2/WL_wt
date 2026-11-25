@@ -98,11 +98,6 @@ extern "C" {
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
 
-/* [IMEI-DBG] mgmt 전송 시 IMEI 가 0 으로 나가는 원인 추적용 진단 로그.
- * 1 이면 identity 조회 경로와 패킷 조립 시점에 IMEI 상태를 NOTICE/WARN 으로 남긴다.
- * 0 이면 관련 문자열·코드가 컴파일에서 제외되어 flash 영향이 없다. 출하는 (0). */
-#define APP_DEBUG_IMEI_TRACE                        (1)
-
 /* [DFOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
  *      처리 코드가 전부 컴파일에서 제외되어 바이너리에 남지 않는다.

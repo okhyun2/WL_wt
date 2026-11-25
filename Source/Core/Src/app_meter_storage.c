@@ -1089,6 +1089,13 @@ AppStatus_t App_SimIdentityGuardCheck(void)
         }
     }
 
+    /* [IMEI-CACHE-FIX] 위 reseed 로 options.mobileIdBcd 가 0(기본값)이 된다. identity 캐시는
+     * 이번 부팅에서 이미 유효하므로, 이후 App_NBIoTReadIdentity() 가 "identity cached -> skip"
+     * 으로 조기 반환해 IMEI 를 되살리지 못한다(실측 2026-11-25 15:47 부팅: purge 직후 서비스·
+     * mgmt 두 패킷의 mobileId 가 모두 0). 캐시를 무효화해 다음 조회가 AT 재조회 후 options
+     * 를 다시 채우게 한다. */
+    App_NBIoTInvalidateIdentityCache();
+
     APP_LOGN("SIMG", "[[SimGuard]] purge done (kept logLevel=%u linkType=%u)",
              (unsigned)preservedLogLevel, (unsigned)preservedLinkType);
     return APP_STATUS_NOT_INITIALIZED;

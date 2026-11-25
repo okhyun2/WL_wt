@@ -113,6 +113,11 @@ AppStatus_t        App_Bc95AtFetchImei(uint8_t *p_imeiBcd, uint32_t bcdSize);
 AppStatus_t        App_Bc95AtFetchImsi(uint8_t *p_imsiBcd, uint32_t bcdSize);
 AppStatus_t        App_Bc95AtFetchImeiWithRetry(uint8_t *p_imeiBcd, uint32_t bcdSize, uint32_t maxRetry);
 AppStatus_t        App_Bc95AtFetchImsiWithRetry(uint8_t *p_imsiBcd, uint32_t bcdSize, uint32_t maxRetry);
+/* [IMEI-CACHE-FIX] options(패킷 소스)에 IMEI 가 반영되지 않은 채 identity 캐시만 유효하면
+ * 이후 조회가 "identity cached -> skip" 으로 조기 반환되어 IMEI 0 이 계속 전송된다.
+ * 유심 교체 purge 처럼 options 를 기본값(0)으로 되돌리는 경로는 반드시 이 함수로
+ * 캐시를 무효화해 다음 조회가 AT 재조회 + options 재저장을 수행하게 한다. */
+void               App_NBIoTInvalidateIdentityCache(void);
 
 const uint8_t          *App_Bc95AtGetImeiBcd(void);
 const uint8_t          *App_Bc95AtGetImsiBcd(void);

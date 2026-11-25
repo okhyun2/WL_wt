@@ -536,6 +536,10 @@ static AppBc95SimInfoCache_t g_appBc95SimInfo;
  * 유심 교체가 없는 한 불변값이므로 부팅 세션에서 1회 수집 후 RAM에 유지한다.
  * (모뎀 NRB/전원 off/STOP 웨이크와 무관하게 유지, MCU 리셋 시 초기화 -> 재수집) */
 static uint8_t s_appBc95IdentityCacheValid = APP_FALSE;
+/* [IMEI-CACHE-FIX] options(EEPROM mobileIdBcd)에 IMEI 를 실제로 저장했는지.
+ * 캐시 유효만 보고 조기 반환하면 옵션이 0 인 상태를 영구히 유지하므로,
+ * 저장 완료 여부를 따로 추적해 캐시 히트 조건에 함께 요구한다. */
+static uint8_t s_appBc95IdentitySavedToOptions = APP_FALSE;
 static uint8_t g_appBc95IdentityForceOnce  = APP_FALSE;
 /* IMSI BCD(8B, 15 digits + pad nibble) -> ASCII 15 digits */
 static uint8_t App_Bc95SimImsiBcdToDigits(const uint8_t *p_bcd, char *p_out, size_t outSize)
@@ -11226,18 +11230,12 @@ attach_finalize:
 #endif
 }
 
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-/* [IMEI-DBG] 전 바이트 0 검사 (app_util 의존 없이 자체 구현) */
-static uint8_t App_NbiotDebugIsZero(const uint8_t *p, uint32_t len)
+void App_NBIoTInvalidateIdentityCache(void)
 {
-    uint32_t i;
-    for (i = 0u; i < len; i++)
-    {
-        if (p[i] != 0u) { return 0u; }
-    }
-    return 1u;
+    s_appBc95IdentityCacheValid = APP_FALSE;
+    s_appBc95IdentitySavedToOptions = APP_FALSE;
+    APP_LOGN("NBIOT", "[[Usim]] identity cache invalidated -> next read re-queries AT and rewrites options");
 }
-#endif
 
 AppStatus_t App_NBIoTReadIdentityForce(uint8_t bSaveInfo)
 {
@@ -11251,25 +11249,24 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
     uint8_t appImeiBcd[APP_BC95_IMEI_BCD_BYTES];
     uint8_t appImsiBcd[APP_BC95_IMSI_BCD_BYTES];
 
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-    /* [IMEI-DBG] DP1: 조회 진입 시점의 캐시 상태와 캐시된 IMEI 가 0 인지 확인.
-     *  save=0 이면 아래에서 options(EEPROM)에 반영되지 않으므로, 캐시가 비어 있는데
-     *  save=0 으로 들어오면 패킷 IMEI 는 이전 값(또는 0) 그대로 남는다. */
-    APP_LOGN("NBIOT", "[[ImeiDbg]] DP1 enter save=%u cacheValid=%u forceOnce=%u cachedImeiZero=%u",
-             (unsigned)bSaveInfo,
-             (unsigned)s_appBc95IdentityCacheValid,
-             (unsigned)g_appBc95IdentityForceOnce,
-             (unsigned)App_NbiotDebugIsZero(g_appBc95AtImeiBcd, APP_BC95_IMEI_BCD_BYTES));
-#endif
-
     /* [USIM-CACHE] 캐시 유효 시 AT 재조회 생략 (IMEI/IMSI/NCCID/QGMR 4회 왕복 절감).
      * 프로비저닝/모뎀 리셋 후 세션은 Force 경유로 우회한다. 조회 실패 시 캐시가
      * 유효화되지 않아 다음 세션에서 자연 재시도된다. */
     if ((s_appBc95IdentityCacheValid == APP_TRUE) &&
-        (g_appBc95IdentityForceOnce == APP_FALSE))
+        (g_appBc95IdentityForceOnce == APP_FALSE) &&
+        (s_appBc95IdentitySavedToOptions == APP_TRUE))
     {
         APP_LOGN("NBIOT", "[[Usim]] identity cached -> skip AT re-query");
         return APP_STATUS_OK;
+    }
+    if ((s_appBc95IdentityCacheValid == APP_TRUE) &&
+        (g_appBc95IdentityForceOnce == APP_FALSE))
+    {
+        /* [IMEI-CACHE-FIX] 캐시는 있으나 options 에 저장된 적이 없다(유심 교체 purge 후
+         * 기본값 0 이 저장된 경우 등). 조기 반환하면 패킷 IMEI 가 0 으로 나간다.
+         * 캐시를 버리고 AT 를 다시 읽어 options 를 복구한다. */
+        APP_LOGN("NBIOT", "[[Usim]] cache valid but options not saved -> re-read to restore IMEI");
+        s_appBc95IdentityCacheValid = APP_FALSE;
     }
     g_appBc95IdentityForceOnce = APP_FALSE;
 
@@ -11299,22 +11296,6 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
     App_Bc95LogSimInfo(appImsiBcd);
     s_appBc95IdentityCacheValid = APP_TRUE;
 
-#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
-    /* [IMEI-DBG] DP3: AT 조회는 성공했는데 options(패킷 소스)에 IMEI 가 0 인 상태를 잡는다.
-     *  save=0 이면 EEPROM 을 건드리지 않으므로, purge/reseed 로 옵션이 기본값(전부 0)이 된
-     *  뒤 save=0 경로만 타면 조회가 계속 성공해도 패킷 IMEI 는 0 에 머문다. */
-    if (bSaveInfo != APP_TRUE)
-    {
-        AppMeterServerFormatOptions_t dbgOpt;
-
-        (void)App_MeterServerOptionsLoad(&dbgOpt);
-        if (App_NbiotDebugIsZero(dbgOpt.mobileIdBcd, 8u) != 0u)
-        {
-            APP_LOGW("NBIOT", "[[ImeiDbg]] DP3 read OK but options IMEI=0 (save=0) -> mgmt packet will carry IMEI=0");
-        }
-    }
-#endif
-
     /* ----- Options에 반영 (IMEI 8B + IMSI 8B = 16B) ----- */
     if (bSaveInfo == APP_TRUE)
     {
@@ -11323,6 +11304,7 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
         (void)App_MeterServerOptionsLoad(&opt); /* 기존 값 유지하면서 일부만 갱신 */
         App_MeterServerOptionsSetMobileId(&opt, appImeiBcd, appImsiBcd);
         (void)App_MeterServerOptionsUpdate(&opt); /* 변경 시에만 EEPROM write */
+        s_appBc95IdentitySavedToOptions = APP_TRUE;   /* [IMEI-CACHE-FIX] options 반영 완료 */
     }
 
     return APP_STATUS_OK;
