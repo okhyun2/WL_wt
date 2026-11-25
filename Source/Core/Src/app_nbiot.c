@@ -11226,6 +11226,19 @@ attach_finalize:
 #endif
 }
 
+#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
+/* [IMEI-DBG] 전 바이트 0 검사 (app_util 의존 없이 자체 구현) */
+static uint8_t App_NbiotDebugIsZero(const uint8_t *p, uint32_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < len; i++)
+    {
+        if (p[i] != 0u) { return 0u; }
+    }
+    return 1u;
+}
+#endif
+
 AppStatus_t App_NBIoTReadIdentityForce(uint8_t bSaveInfo)
 {
     g_appBc95IdentityForceOnce = APP_TRUE;
@@ -11237,6 +11250,17 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
     AppStatus_t status;
     uint8_t appImeiBcd[APP_BC95_IMEI_BCD_BYTES];
     uint8_t appImsiBcd[APP_BC95_IMSI_BCD_BYTES];
+
+#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
+    /* [IMEI-DBG] DP1: 조회 진입 시점의 캐시 상태와 캐시된 IMEI 가 0 인지 확인.
+     *  save=0 이면 아래에서 options(EEPROM)에 반영되지 않으므로, 캐시가 비어 있는데
+     *  save=0 으로 들어오면 패킷 IMEI 는 이전 값(또는 0) 그대로 남는다. */
+    APP_LOGN("NBIOT", "[[ImeiDbg]] DP1 enter save=%u cacheValid=%u forceOnce=%u cachedImeiZero=%u",
+             (unsigned)bSaveInfo,
+             (unsigned)s_appBc95IdentityCacheValid,
+             (unsigned)g_appBc95IdentityForceOnce,
+             (unsigned)App_NbiotDebugIsZero(g_appBc95AtImeiBcd, APP_BC95_IMEI_BCD_BYTES));
+#endif
 
     /* [USIM-CACHE] 캐시 유효 시 AT 재조회 생략 (IMEI/IMSI/NCCID/QGMR 4회 왕복 절감).
      * 프로비저닝/모뎀 리셋 후 세션은 Force 경유로 우회한다. 조회 실패 시 캐시가
@@ -11253,7 +11277,10 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
                                           APP_BC95_IMEI_FETCH_RETRY_MAX);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGD("NBIOT", "IMEI fetch failed (status=%d)", (int)status);
+        /* [IMEI-DBG] DP2: 제품 빌드는 LOGD 가 제거되어 IMEI 실패가 보이지 않았다.
+         * 여기서 return 하면 아래 options 반영까지 도달하지 못해 패킷 IMEI 가 0 으로 남는다. */
+        APP_LOGW("NBIOT", "[[ImeiDbg]] DP2 IMEI fetch failed status=%d save=%u -> options untouched (packet IMEI keeps old/zero)",
+                 (int)status, (unsigned)bSaveInfo);
         return status;
     }
     App_Bc95PrintBcd("IMEI", appImeiBcd, (uint32_t)APP_BC95_IMEI_BCD_BYTES);
@@ -11271,6 +11298,22 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
 
     App_Bc95LogSimInfo(appImsiBcd);
     s_appBc95IdentityCacheValid = APP_TRUE;
+
+#if (APP_DEBUG_IMEI_TRACE == APP_TRUE)
+    /* [IMEI-DBG] DP3: AT 조회는 성공했는데 options(패킷 소스)에 IMEI 가 0 인 상태를 잡는다.
+     *  save=0 이면 EEPROM 을 건드리지 않으므로, purge/reseed 로 옵션이 기본값(전부 0)이 된
+     *  뒤 save=0 경로만 타면 조회가 계속 성공해도 패킷 IMEI 는 0 에 머문다. */
+    if (bSaveInfo != APP_TRUE)
+    {
+        AppMeterServerFormatOptions_t dbgOpt;
+
+        (void)App_MeterServerOptionsLoad(&dbgOpt);
+        if (App_NbiotDebugIsZero(dbgOpt.mobileIdBcd, 8u) != 0u)
+        {
+            APP_LOGW("NBIOT", "[[ImeiDbg]] DP3 read OK but options IMEI=0 (save=0) -> mgmt packet will carry IMEI=0");
+        }
+    }
+#endif
 
     /* ----- Options에 반영 (IMEI 8B + IMSI 8B = 16B) ----- */
     if (bSaveInfo == APP_TRUE)
