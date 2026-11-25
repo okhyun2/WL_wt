@@ -1599,12 +1599,11 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 bValid = App_SystemDateTimeToScalar(&alarmBDue, &bSec);
                 (void)App_SystemDateTimeToScalar(&now, &nowSec);
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u-%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u-%02u-%02u %02u:%02u:%02u (+%s, %s)",
+                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s)",
                          (unsigned)now.year, (unsigned)now.month, (unsigned)now.day,
-
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
-                         (unsigned)alarmADue.hour, (unsigned)alarmADue.minute, (unsigned)alarmADue.second,
                          (unsigned)alarmADue.year, (unsigned)alarmADue.month, (unsigned)alarmADue.day,
+                         (unsigned)alarmADue.hour, (unsigned)alarmADue.minute, (unsigned)alarmADue.second,
                          App_SystemFormatWakeDelta(aValid, aSec, nowSec),
                          (alarmAConfigured == APP_TRUE) ? "armed" : "not-armed",
                          (unsigned)alarmBDue.year, (unsigned)alarmBDue.month, (unsigned)alarmBDue.day,
