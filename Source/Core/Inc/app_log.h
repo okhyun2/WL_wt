@@ -38,10 +38,14 @@ typedef enum
 /**
  * define print log level. print >= defined_level
  */ 
+#if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
+#define APP_LOG_LEVEL (APP_LOG_LEVEL_E_NONE)
+#else
 #if APP_LOG_STRIP_VERBOSE == (APP_TRUE)
 #define APP_LOG_LEVEL (APP_LOG_LEVEL_E_NOTICE)
 #else
 #define APP_LOG_LEVEL (APP_LOG_LEVEL_E_INFO)
+#endif
 #endif
 
 /**
