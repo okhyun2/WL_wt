@@ -6942,6 +6942,49 @@ static void App_Bc95AtLogModuleDfotaSupport(void)
               ((indValue == 0L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_FALSE))) ? "match" : "MISMATCH");
 }
 
+#if (APP_MODULE_DFOTA_LISTEN_SEC > 0u)
+/* [MOD-DFOTA 2026-11-25] DFOTA URC 수신 대기 창(시험 전용).
+ *  모듈을 전원/attach 상태로 유지한 채 +QLWEVTIND 를 계속 수신한다.
+ *  ACK 대기 루프와 같은 WaitForLinePrefix 경로를 쓰므로, 이 구간에 도착하는
+ *  모든 라인의 EVTIND/NNMI 가 래치된다(ISR 모니터 + 스캔 래치 양쪽 유효).
+ *  마스크가 바뀌면 즉시 1행을 남겨 "URC 가 오긴 하는데 늦다" 를 로그만으로
+ *  판별할 수 있게 한다. 창 종료 시 see5=1/0 으로 수신 여부를 확정한다. */
+static void App_Bc95AtDfotaListenWindow(void)
+{
+    uint32_t startTick;
+    uint32_t budgetMs;
+    uint16_t beforeMask;
+    char waitLineBuf[64];
+
+    budgetMs = (uint32_t)APP_MODULE_DFOTA_LISTEN_SEC * 1000u;
+    beforeMask = s_bc95EVTINDSeenMask;
+    startTick = HAL_GetTick();
+    APP_LOGW("NBIOT", "[[DFOTA]] listen window open %us (module stays powered/attached) mask=0x%04X",
+             (unsigned)APP_MODULE_DFOTA_LISTEN_SEC, (unsigned)beforeMask);
+
+    while ((HAL_GetTick() - startTick) < budgetMs)
+    {
+        APP_WWDGFeed();
+        App_Bc95AtNnmiScanDmaBuf();   /* idle-DMA 신규분 강제 스캔 */
+        if (s_bc95EVTINDSeenMask != beforeMask)
+        {
+            APP_LOGW("NBIOT", "[[DFOTA]] listen: EVTIND mask 0x%04X -> 0x%04X last=%d t=%lums",
+                     (unsigned)beforeMask, (unsigned)s_bc95EVTINDSeenMask,
+                     (int)s_bc95LastEVTIND,
+                     (unsigned long)(HAL_GetTick() - startTick));
+            beforeMask = s_bc95EVTINDSeenMask;
+        }
+        (void)App_Bc95AtWaitForLinePrefix(APP_BC95_AT_QLWEVTIND_PREFIX, 1000u,
+                                          waitLineBuf, (uint16_t)sizeof(waitLineBuf));
+    }
+
+    APP_LOGW("NBIOT", "[[DFOTA]] listen window closed %us mask=0x%04X see5=%u",
+             (unsigned)APP_MODULE_DFOTA_LISTEN_SEC,
+             (unsigned)s_bc95EVTINDSeenMask,
+             (unsigned)(((s_bc95EVTINDSeenMask & (uint16_t)(1u << 5)) != 0u) ? 1u : 0u));
+}
+#endif /* (APP_MODULE_DFOTA_LISTEN_SEC > 0u) */
+
 static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
 {
     AppStatus_t status;
@@ -7788,6 +7831,10 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         (void)App_NbiotQualityReportMaybeSend();
 #endif
         APP_LOGN("NBIOT", "[[ServicePlatformWake]] done");
+#if (APP_MODULE_DFOTA_LISTEN_SEC > 0u)
+        /* [MOD-DFOTA 2026-11-25] 전원 차단 직전 DFOTA URC 대기 창 */
+        App_Bc95AtDfotaListenWindow();
+#endif
         return APP_STATUS_OK;
 
 #endif
