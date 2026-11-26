@@ -4027,6 +4027,10 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
     AppBc95AtLineQueue_t lineQueue;
     uint8_t  termSeen = APP_FALSE;
     uint8_t  dmaWasRunning = APP_FALSE;
+    /* [NCFG-SCAN 2026-11-26] 스냅샷 절단 시 종단 판정/라인큐가 잘린 앞부분만 보는 문제 대응 */
+    const char *p_scan = NULL;
+    uint16_t    scanLen = 0u;
+    uint8_t     snapTruncLogged = APP_FALSE;
 
     APP_RETURN_IF_FALSE((p_huart != NULL), APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((p_buffer != NULL), APP_STATUS_INVALID_PARAM);
@@ -4150,12 +4154,36 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
             safeLen = g_appBc95AtRxContext.bufferSize;
         }
         safeLen = App_Bc95AtCopySnapshot(p_buffer, safeLen, rxSnapshot, (uint16_t)sizeof(rxSnapshot));
+
+        /* [NCFG-SCAN 2026-11-26] 근본 원인 수정.
+         *  실측(11-26 11:36 부팅): AT+NCONFIG? 응답은 32줄 1001B 인데 rxLen=511, status=13 이었다.
+         *  수신 버퍼 상한은 1023 이라 충분했고, 실제 절단 지점은 이 함수의 rxSnapshot(512) 이었다
+         *  (CopySnapshot 이 dstSize-1=511 에서 자름). 그 결과 응답 끝의 OK 가 스냅샷에 없어
+         *  종단 판정이 영원히 실패 -> 타임아웃(13). rxLen 도 스냅샷 길이(511)를 보고했다.
+         *  p_buffer 는 진입 시 memset(0) 되어 있으므로 curLen 위치가 이미 '\0' 이다.
+         *  따라서 스냅샷이 잘린 경우에만 원본 버퍼를 직접 스캔 대상으로 쓴다(스택 증가 0)
+         *  - 정상 크기 응답은 종전과 동일하게 스냅샷 경로(무변경). */
+        p_scan  = rxSnapshot;
+        scanLen = safeLen;
+        if ((curLen > safeLen) && (curLen < bufferSize))
+        {
+            p_scan  = (const char *)p_buffer;
+            scanLen = curLen;
+
+            if (snapTruncLogged == APP_FALSE)
+            {
+                snapTruncLogged = APP_TRUE;
+                APP_LOGW("NBIOT", "[[Response]] snapshot cap hit (rx=%u snap=%u) -> scan full buffer",
+                         (unsigned)curLen, (unsigned)safeLen);
+            }
+        }
+
         /* EVTIND 래치 (경로 3): AT 명령 응답 대기 중 혼입 URC 캡처 */
-        App_Bc95AtScanBufferForEVTIND(rxSnapshot, safeLen);
-        App_Bc95AtLineQueueFeed(&lineQueue, rxSnapshot, safeLen);
+        App_Bc95AtScanBufferForEVTIND(p_scan, scanLen);
+        App_Bc95AtLineQueueFeed(&lineQueue, p_scan, scanLen);
 
         if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-            (App_Bc95AtIsResponseTerminated((const uint8_t *)rxSnapshot, safeLen) == APP_TRUE))
+            (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
         {
             if (termSeen != APP_TRUE)
             {
@@ -4174,7 +4202,8 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
             App_Bc95AtLogRawRx("ok", p_buffer, safeLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-                if (p_rxLengthOut != NULL) *p_rxLengthOut = safeLen;
+                /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
+                if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
                 return APP_STATUS_OK;
             }
         }
@@ -4186,9 +4215,10 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
             {
                 p_buffer[safeLen] = (uint8_t)'\0';
             }
-            if (p_rxLengthOut != NULL) *p_rxLengthOut = safeLen;
+            /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
+            if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
             if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-                (App_Bc95AtIsResponseTerminated((const uint8_t *)rxSnapshot, safeLen) == APP_TRUE))
+                (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
             {
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
             App_Bc95AtLogRawRx("full-ok", p_buffer, safeLen);
@@ -4213,10 +4243,11 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
             {
                 p_buffer[safeLen] = (uint8_t)'\0';
             }
-            if (p_rxLengthOut != NULL) *p_rxLengthOut = safeLen;
+            /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
+            if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
 
             if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-                (App_Bc95AtIsResponseTerminated((const uint8_t *)rxSnapshot, safeLen) == APP_TRUE))
+                (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
             {
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
             App_Bc95AtLogRawRx("latel-ok", p_buffer, safeLen);
