@@ -125,7 +125,7 @@ extern "C" {
  *               상시 컴파일되지만 실제 개시 통보가 올라오지 않는다.
  *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
  *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
-#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_FALSE)
+#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
  *  모듈은 세션 종료 직후 전원이 차단되고 다음 wake 까지 STOP 이므로, 서버가 DFOTA 를
