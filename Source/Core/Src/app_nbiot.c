@@ -2007,11 +2007,11 @@ static AppStatus_t App_NbiotAppendMgmtServiceStatTrailer(uint8_t *p_packet, uint
              (unsigned int)stat[2],
              (unsigned int)p_result->packetLength);
 
-    /* 보고 완료 - 다음 mgmt 보고까지의 구간 통계를 위해 리셋한다.
-     * (패킷에는 이미 값이 복사되어 있으므로 리셋이 전송 내용에 영향 없음) */
-    s_appNbiotServiceTxAttempts = 0u;
-    s_appNbiotServiceSuccessCount   = 0u;
-    s_appNbiotServiceAppAckCount = 0u;
+    /* [MGMT-STAT 2026-11-26] 종전에는 여기서 카운터를 리셋했다. 그런데 이 함수는
+     *  '패킷 조립' 단계라 전송 성공 여부를 모른다. DFOTA hold 로 송신이 차단되거나
+     *  송신이 실패하면 통계가 서버에 도달하지 못한 채 사라졌다.
+     *  리셋은 실제 mgmt 송신 성공 직후(App_NbiotMgmtServiceStatCommit)로 옮긴다.
+     *  패킷에는 이미 값이 복사되어 있으므로 여기서는 스냅샷만 남긴다. */
 
     return APP_STATUS_OK;
 }
@@ -2885,8 +2885,13 @@ static volatile uint8_t  s_bc95DfotaHoldTimeoutLogged = 0u;
 static void App_Bc95AtDfotaHoldEnter(void);
 static uint8_t App_Bc95AtDfotaHoldActive(void);
 static void App_Bc95AtDfotaHoldClear(const char *p_reason);
-static void App_Bc95AtDfotaHoldExtend(const char *p_reason);
 static uint8_t App_Bc95AtDfotaAwaitCompletion(void);
+/* [DFOTA-WAIT 2026-11-26] :5 이후 모듈 재부팅 배너를 이미 관측했는지 래치.
+ *  배너는 listen window 안에서 먼저 올 수 있는데, 그 상태로 대기 루프에 들어가면
+ *  App_Bc95AtWaitForBoot() 가 진입부에서 수신 버퍼를 비우므로 영원히 감지되지 않는다.
+ *  완료 판정 근거는 앱노트 1.6.3 의 '모듈 자체 재부팅' 하나뿐이다.
+ *  (:6 은 앱노트에 정의가 없어 완료 신호로 쓰지 않는다.) */
+static volatile uint8_t s_bc95DfotaBannerLatch = 0u;
 
 static void App_Bc95AtDfotaHoldEnter(void)
 {
@@ -2895,12 +2900,13 @@ static void App_Bc95AtDfotaHoldEnter(void)
         s_bc95DfotaHoldActive = 1u;
         s_bc95DfotaHoldStartMs = HAL_GetTick();
         s_bc95DfotaHoldTimeoutLogged = 0u;
+        s_bc95DfotaBannerLatch = 0u;
         APP_LOGW("NBIOT", "[[DFOTA]] EVTIND:5 firmware download started -> hold module control (timeout=%lums)",
                  (unsigned long)APP_BC95_DFOTA_HOLD_TIMEOUT_MS);
     }
     else
     {
-        APP_LOGN("NBIOT", "[[DFOTA]] EVTIND:5 re-enter while hold already active");
+        APP_LOGD("NBIOT", "[[DFOTA]] EVTIND:5 re-enter while hold already active");
     }
 }
 
@@ -2934,69 +2940,79 @@ static void App_Bc95AtDfotaHoldClear(const char *p_reason)
     }
 }
 
-/* [DFOTA-GUARD 2026-11-26] :6 수신 시 hold 창을 다시 연장한다.
- *  종전에는 :6 이 hold 를 연장하지 않아 :5 이후 30분이 지나면 스스로 풀렸다. */
-static void App_Bc95AtDfotaHoldExtend(const char *p_reason)
-{
-    if (s_bc95DfotaHoldActive == 0u)
-    {
-        App_Bc95AtDfotaHoldEnter();
-        return;
-    }
-    s_bc95DfotaHoldStartMs = HAL_GetTick();
-    s_bc95DfotaHoldTimeoutLogged = 0u;
-    APP_LOGW("NBIOT", "[[DFOTA]] hold extended (%s) cap=%lumin",
-             (p_reason != NULL) ? p_reason : "urc",
-             (unsigned long)APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN);
-}
-
-/* [DFOTA-GUARD 2026-11-26] 문서 1.6.3 준수:
+/* [DFOTA-WAIT 2026-11-26] 문서 1.6.3 준수:
  *   ":5 이후 device 는 module 로 AT command / reboot / 전원차단 등 제어를 멈추고
  *    module 이 업데이트를 마칠 때까지 유지해야 한다."
- *  파워오프 경로에서 호출되어, hold 가 걸려 있으면 AT 송신 없이 수신만 감시하며
- *  완료(모듈 재부팅 배너) 또는 상한 만료까지 대기한다. 이후 정상 파워오프로 복귀한다.
- *  (FSM 은 이 함수의 반환값과 무관하게 기존 규약대로 OK=파워오프 완료를 기대하므로
- *   '차단 후 즉시 반환'이 아니라 '완료까지 대기 후 진행' 방식을 쓴다.) */
+ *  완료 신호는 앱노트에 정의된 '모듈 자체 재부팅'(재부팅 배너 / AT+QGMR 변화) 하나뿐이므로
+ *  AT 송신 없이 수신만 감시하며 배너를 기다린다.
+ *   · 배너 판정에 경과시간 조건을 두지 않는다(첫 슬라이스에서 즉시 올 수 있다).
+ *   · 대기 슬라이스는 수신 버퍼를 비우므로, 반환 직후 버퍼를 다시 스캔해 EVTIND 래치를
+ *     회수한다(대기 중 도착한 :5/:7 등 URC 유실 방지).
+ *   · hold 상한 만료 시에도 정상 파워오프로 복귀한다.
+ *  FSM 은 이 함수의 반환값과 무관하게 기존 규약대로 OK=파워오프 완료를 기대하므로
+ *  '차단 후 즉시 반환'이 아니라 '완료 또는 상한까지 대기 후 진행' 방식을 쓴다. */
 static uint8_t App_Bc95AtDfotaAwaitCompletion(void)
 {
     uint32_t startTick;
     uint32_t lastLogTick;
     uint32_t elapsed;
+    uint32_t rxTotal = 0u;
+    uint16_t sliceBytes;
     AppStatus_t waitStatus;
+    uint8_t bannerSeen;
 
     if (App_Bc95AtDfotaHoldActive() != APP_TRUE)
     {
         return APP_FALSE;
     }
 
+    bannerSeen  = (s_bc95DfotaBannerLatch != 0u) ? APP_TRUE : APP_FALSE;
     startTick   = HAL_GetTick();
     lastLogTick = startTick;
-    APP_LOGW("NBIOT", "[[DFOTA]] completion wait start (no AT, cap=%lumin)",
-             (unsigned long)APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN);
+    APP_LOGW("NBIOT", "[[DFOTA]] completion wait start (no AT, cap=%lumin, banner=%u)",
+             (unsigned long)APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN, (unsigned)bannerSeen);
 
-    while (App_Bc95AtDfotaHoldActive() == APP_TRUE)
+    while ((bannerSeen != APP_TRUE) && (App_Bc95AtDfotaHoldActive() == APP_TRUE))
     {
         APP_WWDGFeed();
-        /* 수동 대기: AT 송신 없이 수신만. FOTA 재부팅 시 부팅 배너에서 종료. */
+        /* 수동 대기: AT 송신 없이 수신만. 재부팅 배너가 오면 OK 로 복귀한다. */
         waitStatus = App_Bc95AtWaitForBoot(APP_BC95_DFOTA_AWAIT_SLICE_MS);
-        elapsed = HAL_GetTick() - startTick;
-        if ((waitStatus == APP_STATUS_OK) && (elapsed > APP_BC95_DFOTA_AWAIT_SLICE_MS))
+        sliceBytes = (uint16_t)g_appBc95AtRxContext.receivedLength;
+        rxTotal   += (uint32_t)sliceBytes;
+        elapsed    = HAL_GetTick() - startTick;
+
+        if (waitStatus == APP_STATUS_OK)
         {
-            APP_LOGW("NBIOT", "[[DFOTA]] module reboot banner detected after %lums -> update likely applied",
-                     (unsigned long)elapsed);
+            bannerSeen = APP_TRUE;
+            APP_LOGW("NBIOT", "[[DFOTA]] module reboot banner detected after %lums (rx=%luB) -> update applied",
+                     (unsigned long)elapsed, (unsigned long)rxTotal);
             break;
         }
+
+        /* 슬라이스가 버퍼를 비웠으므로 이 구간 URC 래치를 여기서 회수한다. */
+        if (sliceBytes > 0u)
+        {
+            App_Bc95AtScanBufferForEVTIND((const char *)g_appBc95AtRxBuf, sliceBytes);
+        }
+
         if ((HAL_GetTick() - lastLogTick) >= APP_BC95_DFOTA_AWAIT_LOG_MS)
         {
             lastLogTick = HAL_GetTick();
-            APP_LOGW("NBIOT", "[[DFOTA]] hold active=1 elapsed=%lums waiting (AT blocked, power kept)",
-                     (unsigned long)elapsed);
+            APP_LOGW("NBIOT", "[[DFOTA]] hold active=1 elapsed=%lums waiting (AT blocked, power kept, rx=%luB mask=0x%04X last=%d)",
+                     (unsigned long)elapsed, (unsigned long)rxTotal,
+                     (unsigned)s_bc95EVTINDSeenMask, (int)s_bc95LastEVTIND);
         }
     }
 
+    if (bannerSeen != APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "[[DFOTA]] completion wait hit cap (%lumin) without module reboot (rx=%luB) -> release control",
+                 (unsigned long)APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN, (unsigned long)rxTotal);
+    }
+
     App_Bc95AtDfotaHoldClear("completion wait done");
-    APP_LOGW("NBIOT", "[[DFOTA]] completion wait end elapsed=%lums",
-             (unsigned long)(HAL_GetTick() - startTick));
+    APP_LOGW("NBIOT", "[[DFOTA]] completion wait end elapsed=%lums banner=%u",
+             (unsigned long)(HAL_GetTick() - startTick), (unsigned)bannerSeen);
     return APP_TRUE;
 }
 
@@ -7257,14 +7273,33 @@ static void App_Bc95AtDfotaListenWindow(void)
         }
         (void)App_Bc95AtWaitForLinePrefix(APP_BC95_AT_QLWEVTIND_PREFIX, 1000u,
                                           waitLineBuf, (uint16_t)sizeof(waitLineBuf));
+
+        /* [DFOTA-WAIT 2026-11-26] :5 직후 곧바로 재부팅하는 경우 배너가 이 창에서 먼저 올 수
+         *  있다. 대기 루프는 진입 시 수신 버퍼를 비우므로 지금 확인해 래치해 둔다. */
+        if (s_bc95DfotaBannerLatch == 0u)
+        {
+            uint16_t rxLen = (uint16_t)g_appBc95AtRxContext.receivedLength;
+            if ((rxLen >= APP_BC95_BOOT_BANNER_LEN) &&
+                (rxLen < (uint16_t)sizeof(g_appBc95AtRxBuf)))
+            {
+                g_appBc95AtRxBuf[rxLen] = (uint8_t)'\0';
+                if (strstr((const char *)g_appBc95AtRxBuf, APP_BC95_BOOT_BANNER) != NULL)
+                {
+                    s_bc95DfotaBannerLatch = 1u;
+                    APP_LOGW("NBIOT", "[[DFOTA]] boot banner seen inside listen window (%lums) -> module rebooting for update",
+                             (unsigned long)(HAL_GetTick() - startTick));
+                }
+            }
+        }
     }
 
-    APP_LOGW("NBIOT", "[[DFOTA]] listen window closed %us mask=0x%04X see5=%u see6=%u hold=%u",
+    APP_LOGW("NBIOT", "[[DFOTA]] listen window closed actual=%lums cap=%us mask=0x%04X last=%d hold=%u banner=%u",
+             (unsigned long)(HAL_GetTick() - startTick),
              (unsigned)APP_MODULE_DFOTA_LISTEN_SEC,
              (unsigned)s_bc95EVTINDSeenMask,
-             (unsigned)(((s_bc95EVTINDSeenMask & (uint16_t)(1u << 5)) != 0u) ? 1u : 0u),
-             (unsigned)(((s_bc95EVTINDSeenMask & (uint16_t)(1u << 6)) != 0u) ? 1u : 0u),
-             (unsigned)App_Bc95AtDfotaHoldActive());
+             (int)s_bc95LastEVTIND,
+             (unsigned)App_Bc95AtDfotaHoldActive(),
+             (unsigned)s_bc95DfotaBannerLatch);
 }
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 
@@ -8452,12 +8487,8 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
         }
         if (eventType == 6)
         {
-            /* [DFOTA-GUARD 2026-11-26] :6 은 이 앱노트에 정의가 없다. 다만 :5 로 개시된
-             * 업데이트가 진행 중일 수 있으므로 세션을 FATAL 로 끊지 않고 hold 를 연장한 뒤
-             * 이번 주기 TX 만 중단한다(전원/attach 유지). */
-            App_Bc95AtDfotaHoldExtend("EVTIND:6");
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] DFOTA-related URC=6 -> hold extended, stop platform TX this cycle");
-            return APP_STATUS_BUSY;
+            APP_LOGW("NBIOT", "[[ServicePlatformWake]] undefined URC=6 (not in app note) -> ignored, hold unchanged");
+            continue;
         }
         if (eventType == 7)
         {
@@ -12206,6 +12237,15 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     return status;
 }
 
+/* [MGMT-STAT 2026-11-26] mgmt 보고가 실제로 송신 성공한 뒤에만 구간 통계를 리셋한다.
+ *  (조립 시점 리셋은 DFOTA hold/skip 이나 송신 실패 시 통계를 유실시켰다.) */
+static void App_NbiotMgmtServiceStatCommit(void)
+{
+    s_appNbiotServiceTxAttempts   = 0u;
+    s_appNbiotServiceSuccessCount = 0u;
+    s_appNbiotServiceAppAckCount  = 0u;
+}
+
 static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                                                 const char *p_host,
                                                 uint16_t port,
@@ -12225,6 +12265,16 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
     AppStatus_t ackStatus = APP_STATUS_OK;
 
     APP_RETURN_IF_FALSE((p_logTag != NULL) && (p_host != NULL), APP_STATUS_INVALID_PARAM);
+
+    /* [DFOTA 1.6.3] hold 중에는 모듈 제어(AT) 금지. 패킷 조립 이전에 반환해
+     *  트레일러 append(센서 읽기/로그)와 통계 카운터 리셋까지 함께 막는다.
+     *  (App_Bc95AtUdpSendOnce 내부 가드는 2차 방어로 유지) */
+    if (App_Bc95AtDfotaHoldActive() == APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "[[DFOTA]] firmware update in progress -> skip %s packet build/send (no AT)",
+                 (isMgmtPath != APP_FALSE) ? "mgmt" : "service");
+        return APP_STATUS_BUSY;
+    }
 
     status = App_NbiotBuildMeterPacket(p_logTag,
                                        deleteStorage,
@@ -12252,6 +12302,8 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
 
         if ((status == APP_STATUS_OK) && (isMgmtPath != APP_FALSE))
         {
+            /* [MGMT-STAT 2026-11-26] 송신 성공 확인 후 구간 통계 리셋 */
+            App_NbiotMgmtServiceStatCommit();
             /* [QUALITY-REPORT] mgmt 전송 성공 세션에서 판정(별도 wake 없음) */
             (void)App_NbiotQualityReportMaybeSend();
         }
