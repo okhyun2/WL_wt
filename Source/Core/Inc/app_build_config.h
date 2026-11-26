@@ -121,6 +121,7 @@ extern "C" {
  *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
  *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_FALSE)
+#if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
  *  모듈은 세션 종료 직후 전원이 차단되고 다음 wake 까지 STOP 이므로, 서버가 DFOTA 를
  *  개시해도 +QLWEVTIND 를 받을 구간이 service ACK 대기 시간뿐이다. 180~600 으로 두면
@@ -130,6 +131,7 @@ extern "C" {
  *  ※ APP_DEBUG_NBIOT_ALWAYS_ON / APP_DEBUG_NO_STOP 이 TRUE 인 벤치 빌드에서는
  *    모듈이 계속 전원/비절전 상태이므로 이 창 없이도 URC 를 받을 수 있다. */
 #define APP_MODULE_DFOTA_LISTEN_SEC                 (10*60u)
+#endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
  
 /* flash layout (bootloader + single application) */
 /*

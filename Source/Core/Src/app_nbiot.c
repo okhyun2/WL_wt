@@ -6942,7 +6942,7 @@ static void App_Bc95AtLogModuleDfotaSupport(void)
               ((indValue == 0L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_FALSE))) ? "match" : "MISMATCH");
 }
 
-#if (APP_MODULE_DFOTA_LISTEN_SEC > 0u)
+#if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] DFOTA URC 수신 대기 창(시험 전용).
  *  모듈을 전원/attach 상태로 유지한 채 +QLWEVTIND 를 계속 수신한다.
  *  ACK 대기 루프와 같은 WaitForLinePrefix 경로를 쓰므로, 이 구간에 도착하는
@@ -6983,7 +6983,7 @@ static void App_Bc95AtDfotaListenWindow(void)
              (unsigned)s_bc95EVTINDSeenMask,
              (unsigned)(((s_bc95EVTINDSeenMask & (uint16_t)(1u << 5)) != 0u) ? 1u : 0u));
 }
-#endif /* (APP_MODULE_DFOTA_LISTEN_SEC > 0u) */
+#endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 
 static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
 {
@@ -7831,10 +7831,10 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         (void)App_NbiotQualityReportMaybeSend();
 #endif
         APP_LOGN("NBIOT", "[[ServicePlatformWake]] done");
-#if (APP_MODULE_DFOTA_LISTEN_SEC > 0u)
+#if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
         /* [MOD-DFOTA 2026-11-25] 전원 차단 직전 DFOTA URC 대기 창 */
         App_Bc95AtDfotaListenWindow();
-#endif
+#endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
         return APP_STATUS_OK;
 
 #endif
