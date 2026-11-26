@@ -2879,6 +2879,10 @@ static void App_Bc95AtFinishRxIt(UART_HandleTypeDef *p_huart)
 #define APP_BC95_DFOTA_AWAIT_LOG_MS         (60000u)
  
 static volatile uint8_t s_bc95DfotaHoldActive  = 0u;
+/* [DFOTA-SWITCH 2026-11-26] APP_SUPPORT_DFOTA == 0 이면 아래 구현 전체를 컴파일에서
+ *  제외하고, 호출부가 참조하는 심볼만 무동작/FALSE 스텁으로 남긴다.
+ *  (s_bc95DfotaHoldActive 는 App_NBIoTAtInit 이 직접 참조하므로 항상 정의한다.) */
+#if (APP_SUPPORT_DFOTA == 1)
 static volatile uint32_t s_bc95DfotaHoldStartMs = 0u;
 static volatile uint8_t  s_bc95DfotaHoldTimeoutLogged = 0u;
 
@@ -3015,6 +3019,12 @@ static uint8_t App_Bc95AtDfotaAwaitCompletion(void)
              (unsigned long)(HAL_GetTick() - startTick), (unsigned)bannerSeen);
     return APP_TRUE;
 }
+#else  /* (APP_SUPPORT_DFOTA != 1) : 모듈 DFOTA 대응 로직 미포함 */
+static void    App_Bc95AtDfotaHoldEnter(void)                 { }
+static void    App_Bc95AtDfotaHoldClear(const char *p_reason) { (void)p_reason; }
+static uint8_t App_Bc95AtDfotaHoldActive(void)                { return APP_FALSE; }
+static uint8_t App_Bc95AtDfotaAwaitCompletion(void)           { return APP_FALSE; }
+#endif /* (APP_SUPPORT_DFOTA == 1) */
 
 /* EVTIND 조기 도착 래치:
  * 부팅 트랙(자가진단/계량기 프로브, 수 초) 동안 LwM2M 엔진의 EVTIND:0/3/8 URC가

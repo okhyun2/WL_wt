@@ -109,35 +109,30 @@ extern "C" {
 #define APP_NBIOT_FW_UPD_ENABLE                     (1)
 #endif
  
-/* [MOD-DFOTA 2026-11-25] 모듈(BC95-GV) DFOTA URC 보고 스위치.
+/* [DFOTA-SWITCH 2026-11-26] 모듈(BC95-GV) DFOTA 대응 기능 전체 마스터 스위치.
  *  모듈 FOTA 는 모뎀 벤더 기능이라 서버가 개시하면 모듈이 스스로 delta 를 받고
- *  REBOOT_CAUSE_SECURITY_FOTA_UPGRADE 로 리부트한다. 이 스위치는 그 개시를
- *  단말이 URC 로 통보받을지만 결정한다(앱/장치 FOTA 와 무관 — 위 APP_SUPPORT_FOTA).
- *   APP_TRUE  = AT+QLWFOTAIND=1 -> +QLWEVTIND:5 수신 시 [[DFOTA]] hold 진입.
- *               hold(30분) 동안 UDP 송신 / SW·HW 리셋 / AT 제어를 멈춰
- *               모듈 자체 업데이트 흐름을 보호한다.
- *   APP_FALSE = AT+QLWFOTAIND=0 -> URC 미보고(종전 동작). hold 방어 코드는
- *               상시 컴파일되지만 실제 개시 통보가 올라오지 않는다.
- *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
- *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
+ *  REBOOT_CAUSE_SECURITY_FOTA_UPGRADE 로 리부트한다. 아래 코드는 그 개시를 URC 로
+ *  통보받았을 때 단말이 모듈 제어(AT 송신/리셋/전원차단)를 멈추고 완료를 기다리는
+ *  보호 로직 전체를 담당한다.
+ *   APP_FALSE (기본 = 0) : 관련 로직을 컴파일에서 제외한다. 호출부는 무동작/FALSE
+ *                          스텁을 보게 되며, AT+QLWFOTAIND=0 으로 URC 보고도 끈다.
+ *   APP_TRUE  (= 1)      : 기존 DFOTA 대응 로직 전체를 포함한다.
+ *  ※ 장치(앱) FOTA 는 위 APP_SUPPORT_FOTA 마스터 스위치로 별도 제어한다. */
+#define APP_SUPPORT_DFOTA                           (0)
+
+#if (APP_SUPPORT_DFOTA == 1)
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
+#else
+#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_FALSE)
+#endif
+
 /* [DFOTA-GUARD 2026-11-26] DFOTA hold 상한(분). 0 = 무제한(재부팅 배너까지).
- *  종전 30분 하드코딩은 NB-IoT 델타 전송이 30분을 넘으면 hold 가 스스로 풀려
- *  다운로드 도중 전원차단이 재개되는 문제가 있었다. 문서 1.6.3 은 ":5 이후 모듈이
- *  업데이트를 마칠 때까지 AT 제어/재부팅 금지" 이므로 완료까지 유지되는 편이 맞다.
- *  완료 판정은 '모듈 자체 재부팅(배너)' 으로만 한다. 앱노트에 :6 정의가 없으므로
- *  :6 은 완료 신호로 쓰지 않는다.
- *  시험 기본 120분, 출하 정책 확정 시 조정(단축 시험 30, 무제한 0). */
+ *  APP_SUPPORT_DFOTA == 0 이면 실제로 사용되지 않는다(참조 매크로만 유지). */
 #define APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN           (120u)
+
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
- *  모듈은 세션 종료 직후 전원이 차단되고 다음 wake 까지 STOP 이므로, 서버가 DFOTA 를
- *  개시해도 +QLWEVTIND 를 받을 구간이 service ACK 대기 시간뿐이다. 180~600 으로 두면
- *  전송 완료 후 모듈 전원/attach 를 유지한 채 URC 를 계속 수신한다(개시 지연 관측용).
- *  부작용: 창 길이만큼 세션 종료가 늦어져 소모전류/주기 예산이 늘어난다.
- *  출하 빌드는 반드시 0.
- *  ※ APP_DEBUG_NBIOT_ALWAYS_ON / APP_DEBUG_NO_STOP 이 TRUE 인 벤치 빌드에서는
- *    모듈이 계속 전원/비절전 상태이므로 이 창 없이도 URC 를 받을 수 있다. */
+ *  창 길이만큼 세션 종료가 늦어져 소모전류/주기 예산이 늘어난다. */
 #define APP_MODULE_DFOTA_LISTEN_SEC                 (10*60u)
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
  
