@@ -248,6 +248,11 @@ static uint8_t g_appFsmRtcTxWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcServiceTxWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcMgmtTxWakePending = APP_FALSE;
 static uint8_t g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
+/* [TX-AFTER-METER 2026-11-26] 충돌 wake 에서 검침 완료 후 전송 판정을 이어가기 위한 예약.
+ * g_appFsmWakeCollectionPending 과 분리한다(그 플래그는 부팅/NFC/hold 등 다수 경로가 공유). */
+static uint8_t  g_appFsmTxAfterMeterPending = APP_FALSE;
+/* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 dedupe(날짜키). RAM 전용(리셋 시 초기화). */
+static uint32_t g_appFsmMgmtTxLastFiredDateKey = 0u;
 
 #define APP_FSM_MGMT_TX_GUARD_SHIFT_MAX      (2u)
 static uint8_t  g_appFsmMgmtTxGuardShiftStreak = 0u;
@@ -2819,6 +2824,76 @@ static AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime)
                                        APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS);
 }
 
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+/* [MGMT-WINDOW-DUE 2026-11-26] "지금 mgmt 를 보내야 하는가" 를 창으로 판정한다(부작용 없음).
+ *  App_FsmGetNextMgmtDueTime 은 항상 미래 시각만 돌려주므로(지난 회차 -> 내일) 그 값과
+ *  now 를 비교하면 영원히 FALSE 다. 대신 아래 세 조건으로 판정한다.
+ *   1) 지금이 윈도우(시작~종료 시) 안인가
+ *   2) 오늘 날짜의 "윈도우 시작 + 기기 스프레드" 를 이미 지났는가
+ *   3) 오늘 아직 발화하지 않았는가(dedupe)
+ *  스프레드는 next-due 계산과 동일한 salt("MGTT")/식이므로 같은 시각이 나온다.
+ *  소비(dedupe 갱신)는 실제로 스케줄에 반영하는 호출부에서 App_FsmMgmtTxScheduleMarkFired()
+ *  로 수행한다 - 판정만 하고 버리는 경로에서 하루치를 태우지 않기 위함. */
+static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
+{
+    AppDateTime_t now;
+    uint32_t nowDateKey;
+    uint32_t winDueDateKey = 0u;
+    uint32_t winDueMsOfDay = 0u;
+    uint32_t spreadMaxSeconds;
+    uint32_t spreadMs;
+
+    if (RTC_GetTime(&now) != APP_STATUS_OK)
+    {
+        return APP_FALSE;
+    }
+    if (((uint32_t)now.hour < (uint32_t)APP_MGMT_TX_WINDOW_START_HOUR) ||
+        ((uint32_t)now.hour >= (uint32_t)APP_MGMT_TX_WINDOW_END_HOUR))
+    {
+        return APP_FALSE;
+    }
+#if (APP_MGMT_TX_INTERVAL_DAYS >= 2u)
+    if ((((uint32_t)now.day % 2u) != (uint32_t)APP_MGMT_TX_DAY_PARITY))
+    {
+        return APP_FALSE;
+    }
+#endif
+
+    nowDateKey = App_FsmMeterScheduleDateKey(&now);
+    if (g_appFsmMgmtTxLastFiredDateKey == nowDateKey)
+    {
+        return APP_FALSE;   /* 오늘 이미 발화 */
+    }
+
+    spreadMaxSeconds = (uint32_t)(APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS / 1000u);
+    spreadMs = ((App_ClockGetDeviceUidHash() ^ 0x4D475454u) % (spreadMaxSeconds + 1u)) * 1000u;
+
+    if (App_FsmScheduleAddMs(nowDateKey,
+                             (uint32_t)APP_MGMT_TX_WINDOW_START_HOUR * 3600000u,
+                             spreadMs,
+                             &winDueDateKey,
+                             &winDueMsOfDay) != APP_STATUS_OK)
+    {
+        return APP_FALSE;
+    }
+
+    /* 창에 진입했지만 아직 기기 스프레드 시각 전이면 아직 아니다 */
+    return App_FsmScheduleIsDueOrPast(winDueDateKey, winDueMsOfDay,
+                                      nowDateKey,
+                                      App_FsmMeterScheduleMsOfDay(&now));
+}
+
+static void App_FsmMgmtTxScheduleMarkFired(void)
+{
+    AppDateTime_t now;
+
+    if (RTC_GetTime(&now) == APP_STATUS_OK)
+    {
+        g_appFsmMgmtTxLastFiredDateKey = App_FsmMeterScheduleDateKey(&now);
+    }
+}
+#endif /* (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE) */
+
 #if defined(APP_DEBUG_METER_PERIOD_MS) && \
     defined(APP_DEBUG_TX_PERIOD_MS) && \
     defined(APP_DEBUG_MGMT_TX_PERIOD_MS)
@@ -4024,6 +4099,20 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                                  APP_FALSE,
                                  meterStatus);
             App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
+            /* [TX-AFTER-METER 2026-11-26] 충돌 wake 예약: 검침 결과(성공/실패)와 무관하게
+             * 전송 경로로 이어간다. 검침 실패가 통신까지 막지 않게 하기 위함이며, 실패 시에도
+             * 저장된 이전 레코드로 전송을 계속하는 기존 정책을 그대로 쓴다. */
+            if (g_appFsmTxAfterMeterPending == APP_TRUE)
+            {
+                g_appFsmTxAfterMeterPending = APP_FALSE;
+                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK,
+                                    APP_STATUS_MSGQ_FULL);
+                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+                APP_LOGN("FSM", "[[AlarmCollision]] meter done (st=%ld) -> continue tx path in same wake",
+                         (long)meterStatus);
+            }
+#endif
             break;
         }
 
@@ -4130,6 +4219,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             if (holdBlocked == APP_TRUE)
             {
                 g_appFsmWakeCollectionPending = APP_FALSE;
+                g_appFsmTxAfterMeterPending = APP_FALSE;
                 g_appFsmRtcTxWakePending = APP_FALSE;
                 g_appFsmRtcServiceTxWakePending = APP_FALSE;
                 g_appFsmRtcMgmtTxWakePending = APP_FALSE;
@@ -4166,6 +4256,19 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                         }
                     }
                 }
+
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+                /* [MGMT-WINDOW-DUE 2026-11-26] AlarmB 를 거치지 않는 wake(NFC 등)도 창 안이면
+                 * mgmt 를 태운다. 라우팅에서 이미 소비된 날은 dedupe 로 여기서 걸러진다. */
+                if ((mgmtDue != APP_TRUE) && (App_FsmMgmtTxScheduleWindowDue() == APP_TRUE))
+                {
+                    mgmtDue = APP_TRUE;
+                    App_FsmMgmtTxScheduleMarkFired();
+                    APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day)",
+                             (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
+                             (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
+                }
+#endif
 
                 if (g_appFsmMgmtTxCarryPendingAfterAbort == APP_TRUE)
                 {
@@ -4423,6 +4526,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             g_appFsmRtcTxWakePending = APP_FALSE;
             g_appFsmRtcServiceTxWakePending = APP_FALSE;
             g_appFsmRtcMgmtTxWakePending = APP_FALSE;
+            g_appFsmTxAfterMeterPending = APP_FALSE;
 
             App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
             App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
@@ -4668,6 +4772,8 @@ AppStatus_t App_FsmInit(void)
     g_appFsmRtcTxWakePending = APP_FALSE;
     g_appFsmRtcServiceTxWakePending = APP_FALSE;
     g_appFsmRtcMgmtTxWakePending = APP_FALSE;
+    g_appFsmTxAfterMeterPending = APP_FALSE;
+    g_appFsmMgmtTxLastFiredDateKey = 0u;
     (void)memset(&g_appFsmMeterSchedule, 0, sizeof(g_appFsmMeterSchedule));
     (void)memset(&g_appFsmTxSchedule, 0, sizeof(g_appFsmTxSchedule));
     App_FsmUsimHoldClear();
@@ -4896,9 +5002,34 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
             }
         }
 
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+        /* [MGMT-WINDOW-DUE 2026-11-26] 종전에는 이 자리에서 mgmt pending 을 무조건 FALSE 로
+         * 덮어써, AlarmB 발화만으로는 mgmt 가 pending 이 될 수 없었다(decide-wake 가
+         * TxWakePending 스킵에 걸리면 영구 미발화). 창 판정 결과를 그대로 반영한다. */
+        {
+            uint8_t mgmtWindowDue = App_FsmMgmtTxScheduleWindowDue();
+
+            if (mgmtWindowDue == APP_TRUE)
+            {
+                App_FsmMgmtTxScheduleMarkFired();
+                APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day)",
+                         (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
+                         (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
+            }
+
+            /* QREP 전용 wake 는 "service/mgmt 어느 쪽도 pending 아님" 폴백으로 세션을 연다.
+             * mgmt 가 pending 이 되면 그 폴백이 꺼져 QREP 이 사라지므로, QREP 발화도
+             * service pending 으로 승격해 같은 세션에서 처리되게 한다(전송 순서 service->mgmt 유지). */
+            g_appFsmRtcServiceTxWakePending = ((serviceConsumed == APP_TRUE) || (mgmtConsumed == APP_TRUE)) ? APP_TRUE : APP_FALSE;
+            g_appFsmRtcMgmtTxWakePending = mgmtWindowDue;
+            g_appFsmRtcTxWakePending = ((g_appFsmRtcServiceTxWakePending == APP_TRUE) ||
+                                        (mgmtWindowDue == APP_TRUE)) ? APP_TRUE : APP_FALSE;
+        }
+#else
         g_appFsmRtcServiceTxWakePending = serviceConsumed;
         g_appFsmRtcMgmtTxWakePending = APP_FALSE;
         g_appFsmRtcTxWakePending = ((serviceConsumed == APP_TRUE) || (mgmtConsumed == APP_TRUE)) ? APP_TRUE : APP_FALSE;
+#endif
     }
 
     if ((hasAlarmA == APP_TRUE) && (hasAlarmB == APP_TRUE))
@@ -4906,11 +5037,20 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
         g_appFsmRtcMeterWakePending = APP_TRUE;
         g_appFsmWakeCollectionPending = APP_FALSE;
 
+#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
+        /* [TX-AFTER-METER 2026-11-26] 검침 완료 직후 같은 wake 에서 전송 판정을 이어간다.
+         * 60초 WUT 로 미루면 그 사이 무상태 due 재계산이 "지난 회차" 로 판정해 당일 전송이
+         * 소실된다(실측 11-26 02:11 충돌 -> mgmt 당일 0회 / 04:24 충돌 -> qrep 창 판정으로 생존). */
+        g_appFsmTxAfterMeterPending = APP_TRUE;
+        APP_LOGN("FSM", "[[AlarmCollision]] AlarmA+AlarmB -> meter first, then tx in same wake (no short defer)");
+#else
         status = App_SystemRequestShortRtcWakeup(APP_RTC_ALARM_COLLISION_TX_DELAY_SEC);
         if (status != APP_STATUS_OK)
         {
             APP_LOGW("FSM", "[[AlarmCollision]] deferred service/mgmt tx short wake request failed (status=%ld)", (long)status);
         }
+        APP_LOGN("FSM", "[[AlarmCollision]] AlarmA+AlarmB -> meter first, defer service/mgmt tx to short next cycle");
+#endif
 
         status = App_FsmQueueStateBack(APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, 0u);
         APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);

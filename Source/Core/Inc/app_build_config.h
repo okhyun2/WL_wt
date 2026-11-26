@@ -120,7 +120,7 @@ extern "C" {
  *               상시 컴파일되지만 실제 개시 통보가 올라오지 않는다.
  *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
  *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
-#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
+#define APP_MODULE_DFOTA_URC_ENABLE                 (APP_FALSE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
  *  모듈은 세션 종료 직후 전원이 차단되고 다음 wake 까지 STOP 이므로, 서버가 DFOTA 를
  *  개시해도 +QLWEVTIND 를 받을 구간이 service ACK 대기 시간뿐이다. 180~600 으로 두면
@@ -346,11 +346,28 @@ extern "C" {
  * - wake(AlarmB)은 service/mgmt/qrep due의 최솟값으로 결정된다. */
 #define APP_MGMT_TX_INTERVAL_DAYS                   (1u)   /* 1=하루 1회, 2=2일 1회 */
 #define APP_MGMT_TX_DAY_PARITY                      (0u)   /* 0=짝수날, 1=홀수날 */
-/* [MGMT-WINDOW] 새벽 전송 윈도우(02~06시) + catch-up. QREP과 동일 정책:
+/* [MGMT-WINDOW] 새벽 전송 윈도우(02~04시) + catch-up. QREP과 동일 정책:
  * due일이라도 윈도우 밖이면 대기하고, 만료+1일 경과 시 윈도우 무시 즉시 전송. */
 #define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
-#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 06시 (04시 포함) */
+#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
 #define APP_MGMT_TX_CATCHUP_EXTRA_DAYS              (1u)   /* 만료 후 1일 경과 시 즉시 전송 */
+/* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 판정을 "다음 due 시각 비교" 가 아니라
+ * 윈도우(02~06시) 판정으로 수행한다.
+ *  배경(실측 11-25~26 로그): 무상태 next-due 계산은 항상 "미래" 시각을 돌려주고(지난 회차는
+ *  내일로 넘김), 그 값과 now 를 비교하는 decide-wake 판정은 구조적으로 TRUE 가 될 수 없다.
+ *  게다가 AlarmB 라우팅은 g_appFsmRtcMgmtTxWakePending 을 무조건 FALSE 로 덮어쓴다.
+ *  결과: 12시간 무중단 로그에서 정기 mgmt 발화 0회(부팅 강제 1회만), 02:11 due 그대로 통과.
+ *  APP_TRUE : 윈도우 판정 사용(하루 1회, 날짜 단위 dedupe). 출하 권장.
+ *  APP_FALSE: 종전 동작(정기 발화 불가 - 회귀 비교용). */
+#define APP_FSM_MGMT_WINDOW_DUE_ENABLE              (APP_TRUE)
+
+/* [TX-AFTER-METER 2026-11-26] AlarmA+AlarmB 충돌 시 검침 직후 같은 wake 에서 전송 판정을
+ * 이어간다(60초 WUT 미루기 제거).
+ *  배경(실측 11-26 02:11/04:24): 60초 뒤 WUT 로 미루는 사이 mgmt/qrep 의 무상태 due 재계산이
+ *  "이미 지난 회차" 로 판정해 당일 전송이 소실됐다(mgmt 0회 / qrep 은 창 판정 덕에 생존).
+ *  APP_TRUE : 인라인 처리(wake 1회, 검침값 즉시 전송). 출하 권장.
+ *  APP_FALSE: 종전 60초 defer 동작(회귀 비교용). */
+#define APP_FSM_TX_AFTER_METER_ENABLE               (APP_TRUE)
 
 /* [QUALITY-REPORT 2026-11-09] NB-IoT 단말 품질리포트 (규격 v1.8, MSG Ver.04)
  * 목적지/주기/새벽 윈도우는 고정값(컴파일타임 확정, NFC/서버 설정 아님). */
