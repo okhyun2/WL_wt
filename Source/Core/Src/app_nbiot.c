@@ -869,6 +869,15 @@ static void App_Bc95LogBootInfo(void)
     APP_LOGN("NBIOT", "[[BootInfo]] Module : %s / %s", p_name, p_fw);
     APP_LOGN("NBIOT", "[[BootInfo]] Module Maker : %s", p_maker);
 
+    /* [NCFG-FP 2026-11-26] 빌드 식별용 1줄. 0055/0056 적용 여부가 로그만으로 즉시 판별된다.
+     *  실측(11-26 11:09): 0056(상한 1023) 적용 빌드인데도 rxLen=511 이 찍혀 플래시 여부 확인에
+     *  시간이 들었다. 수신 상한/스냅샷/NCONFIG 버퍼를 부팅 시점에 고정 출력한다. */
+    APP_LOGN("NBIOT", "[[BootInfo]] AT RX cap=%u snap=%u ncfgBuf=%u rawDump=%u",
+             (unsigned)(APP_BC95_AT_RX_BUF_SIZE - 1u),
+             (unsigned)APP_BC95_AT_RX_SNAPSHOT_SIZE,
+             (unsigned)sizeof(g_appBc95NcfgQueryBuf),
+             (unsigned)APP_BC95_NCFG_RAW_DUMP_ENABLE);
+
     if (g_appBc95SimInfo.mdnValid == APP_TRUE)
     {
         for (i = 0u, j = 0u;
@@ -1011,6 +1020,88 @@ static uint8_t App_Bc95AtParseTaggedInt(const char *p_resp, const char *p_tag, i
  *  - query는 전용 1024B 버퍼 + 1500ms 타임아웃 (NCONFIG? 대형 응답 대응)
  *  - 판정 실패 시 기존대로 set (conservative fallback)
  */
+
+/* [[NCFG-DUMP-BEGIN]] */
+/* [NCFG-DUMP 2026-11-26] NCONFIG? 응답 원문을 로그로 남긴다.
+ *  확인된 사실: rxLen 이 수신 상한-1 에 정확히 붙고(=버퍼 포화) status=13(UART_TIMEOUT) 이다.
+ *  즉 "끝(OK)을 못 봤다" 인데, 응답이 1KB 를 넘어서인지 / OK 는 왔는데 읽기 루프가 놓친 것인지
+ *  로그만으로는 구분할 수 없었다. 앞 256B + 뒤 160B 를 인쇄 가능 문자로 정규화해 남기고,
+ *  버퍼 안에 OK 라인이 있는지(okLine)를 함께 출력해 두 경우를 즉시 분리한다.
+ *  - okLine=1 : 모듈은 정상 응답. 읽기 루프/타임아웃 로직 문제 -> 루프 개편 대상
+ *  - okLine=0 : 응답이 상한보다 길다 -> 상한 추가 확대 또는 스트리밍 파싱 필요
+ *  로그량: 최대 6줄(96자 단위). 부팅 1~2회만 발생하므로 상시 비용은 없다.
+ *  APP_BC95_NCFG_RAW_DUMP_ENABLE=0 이면 컴파일 단계에서 완전히 제거된다. */
+#define APP_BC95_NCFG_DUMP_HEAD_LEN   (256u)
+#define APP_BC95_NCFG_DUMP_TAIL_LEN   (160u)
+#define APP_BC95_NCFG_DUMP_CHUNK_LEN  (96u)
+
+static void App_Bc95AtNcfgDumpEscaped(const uint8_t *p_buf, uint16_t len, const char *p_tag)
+{
+    char     line[APP_BC95_NCFG_DUMP_CHUNK_LEN + 1u];
+    uint16_t offset = 0u;
+    uint16_t n;
+    uint16_t i;
+    uint8_t  c;
+
+    while (offset < len)
+    {
+        n = (uint16_t)(len - offset);
+        if (n > APP_BC95_NCFG_DUMP_CHUNK_LEN)
+        {
+            n = APP_BC95_NCFG_DUMP_CHUNK_LEN;
+        }
+        for (i = 0u; i < n; i++)
+        {
+            c = p_buf[offset + i];
+            line[i] = (((c >= 0x20u) && (c < 0x7Fu)) ? (char)c : '.');
+        }
+        line[n] = '\0';
+        APP_LOGW("NBIOT", "[[BootTrack]] NCFG-RAW %s off=%u [%s]",
+                 p_tag, (unsigned)offset, line);
+        offset = (uint16_t)(offset + n);
+    }
+}
+
+static void App_Bc95AtNcfgDumpResponse(const uint8_t *p_buf, uint16_t rxLen, uint16_t capLen)
+{
+    uint16_t len;
+    uint16_t headLen;
+    uint16_t tailStart;
+    uint8_t  okLine = APP_FALSE;
+
+    if ((p_buf == NULL) || (rxLen == 0u))
+    {
+        return;
+    }
+    len = (rxLen < capLen) ? rxLen : capLen;
+
+    if ((strstr((const char *)p_buf, "\r\nOK") != NULL) ||
+        (strncmp((const char *)p_buf, "OK\r\n", 4u) == 0))
+    {
+        okLine = APP_TRUE;
+    }
+
+    APP_LOGW("NBIOT", "[[BootTrack]] NCFG-RAW dump len=%u cap=%u okLine=%u",
+             (unsigned)rxLen, (unsigned)capLen, (unsigned)okLine);
+
+    headLen = (len > APP_BC95_NCFG_DUMP_HEAD_LEN) ? APP_BC95_NCFG_DUMP_HEAD_LEN : len;
+    App_Bc95AtNcfgDumpEscaped(p_buf, headLen, "head");
+
+    if (len > (APP_BC95_NCFG_DUMP_HEAD_LEN + APP_BC95_NCFG_DUMP_TAIL_LEN))
+    {
+        tailStart = (uint16_t)(len - APP_BC95_NCFG_DUMP_TAIL_LEN);
+        APP_LOGW("NBIOT", "[[BootTrack]] NCFG-RAW ... (%u bytes omitted) ...",
+                 (unsigned)(tailStart - APP_BC95_NCFG_DUMP_HEAD_LEN));
+        App_Bc95AtNcfgDumpEscaped(&p_buf[tailStart], APP_BC95_NCFG_DUMP_TAIL_LEN, "tail");
+    }
+    else if (len > APP_BC95_NCFG_DUMP_HEAD_LEN)
+    {
+        App_Bc95AtNcfgDumpEscaped(&p_buf[APP_BC95_NCFG_DUMP_HEAD_LEN],
+                                  (uint16_t)(len - APP_BC95_NCFG_DUMP_HEAD_LEN), "more");
+    }
+}
+/* [[NCFG-DUMP-END]] */
+
 static AppStatus_t App_Bc95AtNconfigSetTrueIfNeeded(void)
 {
     AppStatus_t status;
@@ -1044,6 +1135,15 @@ static AppStatus_t App_Bc95AtNconfigSetTrueIfNeeded(void)
                      (unsigned)sizeof(g_appBc95NcfgQueryBuf));
         }
 
+#if (APP_BC95_NCFG_RAW_DUMP_ENABLE != 0u)
+        if ((status != APP_STATUS_OK) ||
+            (rxLen >= (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u)))
+        {
+            App_Bc95AtNcfgDumpResponse(g_appBc95NcfgQueryBuf, rxLen,
+                                       (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u));
+        }
+#endif
+ 
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
                                            "AUTOCONNECT", "TRUE") == APP_TRUE)
         {
@@ -6578,6 +6678,15 @@ static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char 
                      (unsigned)sizeof(g_appBc95NcfgQueryBuf));
         }
 
+#if (APP_BC95_NCFG_RAW_DUMP_ENABLE != 0u)
+        if ((status != APP_STATUS_OK) ||
+            (rxLen >= (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u)))
+        {
+            App_Bc95AtNcfgDumpResponse(g_appBc95NcfgQueryBuf, rxLen,
+                                       (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u));
+        }
+#endif
+ 
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
                                            p_key1, p_val1) == APP_TRUE)
         {

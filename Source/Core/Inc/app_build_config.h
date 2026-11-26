@@ -88,6 +88,11 @@ extern "C" {
  * 출하 빌드는 반드시 0. */
 #define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
 
+/* [NCFG-DUMP 2026-11-26] NCONFIG? 응답 원문 진단 덤프.
+ *  rxLen 이 수신 상한에 붙는데 부팅이 정상 진행되는 구간에서만 발동한다(부팅 1~2회).
+ *  출하 빌드에서 로그를 줄이려면 0 으로 두면 컴파일 단계에서 완전히 제거된다. */
+#define APP_BC95_NCFG_RAW_DUMP_ENABLE               (1u)
+
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
  * RTC 알람 플래그가 뜰 때까지 WWDG 를 계속 먹이며 대기한다. 대기 후의 복구/웨이크
