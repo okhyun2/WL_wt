@@ -33,6 +33,63 @@ static uint8_t  s_session;
 static uint16_t s_confirmToken;
 static uint32_t s_lastRxMs;
 
+/* [0069] 키 -> 필드 식별자. 테이블 순서와 switch 가 어긋나지 않도록
+ * 인덱스 대신 이 enum 으로 분기한다(순서 변경에 안전). */
+typedef enum
+{
+    MCLI_F_FW_VER = 0,
+    MCLI_F_IMEI,
+    MCLI_F_IMSI,
+    MCLI_F_DEV_SERIAL,
+    MCLI_F_ICCID,
+    MCLI_F_RSRP,
+    MCLI_F_METERING_H,
+    MCLI_F_REPORTING_H,
+    MCLI_F_SPREAD_H,
+    MCLI_F_ACK_WAIT,
+    MCLI_F_ACK_TIMEOUT_S,
+    MCLI_F_ACK_POLL,
+    MCLI_F_DELETE_AFTER_SEND,
+    MCLI_F_NIGHT_ONLY,
+    MCLI_F_NIGHT_START,
+    MCLI_F_NIGHT_END,
+    MCLI_F_LOG_LEVEL,
+    MCLI_F_BATT_MV,
+    MCLI_F_REC_COUNT,
+    MCLI_F_RESET_ENABLE
+} McliField_t;
+
+typedef struct
+{
+    const char *p_key;
+    uint8_t     writable;
+    McliField_t field;
+} McliKeyInfo_t;
+
+static const McliKeyInfo_t kMcliKeys[] =
+{
+    { "fw_ver",           0u, MCLI_F_FW_VER           },
+    { "imei",             0u, MCLI_F_IMEI             },
+    { "imsi",             0u, MCLI_F_IMSI             },
+    { "dev_serial",       0u, MCLI_F_DEV_SERIAL       },
+    { "metering_h",       1u, MCLI_F_METERING_H       },
+    { "reporting_h",      1u, MCLI_F_REPORTING_H      },
+    { "spread_h",         1u, MCLI_F_SPREAD_H         },
+    { "ack_wait",         1u, MCLI_F_ACK_WAIT         },
+    { "ack_timeout_s",    1u, MCLI_F_ACK_TIMEOUT_S    },
+    { "ack_poll_100ms",   1u, MCLI_F_ACK_POLL         },
+    { "delete_after_send",1u, MCLI_F_DELETE_AFTER_SEND},
+    { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
+    { "night_start",      1u, MCLI_F_NIGHT_START      },
+    { "night_end",        1u, MCLI_F_NIGHT_END        },
+    { "log_level",        1u, MCLI_F_LOG_LEVEL        },
+    { "batt_mv",          0u, MCLI_F_BATT_MV          },
+    { "rec_count",        0u, MCLI_F_REC_COUNT        },
+    { "iccid",            0u, MCLI_F_ICCID            },
+    { "rsrp",             0u, MCLI_F_RSRP             },
+    { "reset_enable",     1u, MCLI_F_RESET_ENABLE     }
+};
+
 /* ============================================================
  *  UART 저수준
  * ============================================================ */
@@ -117,6 +174,141 @@ static uint16_t McliBcdToStr(const uint8_t *p_bcd, uint16_t byteCount,
 /* ============================================================
  *  CFG 출력
  * ============================================================ */
+/* [0069] GET <key> 단일 조회. CFG 와 같은 소스를 읽어 한 줄만 돌려준다.
+ * 분기는 인덱스가 아니라 McliField_t 로 수행하므로 테이블 순서가 바뀌어도 안전하다.
+ * 반환: 1=출력함, 0=알 수 없는 키. */
+static uint8_t McliEmitOneValue(int8_t keyIdx)
+{
+    AppMeterServerFormatOptions_t opt;
+    AppDeviceConfig_t dev;
+    const AppBc95Quality_t *p_q;
+    char num[40];
+    char buf[96];
+    uint32_t mv = 0u;
+    uint32_t vdda = 0u;
+
+    if ((keyIdx < 0) || ((uint8_t)keyIdx >= (uint8_t)(sizeof(kMcliKeys) / sizeof(kMcliKeys[0]))))
+    {
+        return 0u;
+    }
+
+    (void)memset(&opt, 0, sizeof(opt));
+    (void)App_MeterServerOptionsLoad(&opt);
+    (void)memset(&dev, 0, sizeof(dev));
+    (void)App_DeviceConfigLoad(&dev);
+
+    switch (kMcliKeys[(uint8_t)keyIdx].field)
+    {
+        case MCLI_F_FW_VER:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", APP_FW_VERSION_STRING);
+            break;
+
+        case MCLI_F_IMEI:
+            (void)McliBcdToStr(&opt.mobileIdBcd[0], APP_BC95_IMEI_BCD_BYTES, num, sizeof(num));
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+            break;
+
+        case MCLI_F_IMSI:
+            (void)McliBcdToStr(&opt.mobileIdBcd[APP_BC95_IMEI_BCD_BYTES],
+                               APP_BC95_IMSI_BCD_BYTES, num, sizeof(num));
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+            break;
+
+        case MCLI_F_DEV_SERIAL:
+            (void)McliBcdToStr(opt.deviceSerialBcd, (uint16_t)sizeof(opt.deviceSerialBcd),
+                               num, sizeof(num));
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+            break;
+
+        case MCLI_F_ICCID:
+        {
+            char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
+            if (App_NBIoTGetSimIccid(iccidBuf, sizeof(iccidBuf)) == APP_TRUE)
+            {
+                (void)snprintf(buf, sizeof(buf), "OK %s\r\n", iccidBuf);
+            }
+            else
+            {
+                (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
+            }
+            break;
+        }
+
+        case MCLI_F_RSRP:
+            p_q = App_Bc95AtGetQuality();
+            if ((p_q != NULL) && (p_q->valid != 0u))
+            {
+                (void)snprintf(buf, sizeof(buf), "OK %d\r\n", (int)p_q->rsrpDbm);
+            }
+            else
+            {
+                (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
+            }
+            break;
+
+        case MCLI_F_METERING_H:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.meteringPeriodHours);
+            break;
+        case MCLI_F_REPORTING_H:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingPeriodHours);
+            break;
+        case MCLI_F_SPREAD_H:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingSpreadHours);
+            break;
+        case MCLI_F_ACK_WAIT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackWaitEnabled);
+            break;
+        case MCLI_F_ACK_TIMEOUT_S:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackTimeoutSec);
+            break;
+        case MCLI_F_ACK_POLL:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackPoll100Ms);
+            break;
+        case MCLI_F_DELETE_AFTER_SEND:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.deleteAfterSend);
+            break;
+        case MCLI_F_NIGHT_ONLY:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightOnly);
+            break;
+        case MCLI_F_NIGHT_START:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightStartHour);
+            break;
+        case MCLI_F_NIGHT_END:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightEndHour);
+            break;
+
+        case MCLI_F_LOG_LEVEL:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)dev.logLevel);
+            break;
+
+        case MCLI_F_RESET_ENABLE:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n",
+                           (unsigned)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
+            break;
+
+        case MCLI_F_BATT_MV:
+            if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
+            {
+                (void)snprintf(buf, sizeof(buf), "OK %lu\r\n", (unsigned long)mv);
+            }
+            else
+            {
+                (void)snprintf(buf, sizeof(buf), "OK 0\r\n");
+            }
+            break;
+
+        case MCLI_F_REC_COUNT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_MeterStorageCount());
+            break;
+
+        default:
+            return 0u;
+    }
+
+    McliWrite(buf);
+    return 1u;
+}
+
 static void McliEmitConfig(void)
 {
     AppMeterServerFormatOptions_t opt;
@@ -225,23 +417,6 @@ static uint8_t McliParseU32(const char *p_text, uint32_t *p_value)
     return 1u;
 }
 
-typedef struct
-{
-    const char *p_key;
-    uint8_t     writable;
-} McliKeyInfo_t;
-
-static const McliKeyInfo_t kMcliKeys[] =
-{
-    { "fw_ver",          0u }, { "imei",             0u }, { "imsi",            0u },
-    { "dev_serial",      0u }, { "metering_h",       1u }, { "reporting_h",     1u },
-    { "spread_h",        1u }, { "ack_wait",         1u }, { "ack_timeout_s",   1u },
-    { "ack_poll_100ms",  1u }, { "delete_after_send",1u },{ "night_only",      1u },
-    { "night_start",     1u }, { "night_end",        1u }, { "log_level",       1u },
-    { "batt_mv",         0u }, { "rec_count",        0u },
-    { "iccid",           0u }, { "rsrp",             0u }, { "reset_enable",    1u }
-};
-
 static int8_t McliLookupKey(const char *p_key)
 {
     uint8_t i;
@@ -252,20 +427,21 @@ static int8_t McliLookupKey(const char *p_key)
     return -1;
 }
 
-static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt, int8_t keyIdx, uint32_t v)
+static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
+                            McliField_t field, uint32_t v)
 {
-    switch (keyIdx)
+    switch (field)
     {
-        case 4:  p_opt->meteringPeriodHours  = (uint8_t)v; break;
-        case 5:  p_opt->reportingPeriodHours = (uint8_t)v; break;
-        case 6:  p_opt->reportingSpreadHours = (uint8_t)v; break;
-        case 7:  p_opt->ackWaitEnabled       = (uint8_t)v; break;
-        case 8:  p_opt->ackTimeoutSec        = (uint8_t)v; break;
-        case 9:  p_opt->ackPoll100Ms         = (uint8_t)v; break;
-        case 10: p_opt->deleteAfterSend      = (uint8_t)v; break;
-        case 11: p_opt->nightOnly            = (uint8_t)v; break;
-        case 12: p_opt->nightStartHour       = (uint8_t)v; break;
-        case 13: p_opt->nightEndHour         = (uint8_t)v; break;
+        case MCLI_F_METERING_H:        p_opt->meteringPeriodHours  = (uint8_t)v; break;
+        case MCLI_F_REPORTING_H:       p_opt->reportingPeriodHours = (uint8_t)v; break;
+        case MCLI_F_SPREAD_H:          p_opt->reportingSpreadHours = (uint8_t)v; break;
+        case MCLI_F_ACK_WAIT:          p_opt->ackWaitEnabled       = (uint8_t)v; break;
+        case MCLI_F_ACK_TIMEOUT_S:     p_opt->ackTimeoutSec        = (uint8_t)v; break;
+        case MCLI_F_ACK_POLL:          p_opt->ackPoll100Ms         = (uint8_t)v; break;
+        case MCLI_F_DELETE_AFTER_SEND: p_opt->deleteAfterSend      = (uint8_t)v; break;
+        case MCLI_F_NIGHT_ONLY:        p_opt->nightOnly            = (uint8_t)v; break;
+        case MCLI_F_NIGHT_START:       p_opt->nightStartHour       = (uint8_t)v; break;
+        case MCLI_F_NIGHT_END:         p_opt->nightEndHour         = (uint8_t)v; break;
         default: break;
     }
 }
@@ -276,6 +452,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     AppDeviceConfig_t dev;
     uint32_t v = 0u;
     int8_t keyIdx = McliLookupKey(p_key);
+    McliField_t field;
 
     if (keyIdx < 0)              { McliWrite("ERR 1 unknown_key\r\n"); return; }
     if (kMcliKeys[(uint8_t)keyIdx].writable == 0u)
@@ -284,10 +461,12 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     }
     if (McliParseU32(p_val, &v) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
 
-    /* log_level(14) / reset_enable(19) 은 device config 쪽 */
-    if ((keyIdx == 14) || (keyIdx == 19))
+    field = kMcliKeys[(uint8_t)keyIdx].field;
+
+    /* log_level / reset_enable 은 device config 쪽 */
+    if ((field == MCLI_F_LOG_LEVEL) || (field == MCLI_F_RESET_ENABLE))
     {
-        if ((keyIdx == 19) && (v > 1u))
+        if ((field == MCLI_F_RESET_ENABLE) && (v > 1u))
         {
             McliWrite("ERR 3 bad_value\r\n"); return;
         }
@@ -296,7 +475,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         {
             McliWrite("ERR 5 load\r\n"); return;
         }
-        if (keyIdx == 14)
+        if (field == MCLI_F_LOG_LEVEL)
         {
             dev.logLevel = (uint8_t)v;
         }
@@ -317,7 +496,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         McliWrite("ERR 5 load\r\n"); return;
     }
 
-    McliApplyOption(&opt, keyIdx, v);
+    McliApplyOption(&opt, field, v);
 
     if (App_MeterServerOptionsValidate(&opt) != APP_STATUS_OK)
     {
@@ -445,8 +624,10 @@ static void McliProcessLine(void)
     if (strncmp(s_line, "GET ", 4) == 0)
     {
         p_key = &s_line[4];
-        if (strcmp(p_key, "fw_ver") == 0) { McliWrite("OK " APP_FW_VERSION_STRING "\r\n"); return; }
-        McliWrite("ERR 1 unknown_key\r\n");
+        if (McliEmitOneValue(McliLookupKey(p_key)) == 0u)
+        {
+            McliWrite("ERR 1 unknown_key\r\n");
+        }
         return;
     }
     if (strncmp(s_line, "SET ", 4) == 0)
