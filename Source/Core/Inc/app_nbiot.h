@@ -17,7 +17,14 @@ extern "C" {
 /* ============================================================
  *  Buffer / Timeout 기본값
  * ============================================================ */
-#define APP_BC95_AT_RX_BUF_SIZE              (256u)
+/* [NCFG-BUF 2026-11-26] 256 -> 512.
+ *  실측(11-26 10:13 부팅): NCONFIG? 응답이 rxLen=255(=종전 256버퍼의 size-1)에 정확히 붙어
+ *  잘렸고, 그 결과 AUTOCONNECT 항목 파싱이 실패 -> set 시도 -> FATAL(32) -> NB-IoT 전원
+ *  사이클 후 2차 시도(약 12초 손실). NCONFIG 전용 버퍼(1024)는 이미 있었지만, 실제 수신/클램프
+ *  경로가 APP_BC95_AT_RX_BUF_SIZE 로 제한해 255에서 잘리고 있었다. 이 상수를 올려 잘림을 없앤다.
+ *  ※ 이 값은 g_appBc95AtRxBuf 전역과 RX 클램프(SIZE-1)에 함께 쓰이므로, 다른 쿼리
+ *    (NUESTATS 등 255 초과 응답)도 같이 회복된다. RAM +256B. */
+#define APP_BC95_AT_RX_BUF_SIZE              (512u)
 #define APP_BC95_AT_TX_TIMEOUT_MS            (500u)
 #define APP_BC95_AT_RX_TIMEOUT_MS            (3000u)
 

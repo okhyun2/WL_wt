@@ -1033,6 +1033,14 @@ static AppStatus_t App_Bc95AtNconfigSetTrueIfNeeded(void)
                       ? rxLen : (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u);
         g_appBc95NcfgQueryBuf[safeLen] = (uint8_t)'\0';
 
+        /* [NCFG-BUF 2026-11-26] 수신이 버퍼 한계에 붙었으면 파싱 신뢰 불가 - 명시적으로 남긴다.
+         * 종전에는 이 상황이 조용히 "not confirmed" 로만 보여 원인 식별이 어려웠다. */
+        if (rxLen >= (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u))
+        {
+            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u buf=%u) -> parse may miss tokens",
+                     (unsigned)rxLen, (unsigned)sizeof(g_appBc95NcfgQueryBuf));
+        }
+
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
                                            "AUTOCONNECT", "TRUE") == APP_TRUE)
         {
@@ -6556,6 +6564,14 @@ static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char 
                       ? rxLen : (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u);
         g_appBc95NcfgQueryBuf[safeLen] = (uint8_t)'\0';
 
+        /* [NCFG-BUF 2026-11-26] 수신이 버퍼 한계에 붙었으면 파싱 신뢰 불가 - 명시적으로 남긴다.
+         * 종전에는 이 상황이 조용히 "not confirmed" 로만 보여 원인 식별이 어려웠다. */
+        if (rxLen >= (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u))
+        {
+            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u buf=%u) -> parse may miss tokens",
+                     (unsigned)rxLen, (unsigned)sizeof(g_appBc95NcfgQueryBuf));
+        }
+
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
                                            p_key1, p_val1) == APP_TRUE)
         {
@@ -6602,13 +6618,22 @@ static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char 
     App_Bc95AtDelayWithFeed(APP_NBIOT_NCONFIG_QUERY_SETTLE_MS);
     App_Bc95AtDelayWithFeed(APP_NBIOT_NVM_WRITE_GAP_MS);
 
+    /* [NCFG-BESTEFFORT 2026-11-26] NCONFIG set 실패를 부팅 중단(FATAL) 사유로 쓰지 않는다.
+     *  실측(11-26 10:13): 응답 잘림 -> 확인 실패 -> set 경로에서 FATAL(32) 반환 -> FSM 이
+     *  NB-IoT 전원을 끄고 STOP 진입 -> 부팅 재시도로 2차 시도(약 12초 손실). 재시도까지 실패하면
+     *  그 부팅은 attach/전송 0회가 된다. NCONFIG 는 idempotent 설정이고 실패해도 attach/전송은
+     *  가능하므로, 경고만 남기고 부팅 트랙을 계속 진행한다(설정 미적용은 다음 세션 확인 로그로 드러난다). */
     if (need1 == APP_TRUE)
     {
         status = App_Bc95AtSendSimpleOkCommand(p_cmd1,
                                                APP_BC95_AT_RX_TIMEOUT_MS,
                                                p_label1,
                                                "[[BootTrack]]");
-        APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("NBIOT", "[[BootTrack]] %s set failed (status=%d) -> continue boot (best-effort)",
+                     p_label1, (int)status);
+        }
     }
     if (need2 == APP_TRUE)
     {
@@ -6616,7 +6641,11 @@ static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char 
                                                APP_BC95_AT_RX_TIMEOUT_MS,
                                                p_label2,
                                                "[[BootTrack]]");
-        APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("NBIOT", "[[BootTrack]] %s set failed (status=%d) -> continue boot (best-effort)",
+                     p_label2, (int)status);
+        }
     }
     return APP_STATUS_OK;
 }
