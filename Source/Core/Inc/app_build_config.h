@@ -583,6 +583,21 @@ extern "C" {
 #define APP_MSGQ_DEPTH                              (16u)
 #define APP_MSGQ_CAPACITY                           (APP_MSGQ_DEPTH)
 
+/* ===== [MAINT-CLI] 계량기 UART(USART2) 현장 유지보수 CLI =====
+ * 1: 포함(출하 기본), 0: 미포함.
+ * 부팅 알림음 직후 3초간 USART2 를 115200 8N1 로 열어 매직("WLWT")을 기다린다.
+ * 창이 지나면 계량기 규격(1200 8N1)으로 복귀하므로 평상 동작에는 영향이 없다.
+ * 스택이 1KB 이므로 CLI 버퍼는 전부 static(.bss) 이다. */
+#define APP_SUPPORT_MAINT_CLI                       (1)
+
+#define APP_MAINT_CLI_BAUD                          (115200u)
+#define APP_MAINT_CLI_WINDOW_MS                     (3000u)   /* 진입창 길이 */
+#define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (60000u)  /* 세션 무응답 종료 */
+#define APP_MAINT_CLI_RX_SLICE_MS                   (20u)     /* 1바이트 수신 타임아웃 */
+#define APP_MAINT_CLI_TX_TIMEOUT_MS                 (100u)
+#define APP_MAINT_CLI_MAX_LINE                      (128u)
+#define APP_MAINT_CLI_BOOT0_HOLD_MS                 (1000u)   /* C6 10uF 충전 유지 */
+
 #define APP_STORAGE_LAYOUT_REV                      (1u)
 #define APP_STORAGE_DATA_EEPROM_SLOT_COUNT          (2u)
 #define APP_STORAGE_DATA_EEPROM_SLOT_SIZE_BYTES     (64u)

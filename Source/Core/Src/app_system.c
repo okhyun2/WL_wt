@@ -1,4 +1,5 @@
 #include "app_system.h"
+#include "app_maint_cli.h"
 #include "main.h"
 
 #include <string.h>
@@ -1048,6 +1049,10 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
                 HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
             }
         }
+
+        /* [MAINT-CLI] 알림음 직후 3초간 현장 유지보수 CLI 진입창을 연다.
+         * FSM/계량기 수신 이전이므로 UART 를 독점해도 충돌이 없다. */
+        App_MaintCliServiceWindow();
 
         return APP_STATUS_OK;
     }
@@ -2436,6 +2441,19 @@ static void Print_BootInfo(AppBootInfo_t *pBootInfo)
         APP_LOGI("BOOT", "  WWDG reset occurred, but no EWI handler trace found.");
         APP_LOGI("BOOT", "  --> EWI was disabled or reset occurred before callback.");
     }
+
+    /* [MAINT-CLI] 현장 유지보수 CLI 포함 여부를 부팅 배너에 1줄로 남긴다.
+     * - ON  : 계량기 UART 로 115200 8N1 CLI 진입 가능 (알림음 직후 window_ms 동안)
+     * - OFF : 해당 빌드에는 CLI 코드가 링크되지 않음
+     * notice 레벨이므로 production 로그 설정에서도 확인 가능하다. */
+#if (APP_SUPPORT_MAINT_CLI == 1)
+    APP_LOGN("BOOT", "[[BootInfo]] MAINT-CLI : ON baud=%lu window=%lums idle=%lums",
+             (unsigned long)APP_MAINT_CLI_BAUD,
+             (unsigned long)APP_MAINT_CLI_WINDOW_MS,
+             (unsigned long)APP_MAINT_CLI_IDLE_TIMEOUT_MS);
+#else
+    APP_LOGN("BOOT", "[[BootInfo]] MAINT-CLI : OFF (not built in)");
+#endif
 
     APP_LOGI("BOOT", "========================================");
 

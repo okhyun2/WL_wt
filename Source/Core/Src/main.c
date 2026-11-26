@@ -19,6 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "app_build_config.h"
+#include "app_maint_cli.h"
 #ifdef SUPPORT_BOOTLOADER_UPDATE
 #include "boot_info.h"
 #endif // SUPPORT_BOOTLOADER_UPDATE
@@ -478,6 +479,9 @@ int main(void)
     APP_WWDGFeed();
 
     App_SystemProcess();
+
+    /* [MAINT-CLI] 창/세션은 부팅 구간에서 동기 처리된다. 평상시 비용 0. */
+    App_MaintCliPoll();
   }
   /* USER CODE END 3 */
 }

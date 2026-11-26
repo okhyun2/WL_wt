@@ -1,0 +1,534 @@
+/* app_maint_cli.c -- 계량기 UART 현장 유지보수 CLI (WLWT 프로토콜) */
+#include "app_maint_cli.h"
+
+#if (APP_SUPPORT_MAINT_CLI == 1)
+
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+#include "main.h"
+#include "app_build_config.h"
+#include "app_hw.h"
+#include "app_log.h"
+#include "app_aux.h"
+#include "app_meter_storage.h"
+#include "app_meter_server_format.h"
+#include "app_meter.h"
+#include "app_nbiot.h"
+
+#define MCLI_TAG            "MCLI"
+
+/* ---- static buffers (스택 1KB 제약) ---- */
+static char     s_line[APP_MAINT_CLI_MAX_LINE];
+static uint16_t s_lineLen;
+static uint8_t  s_windowOpen;
+static uint8_t  s_session;
+static uint16_t s_confirmToken;
+static uint32_t s_lastRxMs;
+
+/* ============================================================
+ *  UART 저수준
+ * ============================================================ */
+static void McliUartOpen(void)
+{
+    (void)HAL_UART_AbortReceive(APP_UART_METER_HANDLE);
+    (void)HAL_UART_DeInit(APP_UART_METER_HANDLE);
+
+    APP_UART_METER_HANDLE->Init.BaudRate     = APP_MAINT_CLI_BAUD;
+    APP_UART_METER_HANDLE->Init.WordLength   = UART_WORDLENGTH_8B;
+    APP_UART_METER_HANDLE->Init.StopBits     = UART_STOPBITS_1;
+    APP_UART_METER_HANDLE->Init.Parity       = UART_PARITY_NONE;
+    APP_UART_METER_HANDLE->Init.Mode         = UART_MODE_TX_RX;
+    APP_UART_METER_HANDLE->Init.HwFlowCtl    = UART_HWCONTROL_NONE;
+    APP_UART_METER_HANDLE->Init.OverSampling = UART_OVERSAMPLING_16;
+
+    if (HAL_UART_Init(APP_UART_METER_HANDLE) != HAL_OK)
+    {
+        APP_LOGW(MCLI_TAG, "[[MCLI]] uart open failed");
+        return;
+    }
+    APP_LOGN(MCLI_TAG, "[[MCLI]] window open baud=%lu", (unsigned long)APP_MAINT_CLI_BAUD);
+}
+
+static void McliUartClose(void)
+{
+    (void)HAL_UART_AbortReceive(APP_UART_METER_HANDLE);
+    (void)HAL_UART_DeInit(APP_UART_METER_HANDLE);
+
+    APP_UART_METER_HANDLE->Init.BaudRate     = APP_METER_BAUDRATE;
+    APP_UART_METER_HANDLE->Init.WordLength   = UART_WORDLENGTH_8B;
+    APP_UART_METER_HANDLE->Init.StopBits     = UART_STOPBITS_1;
+    APP_UART_METER_HANDLE->Init.Parity       = UART_PARITY_NONE;
+    APP_UART_METER_HANDLE->Init.Mode         = UART_MODE_TX_RX;
+    APP_UART_METER_HANDLE->Init.HwFlowCtl    = UART_HWCONTROL_NONE;
+    APP_UART_METER_HANDLE->Init.OverSampling = UART_OVERSAMPLING_16;
+
+    (void)HAL_UART_Init(APP_UART_METER_HANDLE);
+    APP_LOGN(MCLI_TAG, "[[MCLI]] window closed, meter uart restored baud=%lu",
+             (unsigned long)APP_METER_BAUDRATE);
+}
+
+static void McliWrite(const char *p_text)
+{
+    if (p_text == NULL) { return; }
+    (void)HAL_UART_Transmit(APP_UART_METER_HANDLE,
+                            (uint8_t *)p_text,
+                            (uint16_t)strlen(p_text),
+                            APP_MAINT_CLI_TX_TIMEOUT_MS);
+}
+
+static void McliWriteU32(const char *p_key, uint32_t value)
+{
+    char buf[48];
+    (void)snprintf(buf, sizeof(buf), "%s=%lu\r\n", p_key, (unsigned long)value);
+    McliWrite(buf);
+}
+
+/* ============================================================
+ *  BCD -> 숫자 문자열
+ * ============================================================ */
+static uint16_t McliBcdToStr(const uint8_t *p_bcd, uint16_t byteCount,
+                             char *p_out, uint16_t outSize)
+{
+    uint16_t i;
+    uint16_t n = 0u;
+
+    if ((p_bcd == NULL) || (p_out == NULL) || (outSize == 0u)) { return 0u; }
+
+    for (i = 0u; (i < byteCount) && ((n + 1u) < outSize); i++)
+    {
+        uint8_t hi = (uint8_t)(p_bcd[i] >> 4);
+        uint8_t lo = (uint8_t)(p_bcd[i] & 0x0Fu);
+
+        if (hi <= 9u) { p_out[n++] = (char)('0' + hi); }
+        if ((lo <= 9u) && ((n + 1u) < outSize)) { p_out[n++] = (char)('0' + lo); }
+    }
+    p_out[n] = '\0';
+    return n;
+}
+
+/* ============================================================
+ *  CFG 출력
+ * ============================================================ */
+static void McliEmitConfig(void)
+{
+    AppMeterServerFormatOptions_t opt;
+    AppDeviceConfig_t dev;
+    char num[40];
+    char buf[96];
+    uint32_t mv = 0u;
+    uint32_t vdda = 0u;
+
+    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+    {
+        McliWrite("ERR 5 load\r\n");
+        return;
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    (void)App_DeviceConfigLoad(&dev);
+
+    McliWrite("OK\r\n");
+
+    McliWrite("fw_ver=" APP_FW_VERSION_STRING "\r\n");
+
+    (void)McliBcdToStr(&opt.mobileIdBcd[0], APP_BC95_IMEI_BCD_BYTES, num, sizeof(num));
+    (void)snprintf(buf, sizeof(buf), "imei=%s\r\n", num);
+    McliWrite(buf);
+
+    (void)McliBcdToStr(&opt.mobileIdBcd[APP_BC95_IMEI_BCD_BYTES],
+                       APP_BC95_IMSI_BCD_BYTES, num, sizeof(num));
+    (void)snprintf(buf, sizeof(buf), "imsi=%s\r\n", num);
+    McliWrite(buf);
+
+    (void)McliBcdToStr(opt.deviceSerialBcd, (uint16_t)sizeof(opt.deviceSerialBcd),
+                       num, sizeof(num));
+    (void)snprintf(buf, sizeof(buf), "dev_serial=%s\r\n", num);
+    McliWrite(buf);
+
+    McliWriteU32("metering_h",        opt.meteringPeriodHours);
+    McliWriteU32("reporting_h",       opt.reportingPeriodHours);
+    McliWriteU32("spread_h",          opt.reportingSpreadHours);
+    McliWriteU32("ack_wait",          opt.ackWaitEnabled);
+    McliWriteU32("ack_timeout_s",     opt.ackTimeoutSec);
+    McliWriteU32("ack_poll_100ms",    opt.ackPoll100Ms);
+    McliWriteU32("delete_after_send", opt.deleteAfterSend);
+    McliWriteU32("night_only",        opt.nightOnly);
+    McliWriteU32("night_start",       opt.nightStartHour);
+    McliWriteU32("night_end",         opt.nightEndHour);
+    McliWriteU32("log_level",         dev.logLevel);
+
+    if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
+    {
+        McliWriteU32("batt_mv", mv);
+    }
+    else
+    {
+        McliWrite("batt_mv=0\r\n");
+    }
+
+    McliWriteU32("rec_count", (uint32_t)App_MeterStorageCount());
+    McliWrite(".\r\n");
+}
+
+/* ============================================================
+ *  SET 처리
+ * ============================================================ */
+static uint8_t McliParseU32(const char *p_text, uint32_t *p_value)
+{
+    char *end = NULL;
+    unsigned long v;
+
+    if ((p_text == NULL) || (p_value == NULL) || (*p_text == '\0')) { return 0u; }
+
+    v = strtoul(p_text, &end, 10);
+    if ((end == p_text) || (*end != '\0')) { return 0u; }
+
+    *p_value = (uint32_t)v;
+    return 1u;
+}
+
+typedef struct
+{
+    const char *p_key;
+    uint8_t     writable;
+} McliKeyInfo_t;
+
+static const McliKeyInfo_t kMcliKeys[] =
+{
+    { "fw_ver",          0u }, { "imei",             0u }, { "imsi",            0u },
+    { "dev_serial",      0u }, { "metering_h",       1u }, { "reporting_h",     1u },
+    { "spread_h",        1u }, { "ack_wait",         1u }, { "ack_timeout_s",   1u },
+    { "ack_poll_100ms",  1u }, { "delete_after_send",1u },{ "night_only",      1u },
+    { "night_start",     1u }, { "night_end",        1u }, { "log_level",       1u },
+    { "batt_mv",         0u }, { "rec_count",        0u }
+};
+
+static int8_t McliLookupKey(const char *p_key)
+{
+    uint8_t i;
+    for (i = 0u; i < (uint8_t)(sizeof(kMcliKeys) / sizeof(kMcliKeys[0])); i++)
+    {
+        if (strcmp(kMcliKeys[i].p_key, p_key) == 0) { return (int8_t)i; }
+    }
+    return -1;
+}
+
+static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt, int8_t keyIdx, uint32_t v)
+{
+    switch (keyIdx)
+    {
+        case 4:  p_opt->meteringPeriodHours  = (uint8_t)v; break;
+        case 5:  p_opt->reportingPeriodHours = (uint8_t)v; break;
+        case 6:  p_opt->reportingSpreadHours = (uint8_t)v; break;
+        case 7:  p_opt->ackWaitEnabled       = (uint8_t)v; break;
+        case 8:  p_opt->ackTimeoutSec        = (uint8_t)v; break;
+        case 9:  p_opt->ackPoll100Ms         = (uint8_t)v; break;
+        case 10: p_opt->deleteAfterSend      = (uint8_t)v; break;
+        case 11: p_opt->nightOnly            = (uint8_t)v; break;
+        case 12: p_opt->nightStartHour       = (uint8_t)v; break;
+        case 13: p_opt->nightEndHour         = (uint8_t)v; break;
+        default: break;
+    }
+}
+
+static void McliHandleSet(const char *p_key, const char *p_val)
+{
+    AppMeterServerFormatOptions_t opt;
+    AppDeviceConfig_t dev;
+    uint32_t v = 0u;
+    int8_t keyIdx = McliLookupKey(p_key);
+
+    if (keyIdx < 0)              { McliWrite("ERR 1 unknown_key\r\n"); return; }
+    if (kMcliKeys[(uint8_t)keyIdx].writable == 0u)
+    {
+        McliWrite("ERR 2 readonly\r\n"); return;
+    }
+    if (McliParseU32(p_val, &v) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
+
+    /* log_level 은 device config 쪽 */
+    if (keyIdx == 14)
+    {
+        (void)memset(&dev, 0, sizeof(dev));
+        if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+        {
+            McliWrite("ERR 5 load\r\n"); return;
+        }
+        dev.logLevel = (uint8_t)v;
+        if (App_DeviceConfigSave(&dev) != APP_STATUS_OK)
+        {
+            McliWrite("ERR 6 save\r\n"); return;
+        }
+        McliWrite("OK\r\n");
+        return;
+    }
+
+    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+    {
+        McliWrite("ERR 5 load\r\n"); return;
+    }
+
+    McliApplyOption(&opt, keyIdx, v);
+
+    if (App_MeterServerOptionsValidate(&opt) != APP_STATUS_OK)
+    {
+        McliWrite("ERR 3 bad_value\r\n"); return;
+    }
+    if (App_MeterServerOptionsSave(&opt) != APP_STATUS_OK)
+    {
+        McliWrite("ERR 6 save\r\n"); return;
+    }
+    McliWrite("OK\r\n");
+}
+
+/* ============================================================
+ *  ERASE / FW / EXIT
+ * ============================================================ */
+static void McliHandleErase(const char *p_arg)
+{
+    char buf[40];
+    uint8_t all = 0u;
+
+    if (strcmp(p_arg, "ALL") == 0)      { all = 1u; }
+    else if (strcmp(p_arg, "CFG") != 0) { McliWrite("ERR 7 bad_arg\r\n"); return; }
+
+    s_confirmToken = (uint16_t)((HAL_GetTick() % 9000u) + 1000u);
+    (void)snprintf(buf, sizeof(buf), "CONFIRM %u %s\r\n",
+                   (unsigned)s_confirmToken, all ? "ALL" : "CFG");
+    McliWrite(buf);
+}
+
+static void McliHandleConfirm(const char *p_tok)
+{
+    uint32_t v = 0u;
+    AppMeterServerFormatOptions_t opt;
+    AppDeviceConfig_t dev;
+
+    if ((McliParseU32(p_tok, &v) == 0u) || ((uint16_t)v != s_confirmToken))
+    {
+        McliWrite("ERR 8 bad_token\r\n");
+        return;
+    }
+    s_confirmToken = 0u;
+
+    if (App_MeterServerOptionsClear() != APP_STATUS_OK)
+    {
+        McliWrite("ERR 9 clear\r\n"); return;
+    }
+    (void)App_DeviceConfigClear();
+    (void)memset(&dev, 0, sizeof(dev));
+    App_DeviceConfigSetDefaults(&dev);
+    (void)App_DeviceConfigSave(&dev);
+    (void)memset(&opt, 0, sizeof(opt));
+    App_MeterServerOptionsSetDefaults(&opt);
+    (void)App_MeterServerOptionsSave(&opt);
+
+    McliWrite("OK\r\n");
+    APP_LOGN(MCLI_TAG, "[[MCLI]] erase cfg done");
+}
+
+static void McliHandleEraseAll(void)
+{
+    if (App_MeterStorageClearAll() != APP_STATUS_OK)
+    {
+        McliWrite("ERR 10 clear_data\r\n");
+        return;
+    }
+    McliWrite("OK\r\n");
+    APP_LOGN(MCLI_TAG, "[[MCLI]] erase all done");
+}
+
+static void McliEnterBootloader(void)
+{
+    McliWrite("WLWT-FW\r\n");
+    APP_LOGN(MCLI_TAG, "[[MCLI]] fw: BOOT0 set -> reset");
+
+    /* C6(10uF) 충전으로 BOOT0 를 리셋 구간까지 유지시킨다. */
+    App_HwSetChargeBoot0(GPIO_PIN_SET);
+    HAL_Delay(APP_MAINT_CLI_BOOT0_HOLD_MS);
+    NVIC_SystemReset();
+    while (1) { }
+}
+
+/* ============================================================
+ *  라인 처리
+ * ============================================================ */
+static void McliProcessLine(void)
+{
+    char *p_key;
+    char *p_val;
+    char *p_sp;
+
+    s_line[s_lineLen] = '\0';
+    if (s_lineLen == 0u) { return; }
+
+    /* 매직 프레임: "WLWT" + 임의 바이트 */
+    if ((s_lineLen >= 4u) &&
+        (s_line[0] == 'W') && (s_line[1] == 'L') &&
+        (s_line[2] == 'W') && (s_line[3] == 'T'))
+    {
+        s_session = 1u;
+        McliWrite("WLWT-READY\r\n");
+        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session");
+        return;
+    }
+
+    if (strcmp(s_line, "CFG") == 0)      { McliEmitConfig(); return; }
+    if (strcmp(s_line, "EXIT") == 0)
+    {
+        McliWrite("BYE\r\n");
+        HAL_Delay(50u);
+        NVIC_SystemReset();
+        while (1) { }
+    }
+    if (strcmp(s_line, "FW") == 0)       { McliEnterBootloader(); return; }
+
+    if (strncmp(s_line, "ERASE ", 6) == 0)
+    {
+        McliHandleErase(&s_line[6]);
+        return;
+    }
+    if (strncmp(s_line, "CONFIRM ", 8) == 0)
+    {
+        McliHandleConfirm(&s_line[8]);
+        return;
+    }
+    if (strncmp(s_line, "GET ", 4) == 0)
+    {
+        p_key = &s_line[4];
+        if (strcmp(p_key, "fw_ver") == 0) { McliWrite("OK " APP_FW_VERSION_STRING "\r\n"); return; }
+        McliWrite("ERR 1 unknown_key\r\n");
+        return;
+    }
+    if (strncmp(s_line, "SET ", 4) == 0)
+    {
+        p_key = &s_line[4];
+        p_sp = strchr(p_key, ' ');
+        if (p_sp == NULL) { McliWrite("ERR 3 bad_value\r\n"); return; }
+        *p_sp = '\0';
+        p_val = p_sp + 1;
+        McliHandleSet(p_key, p_val);
+        return;
+    }
+
+    McliWrite("ERR 1 unknown_cmd\r\n");
+}
+
+/* 창 동안 매직을 기다린다. 발견 시 1 반환. */
+static uint8_t McliWaitMagic(uint32_t budgetMs)
+{
+    uint8_t ch;
+    uint8_t matched = 0u;
+    uint32_t start = HAL_GetTick();
+
+    while ((HAL_GetTick() - start) < budgetMs)
+    {
+        if (HAL_UART_Receive(APP_UART_METER_HANDLE, &ch, 1u,
+                             APP_MAINT_CLI_RX_SLICE_MS) != HAL_OK)
+        {
+            continue;
+        }
+
+        /* "WLWT" 진행 매칭 */
+        if (ch == (uint8_t)"WLWT"[matched])
+        {
+            matched++;
+            if (matched >= 4u) { return 1u; }
+        }
+        else
+        {
+            matched = (ch == (uint8_t)'W') ? 1u : 0u;
+        }
+    }
+    return 0u;
+}
+
+static void McliRunSession(void)
+{
+    uint8_t ch;
+
+    s_lineLen = 0u;
+    s_lastRxMs = HAL_GetTick();
+
+    while ((HAL_GetTick() - s_lastRxMs) < APP_MAINT_CLI_IDLE_TIMEOUT_MS)
+    {
+        if (HAL_UART_Receive(APP_UART_METER_HANDLE, &ch, 1u,
+                             APP_MAINT_CLI_RX_SLICE_MS) != HAL_OK)
+        {
+            continue;
+        }
+
+        s_lastRxMs = HAL_GetTick();
+
+        if ((ch == '\r') || (ch == '\n'))
+        {
+            McliProcessLine();
+            s_lineLen = 0u;
+            continue;
+        }
+        if (s_lineLen < (APP_MAINT_CLI_MAX_LINE - 1u))
+        {
+            s_line[s_lineLen++] = (char)ch;
+        }
+        else
+        {
+            s_lineLen = 0u;   /* 오버런: 라인 폐기 */
+        }
+    }
+    APP_LOGN(MCLI_TAG, "[[MCLI]] session idle timeout");
+}
+
+/* ============================================================
+ *  공개 API
+ * ============================================================ */
+void App_MaintCliInit(void)
+{
+    s_lineLen = 0u;
+    s_windowOpen = 0u;
+    s_session = 0u;
+    s_confirmToken = 0u;
+    s_lastRxMs = 0u;
+}
+
+uint8_t App_MaintCliIsWindowOpen(void)
+{
+    return s_windowOpen;
+}
+
+void App_MaintCliServiceWindow(void)
+{
+    uint8_t found;
+
+    s_windowOpen = 1u;
+    APP_LOGN(MCLI_TAG, "[[MCLI]] entry window %u ms", (unsigned)APP_MAINT_CLI_WINDOW_MS);
+
+    McliUartOpen();
+    found = McliWaitMagic(APP_MAINT_CLI_WINDOW_MS);
+
+    if (found != 0u)
+    {
+        s_session = 1u;
+        McliWrite("WLWT-READY\r\n");
+        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session");
+        McliRunSession();
+        s_session = 0u;
+    }
+    else
+    {
+        APP_LOGN(MCLI_TAG, "[[MCLI]] no magic in window -> normal boot");
+    }
+
+    McliUartClose();
+    s_windowOpen = 0u;
+}
+
+void App_MaintCliPoll(void)
+{
+    /* 창/세션은 부팅 구간에서 동기 처리하므로 메인 루프에서는 할 일이 없다. */
+    if (s_windowOpen != 0u) { return; }
+}
+
+#else  /* APP_SUPPORT_MAINT_CLI == 0 */
+typedef int app_maint_cli_translation_unit_not_empty;
+#endif
