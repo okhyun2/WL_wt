@@ -359,7 +359,13 @@ static volatile uint32_t s_appNbiotServiceSuccessCount   = 0u;
  * mgmt 트레일러(tag 0xD3) 3바째 확장용: service(시도/성공/ack) 보고.
  * ACK가 오지 않는 명령은 카운트 없이 타임아웃으로 정상 종료(ack 부재 허용). */
 static volatile uint32_t s_appNbiotServiceAppAckCount = 0u;
-
+/* [SNAP-CAP-LOG 2026-11-26] 응답 스냅샷(512B) 절단 발생 횟수 - 부팅 후 누계.
+ *  NCONFIG?(1001B) 처럼 511B 를 넘는 응답은 이제 정상적으로 전 버퍼를 스캔하므로
+ *  절단 자체는 오류가 아니다. 종전 WARN 은 부팅당 3회(부팅 sync/autoconnect idem/파워오프
+ *  steering) 반복 출력되어 "문제 발생"으로 오독되기 쉬웠다. 첫 1회만 INFO 로 남기고
+ *  이후는 DEBUG 로 내린다. */
+static volatile uint32_t s_bc95RxSnapCapHits = 0u;
+ 
 static AppStatus_t App_Bc95AtIcasePrefixMatch(const char *p_text, const char *p_token, uint16_t tokenLen);
 static uint8_t App_Bc95AtNconfigTokenHasValue(const char *p_resp, const char *p_key, const char *p_value);
 static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char *p_val1,
@@ -4030,7 +4036,6 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
     /* [NCFG-SCAN 2026-11-26] 스냅샷 절단 시 종단 판정/라인큐가 잘린 앞부분만 보는 문제 대응 */
     const char *p_scan = NULL;
     uint16_t    scanLen = 0u;
-    uint8_t     snapTruncLogged = APP_FALSE;
 
     APP_RETURN_IF_FALSE((p_huart != NULL), APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((p_buffer != NULL), APP_STATUS_INVALID_PARAM);
@@ -4170,11 +4175,17 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
             p_scan  = (const char *)p_buffer;
             scanLen = curLen;
 
-            if (snapTruncLogged == APP_FALSE)
+            /* [SNAP-CAP-LOG 2026-11-26] 정상 동작(전 버퍼 스캔) 이므로 첫 1회만 INFO. */
+            s_bc95RxSnapCapHits++;
+            if (s_bc95RxSnapCapHits == 1u)
             {
-                snapTruncLogged = APP_TRUE;
-                APP_LOGW("NBIOT", "[[Response]] snapshot cap hit (rx=%u snap=%u) -> scan full buffer",
+                APP_LOGI("NBIOT", "[[Response]] snapshot cap hit (rx=%u snap=%u) -> scan full buffer (handled, normal for >511B replies)",
                          (unsigned)curLen, (unsigned)safeLen);
+            }
+            else
+            {
+                APP_LOGD("NBIOT", "[[Response]] snapshot cap hit #%lu (rx=%u snap=%u)",
+                         (unsigned long)s_bc95RxSnapCapHits, (unsigned)curLen, (unsigned)safeLen);
             }
         }
 
@@ -12226,7 +12237,10 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
 
     if (status == APP_STATUS_OK)
     {
-        APP_LOGI("NBIOT", "%s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u ack=%d(%s)",
+        /* [ACK-LABEL 2026-11-26] 종전 표기 "ack=0(OK)" 는 ackStatus(0=APP_STATUS_OK)를
+         * ack 개수처럼 읽히게 해 "ACK 미수신인데 OK" 로 오독되기 쉬웠다(실제로는 ACK 수신 성공).
+         * 값의 의미를 이름에 담고, 판정어를 ACK/NONE 으로 명시한다. */
+        APP_LOGI("NBIOT", "%s SendResult stage=%d ip=%s port=%u sent=%u seq=%u confirmed=%u ackStatus=%d(%s)",
                  p_logTag,
                  (int)sendResult.lastStage,
                  sendResult.resolvedIp,
@@ -12234,7 +12248,8 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                  (unsigned)sendResult.sentBytes,
                  (unsigned)sendResult.seqNumber,
                  (unsigned)sendResult.sendConfirmed,
-                 (int)ackStatus, App_NbiotDiagStatusName(ackStatus));
+                 (int)ackStatus,
+                 (ackStatus == APP_STATUS_OK) ? "ACK" : "NONE");
 #if (APP_TEST_SERVER_TX_BUZZER_ENABLE == APP_TRUE)
                 App_NbiotTestNotifyServerTxBuzzer();
 #endif
