@@ -138,6 +138,9 @@ void               App_NBIoTInvalidateIdentityCache(void);
 const uint8_t          *App_Bc95AtGetImeiBcd(void);
 const uint8_t          *App_Bc95AtGetImsiBcd(void);
 const AppBc95Quality_t *App_Bc95AtGetQuality(void);
+/* [MAINT-CLI] 유지보수 세션 종료 후 AT 수신 버퍼/오류 플래그를 정리하고
+ * 1바이트 IT 수신을 재무장한다. 반환값은 정리 직전 ISR 스냅샷이다. */
+uint32_t App_Bc95AtDiscardStaleRx(void);
 const uint8_t          *App_Bc95AtGetQualityBcd(void);
 
 const char        *App_Bc95AtGetStatusString(AppBc95AtStatus_t status);

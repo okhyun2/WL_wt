@@ -592,7 +592,7 @@ extern "C" {
 
 #define APP_MAINT_CLI_BAUD                          (115200u)
 #define APP_MAINT_CLI_WINDOW_MS                     (3000u)   /* 진입창 길이 */
-#define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (60000u)  /* 세션 무응답 종료 */
+#define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (20000u)  /* 세션 무응답 종료 */
 #define APP_MAINT_CLI_RX_SLICE_MS                   (20u)     /* 1바이트 수신 타임아웃 */
 #define APP_MAINT_CLI_TX_TIMEOUT_MS                 (100u)
 #define APP_MAINT_CLI_MAX_LINE                      (128u)

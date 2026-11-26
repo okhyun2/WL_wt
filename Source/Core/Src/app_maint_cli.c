@@ -17,6 +17,12 @@
 #include "app_meter.h"
 #include "app_nbiot.h"
 
+/* NFC device config 의 resetEnable 과 같은 reserved 인덱스.
+ * 원본 정의: nfc_app_control_command.c 의 NFC_APP_CTRL_DEVICE_RESERVED_RESET_ENABLE_IDX (1U).
+ * 해당 매크로가 헤더에 노출되어 있지 않아 같은 값을 로컬 상수로 둔다.
+ * 원본 인덱스가 바뀌면 이 값도 반드시 함께 바꿔야 한다. */
+#define MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX   (1U)
+
 #define MCLI_TAG            "MCLI"
 
 /* ---- static buffers (스택 1KB 제약) ---- */
@@ -147,6 +153,34 @@ static void McliEmitConfig(void)
     (void)snprintf(buf, sizeof(buf), "dev_serial=%s\r\n", num);
     McliWrite(buf);
 
+    {
+        char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
+
+        if (App_NBIoTGetSimIccid(iccidBuf, sizeof(iccidBuf)) == APP_TRUE)
+        {
+            (void)snprintf(buf, sizeof(buf), "iccid=%s\r\n", iccidBuf);
+            McliWrite(buf);
+        }
+        else
+        {
+            McliWrite("iccid=n/a\r\n");
+        }
+    }
+
+    {
+        const AppBc95Quality_t *p_q = App_Bc95AtGetQuality();
+
+        if ((p_q != NULL) && (p_q->valid != 0u))
+        {
+            (void)snprintf(buf, sizeof(buf), "rsrp=%d\r\n", (int)p_q->rsrpDbm);
+            McliWrite(buf);
+        }
+        else
+        {
+            McliWrite("rsrp=n/a\r\n");
+        }
+    }
+
     McliWriteU32("metering_h",        opt.meteringPeriodHours);
     McliWriteU32("reporting_h",       opt.reportingPeriodHours);
     McliWriteU32("spread_h",          opt.reportingSpreadHours);
@@ -158,6 +192,8 @@ static void McliEmitConfig(void)
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
     McliWriteU32("log_level",         dev.logLevel);
+    McliWriteU32("reset_enable",
+                 (uint32_t)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
 
     if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
     {
@@ -202,7 +238,8 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "spread_h",        1u }, { "ack_wait",         1u }, { "ack_timeout_s",   1u },
     { "ack_poll_100ms",  1u }, { "delete_after_send",1u },{ "night_only",      1u },
     { "night_start",     1u }, { "night_end",        1u }, { "log_level",       1u },
-    { "batt_mv",         0u }, { "rec_count",        0u }
+    { "batt_mv",         0u }, { "rec_count",        0u },
+    { "iccid",           0u }, { "rsrp",             0u }, { "reset_enable",    1u }
 };
 
 static int8_t McliLookupKey(const char *p_key)
@@ -247,15 +284,26 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     }
     if (McliParseU32(p_val, &v) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
 
-    /* log_level 은 device config 쪽 */
-    if (keyIdx == 14)
+    /* log_level(14) / reset_enable(19) 은 device config 쪽 */
+    if ((keyIdx == 14) || (keyIdx == 19))
     {
+        if ((keyIdx == 19) && (v > 1u))
+        {
+            McliWrite("ERR 3 bad_value\r\n"); return;
+        }
         (void)memset(&dev, 0, sizeof(dev));
         if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
         {
             McliWrite("ERR 5 load\r\n"); return;
         }
-        dev.logLevel = (uint8_t)v;
+        if (keyIdx == 14)
+        {
+            dev.logLevel = (uint8_t)v;
+        }
+        else
+        {
+            dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] = (uint8_t)(v != 0u ? 1u : 0u);
+        }
         if (App_DeviceConfigSave(&dev) != APP_STATUS_OK)
         {
             McliWrite("ERR 6 save\r\n"); return;
@@ -513,6 +561,9 @@ void App_MaintCliServiceWindow(void)
         APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session");
         McliRunSession();
         s_session = 0u;
+
+        /* 세션 동안 파싱되지 않고 쌓인 모듈 URC 를 정리한다. */
+        (void)App_Bc95AtDiscardStaleRx();
     }
     else
     {

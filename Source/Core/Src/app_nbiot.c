@@ -5542,6 +5542,42 @@ const char *App_Bc95AtGetStatusString(AppBc95AtStatus_t status)
 /* ============================================================
  *  UART ISR Callbacks
  * ============================================================ */
+/* [MAINT-CLI] 현장 유지보수 세션이 끝난 뒤 AT 수신 경로를 정리한다.
+ *
+ * 세션 동안(최대 APP_MAINT_CLI_IDLE_TIMEOUT_MS) 모듈이 올린 URC 는 AT RX 버퍼에
+ * 쌓이기만 하고 파싱되지 않는다. 세션 종료 직후
+ *   1) 진행 중 캡처 중단
+ *   2) HW 오류 플래그(ORE/FE/NE/PE) 클리어
+ *   3) 평상시와 동일한 1바이트 IT 수신 재무장
+ * 을 수행해 다음 AT 명령이 깨끗한 버퍼에서 시작하도록 한다.
+ *
+ * @return 클리어 직전 ISR 스냅샷(로그/진단용).
+ */
+uint32_t App_Bc95AtDiscardStaleRx(void)
+{
+    UART_HandleTypeDef *p_huart = APP_UART_NBIOT_HANDLE;
+    uint32_t isrSnap;
+
+    if (p_huart == NULL)
+    {
+        return 0u;
+    }
+
+    isrSnap = p_huart->Instance->ISR;
+
+    (void)HAL_UART_AbortReceive_IT(p_huart);
+    __HAL_UART_CLEAR_FLAG(p_huart,
+                          UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
+
+    g_appBc95AtRxContext.active = APP_FALSE;
+    g_appBc95AtRxContext.receivedLength = 0u;
+
+    (void)HAL_UART_Receive_IT(p_huart, &g_appBc95AtRxBuf[0], 1u);
+
+    APP_LOGN("NBIOT", "[[MCLI]] at rx drained isr=0x%08lX", (unsigned long)isrSnap);
+    return isrSnap;
+}
+
 void App_Bc95AtOnUartRxCompleteIsr(UART_HandleTypeDef *p_huart)
 {
     HAL_StatusTypeDef halStatus;
