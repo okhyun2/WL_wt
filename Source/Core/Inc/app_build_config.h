@@ -88,11 +88,6 @@ extern "C" {
  * 출하 빌드는 반드시 0. */
 #define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
 
-/* [NCFG-DUMP 2026-11-26] NCONFIG? 응답 원문 진단 덤프.
- *  rxLen 이 수신 상한에 붙는데 부팅이 정상 진행되는 구간에서만 발동한다(부팅 1~2회).
- *  출하 빌드에서 로그를 줄이려면 0 으로 두면 컴파일 단계에서 완전히 제거된다. */
-#define APP_BC95_NCFG_RAW_DUMP_ENABLE               (1u)
-
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
  * RTC 알람 플래그가 뜰 때까지 WWDG 를 계속 먹이며 대기한다. 대기 후의 복구/웨이크
@@ -126,6 +121,12 @@ extern "C" {
  *  ※ 서버가 개시한 시점에 30분 hold 가 실제로 걸리므로, 출하 빌드에서 켤지는
  *    서버 운영 정책(개시 시각/빈도)과 함께 결정한다. */
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
+/* [DFOTA-GUARD 2026-11-26] DFOTA hold 상한(분). 0 = 무제한(URC/재부팅 배너까지).
+ *  종전 30분 하드코딩은 NB-IoT 델타 전송이 30분을 넘으면 hold 가 스스로 풀려
+ *  다운로드 도중 전원차단이 재개되는 문제가 있었다. 문서 1.6.3 은 ":5 이후 모듈이
+ *  업데이트를 마칠 때까지 AT 제어/재부팅 금지" 이므로 완료까지 유지되는 편이 맞다.
+ *  시험 기본 120분, 출하 정책 확정 시 조정. */
+#define APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN           (120u)
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
  *  모듈은 세션 종료 직후 전원이 차단되고 다음 wake 까지 STOP 이므로, 서버가 DFOTA 를
