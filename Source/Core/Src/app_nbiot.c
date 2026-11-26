@@ -1035,10 +1035,13 @@ static AppStatus_t App_Bc95AtNconfigSetTrueIfNeeded(void)
 
         /* [NCFG-BUF 2026-11-26] 수신이 버퍼 한계에 붙었으면 파싱 신뢰 불가 - 명시적으로 남긴다.
          * 종전에는 이 상황이 조용히 "not confirmed" 로만 보여 원인 식별이 어려웠다. */
-        if (rxLen >= (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u))
+        /* [NCFG-GATE 2026-11-26] 게이트 정정: 종전엔 전용 버퍼 크기(1024)와 비교해
+         * rxLen=511 포화를 놓쳤다(로그 침묵). 실제 포화 지점은 RX 수신 상한이다. */
+        if (rxLen >= (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u))
         {
-            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u buf=%u) -> parse may miss tokens",
-                     (unsigned)rxLen, (unsigned)sizeof(g_appBc95NcfgQueryBuf));
+            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u cap=%u buf=%u) -> parse may miss tokens",
+                     (unsigned)rxLen, (unsigned)(APP_BC95_AT_RX_BUF_SIZE - 1u),
+                     (unsigned)sizeof(g_appBc95NcfgQueryBuf));
         }
 
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
@@ -3514,7 +3517,7 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
     uint16_t frameLen = 0u;
     uint8_t  frameBuf[APP_BC95_NNMI_LATCH_MAX];
     char     hexLog[(APP_BC95_NNMI_LATCH_MAX * 2u) + 1u];
-    char     waitLineBuf[APP_BC95_AT_RX_BUF_SIZE];
+    char     waitLineBuf[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     uint16_t i;
 
     APP_LOGN("NBIOT", "[[ServicePlatformWake]] wait service ACK(+NNMI) timeout=%lu ms poll=%lu ms",
@@ -3920,7 +3923,7 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
     uint16_t curLen;
     uint16_t lastCheckedLen = 0u;
     uint16_t safeLen;
-    char     rxSnapshot[APP_BC95_AT_RX_BUF_SIZE];
+    char     rxSnapshot[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     AppBc95AtLineQueue_t lineQueue;
     uint8_t  termSeen = APP_FALSE;
     uint8_t  dmaWasRunning = APP_FALSE;
@@ -4196,7 +4199,7 @@ AppStatus_t App_Bc95AtWaitForBoot(uint32_t bannerTimeoutMs)
     uint16_t curLen;
     uint16_t lastCheckedLen = 0u;
     uint16_t bufferCap;
-    char     rxSnapshot[APP_BC95_AT_RX_BUF_SIZE];
+    char     rxSnapshot[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     AppBc95AtLineQueue_t lineQueue;
 
     APP_RETURN_IF_FALSE((g_appBc95AtInitialized == APP_TRUE), APP_STATUS_INVALID_PARAM);
@@ -6566,10 +6569,13 @@ static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char 
 
         /* [NCFG-BUF 2026-11-26] 수신이 버퍼 한계에 붙었으면 파싱 신뢰 불가 - 명시적으로 남긴다.
          * 종전에는 이 상황이 조용히 "not confirmed" 로만 보여 원인 식별이 어려웠다. */
-        if (rxLen >= (uint16_t)(sizeof(g_appBc95NcfgQueryBuf) - 1u))
+        /* [NCFG-GATE 2026-11-26] 게이트 정정: 종전엔 전용 버퍼 크기(1024)와 비교해
+         * rxLen=511 포화를 놓쳤다(로그 침묵). 실제 포화 지점은 RX 수신 상한이다. */
+        if (rxLen >= (uint16_t)(APP_BC95_AT_RX_BUF_SIZE - 1u))
         {
-            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u buf=%u) -> parse may miss tokens",
-                     (unsigned)rxLen, (unsigned)sizeof(g_appBc95NcfgQueryBuf));
+            APP_LOGW("NBIOT", "[[BootTrack]] NCONFIG? response truncated (rxLen=%u cap=%u buf=%u) -> parse may miss tokens",
+                     (unsigned)rxLen, (unsigned)(APP_BC95_AT_RX_BUF_SIZE - 1u),
+                     (unsigned)sizeof(g_appBc95NcfgQueryBuf));
         }
 
         if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
@@ -8095,7 +8101,7 @@ static uint8_t App_Bc95AtPlatformEventNeedsRegisterRetry(int eventType)
 static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, uint8_t *p_needRegisterRetry)
 {
     uint32_t startTick;
-    char rxSnapshot[APP_BC95_AT_RX_BUF_SIZE];
+    char rxSnapshot[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     uint8_t bootstrapSeen = APP_FALSE;
 
     uint8_t silentChunks = 0u;   /* [STALL-GUARD] 연속 무응답 청크 수 */
@@ -9148,7 +9154,7 @@ AppStatus_t App_Bc95AtResolveHost(const char *p_hostname, char *p_ipOut, uint32_
     HAL_StatusTypeDef halStatus;
     AppBc95AtStatus_t atStatus;
     char              atCmd[96];
-    char              rxSnapshot[APP_BC95_AT_RX_BUF_SIZE];
+    char              rxSnapshot[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     int               cmdLen;
     int32_t           cmeErr;
     uint32_t          rxLen;
@@ -10031,7 +10037,7 @@ AppStatus_t App_Bc95AtUdpSendAndConfirm(int32_t        socketId,
     int               parsedStatus = -1;
     int32_t           cmeErr;
     char              appBc95AtCmdTxBuf[APP_BC95_AT_CMD_TX_BUF_SIZE];
-    char              rxSnapshot[APP_BC95_AT_RX_BUF_SIZE];
+    char              rxSnapshot[APP_BC95_AT_RX_SNAPSHOT_SIZE];
 
     APP_RETURN_IF_FALSE(seqNum > 0u, APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((p_ip != NULL) && (p_ip[0] != '\0'), APP_STATUS_INVALID_PARAM);

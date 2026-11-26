@@ -17,14 +17,23 @@ extern "C" {
 /* ============================================================
  *  Buffer / Timeout 기본값
  * ============================================================ */
-/* [NCFG-BUF 2026-11-26] 256 -> 512.
+/* [NCFG-BUF 2026-11-26] 256 -> 512 -> 1024.
  *  실측(11-26 10:13 부팅): NCONFIG? 응답이 rxLen=255(=종전 256버퍼의 size-1)에 정확히 붙어
  *  잘렸고, 그 결과 AUTOCONNECT 항목 파싱이 실패 -> set 시도 -> FATAL(32) -> NB-IoT 전원
  *  사이클 후 2차 시도(약 12초 손실). NCONFIG 전용 버퍼(1024)는 이미 있었지만, 실제 수신/클램프
  *  경로가 APP_BC95_AT_RX_BUF_SIZE 로 제한해 255에서 잘리고 있었다. 이 상수를 올려 잘림을 없앤다.
  *  ※ 이 값은 g_appBc95AtRxBuf 전역과 RX 클램프(SIZE-1)에 함께 쓰이므로, 다른 쿼리
  *    (NUESTATS 등 255 초과 응답)도 같이 회복된다. RAM +256B. */
-#define APP_BC95_AT_RX_BUF_SIZE              (512u)
+#define APP_BC95_AT_RX_BUF_SIZE              (1024u)
+/* [NCFG-BUF2 2026-11-26] 스택 스냅샷 전용 상한.
+ *  0055 로 RX 상한이 511 이 된 뒤에도 NCONFIG? 는 여전히 status=13 + rxLen=511(정확히 상한 포화)로
+ *  끝을 못 봤다 - 즉 응답이 511B 를 넘는다. RX 상한을 1024 로 올려 끝(OK)까지 수신한다.
+ *  다만 종전 코드는 rxSnapshot/waitLineBuf 스택 배열도 같은 매크로를 써서, 매크로만 올리면
+ *  스택이 5~6곳에서 512B 씩 더 늘어난다(APP_SLOT_160K.ld _Min_Stack_Size = 0x800).
+ *  그래서 스택 배열은 이 상수로 고정하고, 전역 수신 버퍼(g_appBc95AtRxBuf)만 키운다.
+ *  ※ 파싱용 스냅샷은 511B 까지만 보인다. NCONFIG 토큰 스캔은 스냅샷이 아니라 호출자 버퍼
+ *    (g_appBc95NcfgQueryBuf, 1024B)를 직접 보므로 영향 없다. RAM +512B(전역). */
+#define APP_BC95_AT_RX_SNAPSHOT_SIZE         (512u)
 #define APP_BC95_AT_TX_TIMEOUT_MS            (500u)
 #define APP_BC95_AT_RX_TIMEOUT_MS            (3000u)
 
