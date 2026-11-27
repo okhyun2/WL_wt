@@ -321,7 +321,9 @@ static AppStatus_t App_FsmMeterReceiveBlocking(uint8_t *p_buffer,
 static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag)
 {
     uint32_t elapsedSincePowerOffDoneMs = 0u;
-    uint32_t minGuardMs = APP_SELFTEST_UART_METER_POST_NBIOT_SETTLE_DELAY_MS;
+    /* [[METER-GUARD]] 자가진단용 SETTLE_DELAY 대신 검침 wake 전용 가드를 쓴다.
+     * 300 ms 에서 시작한 회차가 실패하고 555 ms 이상에서 성공한 실측에 근거. */
+    uint32_t minGuardMs = APP_FSM_METER_WAKE_POST_NBIOT_GUARD_MS;
     const AppNbiotCarrierContext_t *pCarrierContext = App_NBIoTCarrierGetContext();
 
     if (pCarrierContext != NULL)
@@ -677,7 +679,27 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
 
     if (g_appFsmRtcMgmtTxWakePending == APP_TRUE)
     {
+#if (APP_BENCH_MGMT_LIVE_RECORD == APP_TRUE)
+        /* [[MGMT-LIVE-BENCH]] 앞선 service 세션이 저장 레코드를 소비했을 수 있으므로
+         * 계량기를 1회 직접 읽어 live 레코드로 mgmt 를 전송한다. 읽기 실패 시 종전
+         * 스토리지 경로로 폴백한다(동작 보존). */
+        {
+            AppMeterStorageRecord_t mgmtLiveRecord;
+
+            (void)memset(&mgmtLiveRecord, 0, sizeof(mgmtLiveRecord));
+            if (App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK)
+            {
+                (void)App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
+            }
+            else
+            {
+                APP_LOGW("FSM", "[[MgmtLiveTx]] live probe failed -> fallback to storage path");
+                (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+            }
+        }
+#else
         (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+#endif
     }
 
     /* NFC 요청 등으로 service/mgmt 어느 쪽도 pending 이 아닌 wake: service 1회 전송 */

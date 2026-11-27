@@ -110,6 +110,16 @@ extern "C" {
 #define APP_BENCH_QREP_ALWAYS_DUE                   (APP_TRUE)
 #define APP_BENCH_MGMT_ALWAYS_DUE                   (APP_TRUE)
 
+/* [[MGMT-LIVE-BENCH 2026-11-27]] mgmt 스케줄 웨이크를 스토리지 없이 시험한다. 출하는 0.
+ *  실측(11-27 10:2x): service 와 mgmt 가 같은 AlarmB 웨이크에 걸리면 service 가 저장
+ *  레코드를 먼저 소비(deleteStorage)하고, mgmt 세션은 [[Stor]] saved cnt=0(skip) 로
+ *  전송 없이 끝난다. 그런데 mgmt 창 판정은 이미 MarkFired 로 당일 1회를 소모한 뒤라
+ *  그날 mgmt 보고가 통째로 사라진다(실측 NSOST 6001 = 부팅 1회뿐, 스케줄 0회).
+ *  1 = mgmt 웨이크에서 계량기를 1회 직접 읽어 live 레코드로 전송
+ *      (부팅 BootLiveTx 와 동일한 App_FsmMeterProbeNoStore + TransmitMgmtLiveRecord). */
+//TODO del . debug
+#define APP_BENCH_MGMT_LIVE_RECORD                  (APP_TRUE)
+
 /* [FOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
  *      처리 코드가 전부 컴파일에서 제외되어 바이너리에 남지 않는다.
@@ -307,6 +317,12 @@ extern "C" {
 #define APP_SELFTEST_UART_METER_REINIT_PREP_DELAY_MS             (20u)
 #define APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS           (100u)
 #define APP_SELFTEST_UART_METER_POST_NBIOT_SETTLE_DELAY_MS       (300u)
+/* [[METER-GUARD 2026-11-27]] 정기 검침 wake(NBIOT 전원 차단 직후)의 계량기 UART 가드.
+ *  실측(11-27 10:2x 로그, 정상 8회/실패 2회): 전원차단 후 320 ms 에서 시작한 2회는
+ *  모두 `uart rx failed/timeout status=13`(meter rx line IDLE 0H/16L) -> placeholder
+ *  저장, 555 ms 이상에서 시작한 회차는 전부 정상 응답. 즉 300 ms 가드는 짧다.
+ *  자가진단용 SETTLE_DELAY(300)와 분리해 검침 wake 만 600 ms 로 올린다. */
+#define APP_FSM_METER_WAKE_POST_NBIOT_GUARD_MS                   (600u)
 #define APP_SELFTEST_UART_METER_POST_CFUN_FAIL_SETTLE_DELAY_MS   (2500u)
 #define APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN (15u)
 #define APP_SELFTEST_UART_RX_BUFFER_SIZE            (32u)
