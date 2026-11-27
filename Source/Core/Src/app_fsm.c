@@ -248,6 +248,13 @@ static uint8_t g_appFsmRtcTxWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcServiceTxWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcMgmtTxWakePending = APP_FALSE;
 static uint8_t g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
+/* [[MGMT-CONSUME-ON-SUCCESS 2026-11-27]] mgmt 도 QREP 과 같은 규칙으로 소비한다.
+ * QREP 은 "세션 열기(FSM 창 판정)"와 "보내기(MaybeSend)"가 분리돼 있고 1일 1회 권한은
+ * 전송 성공 시에만 소비된다. mgmt 는 창 판정 즉시 MarkFired 로 소비해, 전송이 실패해도
+ * 그날 mgmt 보고가 통째로 사라졌다(실측 11-27 11:08 겹침 wake - service 가 저장 레코드를
+ * 선소비 -> [[Stor]] cnt=0(skip) -> mgmt 0발, 그날 복구 불가).
+ * 이 플래그는 "창 판정으로 발화했으나 아직 소비하지 않음"을 뜻한다. */
+static uint8_t g_appFsmMgmtTxFirePending = APP_FALSE;
 /* [TX-AFTER-METER 2026-11-26] 충돌 wake 에서 검침 완료 후 전송 판정을 이어가기 위한 예약.
  * g_appFsmWakeCollectionPending 과 분리한다(그 플래그는 부팅/NFC/hold 등 다수 경로가 공유). */
 static uint8_t  g_appFsmTxAfterMeterPending = APP_FALSE;
@@ -258,6 +265,9 @@ static uint8_t  g_appFsmMgmtTxGuardShiftStreak = 0u;
 static uint32_t g_appFsmMgmtTxLastGuardAnchorDateKey = 0u;
 static uint32_t g_appFsmMgmtTxLastGuardAnchorMsOfDay = 0u;
 static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx);
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+static void App_FsmMgmtTxScheduleMarkFired(void);
+#endif
 
 static const uint8_t g_nfcMasterKey[NFC_AUTH_KEY_SIZE] = APP_NFC_MASTER_KEY_BYTES;
 
@@ -678,6 +688,7 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
 
     if (g_appFsmRtcMgmtTxWakePending == APP_TRUE)
     {
+        AppStatus_t mgmtWakeStatus = APP_STATUS_OK;
 #if (APP_BENCH_MGMT_LIVE_RECORD == APP_TRUE)
         /* [[MGMT-LIVE-BENCH]] 앞선 service 세션이 저장 레코드를 소비했을 수 있으므로
          * 계량기를 1회 직접 읽어 live 레코드로 mgmt 를 전송한다. 읽기 실패 시 종전
@@ -698,17 +709,41 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
             if ((App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK) &&
                 ((mgmtLiveRecord.flags & 0x08u) != 0u))
             {
-                (void)App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
+                mgmtWakeStatus = App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
             }
             else
             {
                 APP_LOGW("FSM", "[[MgmtLiveTx]] live probe not valid (flags=0x%02X) -> skip live tx, fallback to storage",
                          (unsigned)mgmtLiveRecord.flags);
-                (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+                mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
             }
         }
 #else
         (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+        mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+#endif
+
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+        /* [[MGMT-CONSUME-ON-SUCCESS 2026-11-27]] QREP 과 동일: 전송 성공 시에만 그날 1회를
+         * 소비한다. 실패하면 창(2~4h) 안의 다음 AlarmB 에서 다시 pending 이 되고, 창을
+         * 벗어나면 carry 로 다음 wake 1회까지 연장한다. AlarmB 무장 시각은
+         * App_FsmCalcNextDayWindowDue 가 항상 미래값만 주므로 추가 wake 는 생기지 않는다. */
+        if (mgmtWakeStatus == APP_STATUS_OK)
+        {
+            if (g_appFsmMgmtTxFirePending == APP_TRUE)
+            {
+                g_appFsmMgmtTxFirePending = APP_FALSE;
+                App_FsmMgmtTxScheduleMarkFired();
+                APP_LOGN("FSM", "[[MgmtTx]] tx OK -> mgmt window consumed for today");
+            }
+        }
+        else
+        {
+            APP_LOGW("FSM", "[[MgmtTx]] tx failed status=%d -> keep window unconsumed (retry next wake)",
+                     (int)mgmtWakeStatus);
+            g_appFsmMgmtTxFirePending = APP_TRUE;
+            g_appFsmMgmtTxCarryPendingAfterAbort = APP_TRUE;
+        }
 #endif
     }
 
@@ -4299,8 +4334,9 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                 if ((mgmtDue != APP_TRUE) && (App_FsmMgmtTxScheduleWindowDue() == APP_TRUE))
                 {
                     mgmtDue = APP_TRUE;
-                    App_FsmMgmtTxScheduleMarkFired();
-                    APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day)",
+                    /* [[MGMT-CONSUME-ON-SUCCESS]] 소비는 전송 성공 후로 미룬다. */
+                    g_appFsmMgmtTxFirePending = APP_TRUE;
+                    APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day) -> consume deferred until tx OK",
                              (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
                              (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
                 }
@@ -4310,6 +4346,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                 {
                     mgmtDue = APP_TRUE;
                     g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
+                    g_appFsmMgmtTxFirePending = APP_TRUE;   /* [[MGMT-CONSUME-ON-SUCCESS]] */
                     APP_LOGW("FSM", "[[MgmtTxSchedule]] revive skipped mgmt once on next wake after high-cost abort");
                 }
 
@@ -5059,8 +5096,9 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
 
             if (mgmtWindowDue == APP_TRUE)
             {
-                App_FsmMgmtTxScheduleMarkFired();
-                APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day)",
+                /* [[MGMT-CONSUME-ON-SUCCESS]] 소비는 전송 성공 후(App_FsmRunTxWakeTracks)로 미룬다. */
+                g_appFsmMgmtTxFirePending = APP_TRUE;
+                APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day) -> consume deferred until tx OK",
                          (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
                          (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
             }
