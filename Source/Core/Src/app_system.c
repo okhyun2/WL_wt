@@ -1032,6 +1032,17 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
         return APP_STATUS_SELFTEST_INIT_FAILED;
     }
 
+    /* [MCLI-READY 2026-11-27] 유지보수 CLI 진입창을 "f/w 준비 완료" 시점에 연다.
+     * 여기까지 오면 provisioning 이 끝나 IMEI/IMSI/ICCID identity 가 캐시되어 있고
+     * ADC(batt_mv) 도 읽을 수 있으며 모뎀 RF 가 살아 있어 rsrp 도 유효하다.
+     * 종전 위치(아래 셀프테스트 성공 분기)는 ① 셀프테스트가 실패하면 창이 아예 열리지
+     * 않고 ② 창이 부저 뒤라 준비 시점보다 늦었다. 계량기 UART 는 셀프테스트 이전이라
+     * 아직 점유되지 않아 독점해도 충돌이 없다. */
+    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
+    HAL_Delay(APP_MAINT_CLI_READY_BEEP_MS);
+    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
+    App_MaintCliServiceWindow();
+
     App_SelfTestSetNbiotExecutedHint(APP_FALSE);
     status = App_SelfTestRunDataCollectionSequence();
 
@@ -1049,10 +1060,6 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
                 HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
             }
         }
-
-        /* [MAINT-CLI] 알림음 직후 3초간 현장 유지보수 CLI 진입창을 연다.
-         * FSM/계량기 수신 이전이므로 UART 를 독점해도 충돌이 없다. */
-        App_MaintCliServiceWindow();
 
         return APP_STATUS_OK;
     }

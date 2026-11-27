@@ -54,6 +54,11 @@ typedef enum
     MCLI_F_NIGHT_START,
     MCLI_F_NIGHT_END,
     MCLI_F_LOG_LEVEL,
+    MCLI_F_SVC_ACK_WAIT,        /* [MCLI-SEMANTIC 2026-11-27] service 전용 ACK 3종 */
+    MCLI_F_SVC_ACK_TIMEOUT_S,
+    MCLI_F_SVC_ACK_POLL,
+    MCLI_F_LINK_TYPE,           /* device config: 0=LoRa, 1=NB-IoT */
+    MCLI_F_BOOT_COUNT,          /* device config: 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT,
     MCLI_F_RESET_ENABLE
@@ -78,6 +83,11 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "ack_wait",         1u, MCLI_F_ACK_WAIT         },
     { "ack_timeout_s",    1u, MCLI_F_ACK_TIMEOUT_S    },
     { "ack_poll_100ms",   1u, MCLI_F_ACK_POLL         },
+    { "svc_ack_wait",     1u, MCLI_F_SVC_ACK_WAIT     },
+    { "svc_ack_timeout_s",1u, MCLI_F_SVC_ACK_TIMEOUT_S},
+    { "svc_ack_poll_100ms",1u,MCLI_F_SVC_ACK_POLL     },
+    { "link_type",        1u, MCLI_F_LINK_TYPE        },
+    { "boot_count",       0u, MCLI_F_BOOT_COUNT       },
     { "delete_after_send",1u, MCLI_F_DELETE_AFTER_SEND},
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -264,6 +274,21 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_ACK_POLL:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackPoll100Ms);
             break;
+        case MCLI_F_SVC_ACK_WAIT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckWaitEnabled);
+            break;
+        case MCLI_F_SVC_ACK_TIMEOUT_S:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckTimeoutSec);
+            break;
+        case MCLI_F_SVC_ACK_POLL:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckPoll100Ms);
+            break;
+        case MCLI_F_LINK_TYPE:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)dev.linkType);
+            break;
+        case MCLI_F_BOOT_COUNT:
+            (void)snprintf(buf, sizeof(buf), "OK %lu\r\n", (unsigned long)dev.bootCount);
+            break;
         case MCLI_F_DELETE_AFTER_SEND:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.deleteAfterSend);
             break;
@@ -379,11 +404,16 @@ static void McliEmitConfig(void)
     McliWriteU32("ack_wait",          opt.ackWaitEnabled);
     McliWriteU32("ack_timeout_s",     opt.ackTimeoutSec);
     McliWriteU32("ack_poll_100ms",    opt.ackPoll100Ms);
+    McliWriteU32("svc_ack_wait",      opt.svcAckWaitEnabled);
+    McliWriteU32("svc_ack_timeout_s", opt.svcAckTimeoutSec);
+    McliWriteU32("svc_ack_poll_100ms",opt.svcAckPoll100Ms);
     McliWriteU32("delete_after_send", opt.deleteAfterSend);
     McliWriteU32("night_only",        opt.nightOnly);
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
     McliWriteU32("log_level",         dev.logLevel);
+    McliWriteU32("link_type",         dev.linkType);
+    McliWriteU32("boot_count",        dev.bootCount);
     McliWriteU32("reset_enable",
                  (uint32_t)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
 
@@ -438,6 +468,9 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
         case MCLI_F_ACK_WAIT:          p_opt->ackWaitEnabled       = (uint8_t)v; break;
         case MCLI_F_ACK_TIMEOUT_S:     p_opt->ackTimeoutSec        = (uint8_t)v; break;
         case MCLI_F_ACK_POLL:          p_opt->ackPoll100Ms         = (uint8_t)v; break;
+        case MCLI_F_SVC_ACK_WAIT:      p_opt->svcAckWaitEnabled    = (uint8_t)v; break;
+        case MCLI_F_SVC_ACK_TIMEOUT_S: p_opt->svcAckTimeoutSec     = (uint8_t)v; break;
+        case MCLI_F_SVC_ACK_POLL:      p_opt->svcAckPoll100Ms      = (uint8_t)v; break;
         case MCLI_F_DELETE_AFTER_SEND: p_opt->deleteAfterSend      = (uint8_t)v; break;
         case MCLI_F_NIGHT_ONLY:        p_opt->nightOnly            = (uint8_t)v; break;
         case MCLI_F_NIGHT_START:       p_opt->nightStartHour       = (uint8_t)v; break;
@@ -463,10 +496,11 @@ static void McliHandleSet(const char *p_key, const char *p_val)
 
     field = kMcliKeys[(uint8_t)keyIdx].field;
 
-    /* log_level / reset_enable 은 device config 쪽 */
-    if ((field == MCLI_F_LOG_LEVEL) || (field == MCLI_F_RESET_ENABLE))
+    /* log_level / reset_enable / link_type 은 device config 쪽 */
+    if ((field == MCLI_F_LOG_LEVEL) || (field == MCLI_F_RESET_ENABLE) ||
+        (field == MCLI_F_LINK_TYPE))
     {
-        if ((field == MCLI_F_RESET_ENABLE) && (v > 1u))
+        if (((field == MCLI_F_RESET_ENABLE) || (field == MCLI_F_LINK_TYPE)) && (v > 1u))
         {
             McliWrite("ERR 3 bad_value\r\n"); return;
         }
@@ -478,6 +512,10 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         if (field == MCLI_F_LOG_LEVEL)
         {
             dev.logLevel = (uint8_t)v;
+        }
+        else if (field == MCLI_F_LINK_TYPE)
+        {
+            dev.linkType = (uint8_t)v;
         }
         else
         {
