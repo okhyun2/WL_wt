@@ -1,0 +1,22 @@
+# ============================================================
+#  WL_wt 현장 유지보수 도구 — Anaconda 빌드 환경 정의
+#  사용:  conda env create -f environment.yml
+#         conda activate wlwt_field
+# ============================================================
+name: wlwt_field
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  # Python 3.11 — PyInstaller 6.x 와 궁합이 가장 안정적인 버전대
+  - python=3.11
+  # tkinter (GUI). conda-forge python 은 tk 를 의존하지만 명시해 고정
+  - tk
+  # 시리얼 통신
+  - pyserial>=3.5
+  # 실행파일 패키징
+  - pyinstaller>=6.3
+  # pip 폴백용
+  - pip
+  - pip:
+      - pyserial>=3.5
