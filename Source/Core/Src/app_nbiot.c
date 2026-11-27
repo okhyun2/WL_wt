@@ -12299,6 +12299,10 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                                 (uint32_t)APP_QUALITY_REPORT_CATCHUP_EXTRA_DAYS)))
               ? APP_TRUE : APP_FALSE;
     }
+#if (APP_BENCH_QREP_ALWAYS_DUE == APP_TRUE)
+    /* [[BENCH-SCHED]] 경과일/윈도우 판정 무시 - 스케줄 웨이크마다 QREP 1발 전송 */
+    due = APP_TRUE;
+#endif
     if (due == APP_FALSE)
     {
         return APP_STATUS_OK;

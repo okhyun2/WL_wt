@@ -2847,11 +2847,13 @@ static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
     {
         return APP_FALSE;
     }
+#if (APP_BENCH_MGMT_ALWAYS_DUE != APP_TRUE)
     if (((uint32_t)now.hour < (uint32_t)APP_MGMT_TX_WINDOW_START_HOUR) ||
         ((uint32_t)now.hour >= (uint32_t)APP_MGMT_TX_WINDOW_END_HOUR))
     {
         return APP_FALSE;
     }
+#endif
 #if (APP_MGMT_TX_INTERVAL_DAYS >= 2u)
     if ((((uint32_t)now.day % 2u) != (uint32_t)APP_MGMT_TX_DAY_PARITY))
     {
@@ -2860,10 +2862,12 @@ static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
 #endif
 
     nowDateKey = App_FsmMeterScheduleDateKey(&now);
+#if (APP_BENCH_MGMT_ALWAYS_DUE != APP_TRUE)
     if (g_appFsmMgmtTxLastFiredDateKey == nowDateKey)
     {
         return APP_FALSE;   /* 오늘 이미 발화 */
     }
+#endif
 
     spreadMaxSeconds = (uint32_t)(APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS / 1000u);
     spreadMs = ((App_ClockGetDeviceUidHash() ^ 0x4D475454u) % (spreadMaxSeconds + 1u)) * 1000u;

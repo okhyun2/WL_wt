@@ -86,6 +86,7 @@ extern "C" {
  * 부작용: 소프트웨어 파워사이클(App_HwNbiotPowerCycle)이 실제 전원을 못 끊으므로
  * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
  * 출하 빌드는 반드시 0. */
+//TODO del . debug
 #define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
 
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
@@ -94,9 +95,20 @@ extern "C" {
  * 처리 경로는 실 STOP 과 동일하므로 FSM 스케줄 동작은 바뀌지 않는다.
  * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
  * 출하 빌드는 반드시 (0). */
+//TODO del . debug
 #define APP_DEBUG_NO_STOP                           (APP_FALSE)
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
+
+/* [[BENCH-SCHED 2026-11-27]] 스케줄 경로(AlarmB 웨이크) 시험용. 출하 빌드는 반드시 0.
+ *  POR 리셋 없이 "정해진 시각에 RTC 알람이 깨어 전송하는 경로"를 그대로 시험한다.
+ *  - QREP_ALWAYS_DUE : MaybeSend 의 경과일/윈도우 판정을 무시하고 매 알람 웨이크마다 전송
+ *  - MGMT_ALWAYS_DUE : 창(hour) 판정과 당일 1회 dedupe 를 모두 무시 -> 매 알람 웨이크마다 전송
+ *  둘 다 1 이면 매시 AlarmB 웨이크가 service + mgmt + QREP 를 한 번에 수행한다.
+ *  부팅 경로(boot=1)가 아니라 정규 스케줄 경로만 시험하기 위한 것이다. */
+//TODO del . debug
+#define APP_BENCH_QREP_ALWAYS_DUE                   (APP_TRUE)
+#define APP_BENCH_MGMT_ALWAYS_DUE                   (APP_TRUE)
 
 /* [FOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
@@ -251,7 +263,7 @@ extern "C" {
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
 #undef NBIOT_TRACE_DEBUG
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
-#undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
+#define APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
@@ -353,11 +365,8 @@ extern "C" {
 #define APP_MGMT_TX_DAY_PARITY                      (0u)   /* 0=짝수날, 1=홀수날 */
 /* [MGMT-WINDOW] 새벽 전송 윈도우(02~04시) + catch-up. QREP과 동일 정책:
  * due일이라도 윈도우 밖이면 대기하고, 만료+1일 경과 시 윈도우 무시 즉시 전송. */
-//#define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
-//#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
-//TODO debug
-#define APP_MGMT_TX_WINDOW_START_HOUR               (9u)   /* 새벽 윈도우 02시 */
-#define APP_MGMT_TX_WINDOW_END_HOUR                 (10u)   /* ~ 04시 (04시 포함) */
+#define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
+#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
 #define APP_MGMT_TX_CATCHUP_EXTRA_DAYS              (1u)   /* 만료 후 1일 경과 시 즉시 전송 */
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 판정을 "다음 due 시각 비교" 가 아니라
  * 윈도우(02~06시) 판정으로 수행한다.
@@ -367,6 +376,7 @@ extern "C" {
  *  결과: 12시간 무중단 로그에서 정기 mgmt 발화 0회(부팅 강제 1회만), 02:11 due 그대로 통과.
  *  APP_TRUE : 윈도우 판정 사용(하루 1회, 날짜 단위 dedupe). 출하 권장.
  *  APP_FALSE: 종전 동작(정기 발화 불가 - 회귀 비교용). */
+//TODO del . debug
 #define APP_FSM_MGMT_WINDOW_DUE_ENABLE              (APP_TRUE)
 
 /* [TX-AFTER-METER 2026-11-26] AlarmA+AlarmB 충돌 시 검침 직후 같은 wake 에서 전송 판정을
@@ -375,6 +385,7 @@ extern "C" {
  *  "이미 지난 회차" 로 판정해 당일 전송이 소실됐다(mgmt 0회 / qrep 은 창 판정 덕에 생존).
  *  APP_TRUE : 인라인 처리(wake 1회, 검침값 즉시 전송). 출하 권장.
  *  APP_FALSE: 종전 60초 defer 동작(회귀 비교용). */
+//TODO del . debug
 #define APP_FSM_TX_AFTER_METER_ENABLE               (APP_TRUE)
 
 /* [QUALITY-REPORT 2026-11-09] NB-IoT 단말 품질리포트 (규격 v1.8, MSG Ver.04)
@@ -385,11 +396,8 @@ extern "C" {
 #define APP_QUALITY_REPORT_MSG_VER                  (0x04u)
 #define APP_QUALITY_REPORT_INTERVAL_DAYS            (1u)   /* 1=하루 1회, 2=2일 1회 */
 #define APP_QUALITY_REPORT_DAY_PARITY               (0u)   /* 0=짝수날, 1=홀수날 */
-//#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (4u)   /* 새벽 윈도우 02시 */
-//#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (6u)   /* ~ 06시 (04시 포함) */
-//TODO debug
-#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (10u)   /* 새벽 윈도우 02시 */
-#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (11u)   /* ~ 06시 (04시 포함) */
+#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (4u)   /* 새벽 윈도우 02시 */
+#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (6u)   /* ~ 06시 (04시 포함) */
 #define APP_QUALITY_REPORT_CATCHUP_EXTRA_DAYS       (1u)   /* 만료 후 1일 경과 시 윈도우 무시 즉시 전송 */
 #define APP_QUALITY_REPORT_MODEL_STRING             APP_BC95_PLATFORM_LGU_MODEL_STRING
 
