@@ -4994,10 +4994,22 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
                     ((uint32_t)qrepNow.hour >= (uint32_t)APP_QUALITY_REPORT_WINDOW_START_HOUR) &&
                     ((uint32_t)qrepNow.hour < (uint32_t)APP_QUALITY_REPORT_WINDOW_END_HOUR))
                 {
-                    mgmtConsumed = APP_TRUE;
-                    APP_LOGN("FSM", "[[QrepOnlyWake]] AlarmB at qrep window (%u~%u h) -> open session for QREP",
-                             (unsigned)APP_QUALITY_REPORT_WINDOW_START_HOUR,
-                             (unsigned)APP_QUALITY_REPORT_WINDOW_END_HOUR);
+                    /* [QREP-WINDOW-GUARD 2026-11-27] 오늘 윈도우에서 이미 QREP 를 보냈으면
+                     * 세션을 열지 않는다. 실측 11-27 04:23 - 전송 직후 QREP due(04:24:49)로
+                     * AlarmB 가 재무장되어 91초 뒤 attach 13.5s 짜리 빈 세션이 한 번 더 열렸다. */
+                    if (App_NbiotQualityReportWindowServed() != APP_TRUE)
+                    {
+                        mgmtConsumed = APP_TRUE;
+                        APP_LOGN("FSM", "[[QrepOnlyWake]] AlarmB at qrep window (%u~%u h) -> open session for QREP",
+                                 (unsigned)APP_QUALITY_REPORT_WINDOW_START_HOUR,
+                                 (unsigned)APP_QUALITY_REPORT_WINDOW_END_HOUR);
+                    }
+                    else
+                    {
+                        APP_LOGN("FSM", "[[QrepOnlyWake]] skip: QREP already delivered today (window %u~%u h, no session)",
+                                 (unsigned)APP_QUALITY_REPORT_WINDOW_START_HOUR,
+                                 (unsigned)APP_QUALITY_REPORT_WINDOW_END_HOUR);
+                    }
                 }
             }
         }

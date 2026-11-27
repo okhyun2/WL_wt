@@ -8066,11 +8066,23 @@ AppStatus_t App_NBIoTSetBootPiggybackSkip(uint8_t enable)
     return APP_STATUS_OK;
 }
 
+/* [SVC-SUMMARY 2026-11-27] 서비스 wake 1회의 결론(보고가 나갔는가 / 안 나갔으면 왜)을
+ * 한 줄로 남긴다. 종전에는 실패 지점마다 다른 태그로 흩어져 있어([[ServiceTx]] no saved
+ * record, [[ServicePlatformWake]] policy updated, ...) 로그만 보고는 "이번 회차 보고가
+ * 나갔는가"를 판정할 수 없었다(실측 11-27 02:23 - 레코드 0건으로 무전송인데 요약 없음).
+ * 로그 전용 - 상태를 바꾸지 않는다. */
+static void App_NbiotServiceWakeSummary(const char *p_result, uint8_t sent)
+{
+    APP_LOGN("NBIOT", "[[ServiceWake]] result=%s sent=%u",
+             (p_result != NULL) ? p_result : "?", (unsigned)sent);
+}
+
 AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 {
 #if (APP_TX_SERVICE_ENABLE != 1u)
     (void)deleteStorage;
     APP_LOGN("NBIOT", "[[ServicePlatformWake]] disabled by APP_TX_SERVICE_ENABLE=0");
+    App_NbiotServiceWakeSummary("disabled", 0u);
 #if (APP_TX_QREP_ENABLE == 1u)
     /* [QREP-INDEPENDENT] service가 꺼진 세션에서도 리포트는 독자 판정 */
     (void)App_NbiotQualityReportMaybeSend();
@@ -8080,17 +8092,21 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 #if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 7u)
     /* 시험 7 전용: 실제 모뎀 측정/시간동기/플랫폼 전송을 전부 건너뛰고 시나리오만 진행 */
     App_CommTest7RunCycle();
+    App_NbiotServiceWakeSummary("test_mode", 0u);
     return APP_STATUS_OK;
 #else
 
 #if (APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM == APP_FALSE)
     (void)deleteStorage;
     APP_LOGW("NBIOT", "[[ServicePlatformWake]] skipped by policy");
+    App_NbiotServiceWakeSummary("policy_skip", 0u);
     return APP_STATUS_OK;
 #else
     AppStatus_t status;
     AppStatus_t mgmtStatus;
     AppBc95UdpResult_t mgmtSendResult;
+    const char *p_wakeResult = "unknown";
+    uint8_t wakeSent = 0u;
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
     AppCommServiceSessionMetrics_t sessionMetrics;
     const AppNbiotCarrierContext_t *pCarrier;
@@ -8115,6 +8131,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         /* 플랫폼 등록 실패도 mgmt UDP 전송은 계속 수행한다:
          * mgmt는 일반 소켓 경로라 등록과 무관하며, 이 wake의 전송 자체를
          * 날리는 것보다 배터리/네트워크 효율이 좋다. */
+        p_wakeResult = "register_fail";
         APP_LOGW("NBIOT", "[[ServiceTx]] platform register failed (status=%d) -> continue with mgmt UDP", (int)status);
     }
     else
@@ -8136,16 +8153,20 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
             {
                 /* 스토리지 0건 가드(전송할 저장 레코드 없음, status=2):
                  * 통신 실패가 아니므로 검침 실패 상황에서 매시 WARN 도배를 막는다. */
+                p_wakeResult = "no_record";
                 APP_LOGN("NBIOT", "[[ServiceTx]] no saved record to send (storage empty, status=2) -> continue with mgmt UDP");
             }
             else
             {
+                p_wakeResult = "tx_fail";
                 APP_LOGW("NBIOT", "[[ServiceTx]] platform transmit failed (status=%d) -> continue with mgmt UDP", (int)status);
             }
         }
         else
         {
             /* service 플랫폼 TX 성공 시에만 여기 도달 (등록+전송 모두 OK) */
+            p_wakeResult = "sent";
+            wakeSent = 1u;
         }
     }
 
@@ -8167,6 +8188,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
     if (App_CommShouldAbortRemainingServerTx() == APP_TRUE)
     {
         APP_LOGW("NBIOT", "[[ServicePlatformWake]] policy updated, abort remaining server tx in this wake");
+        App_NbiotServiceWakeSummary(p_wakeResult, wakeSent);
         return APP_STATUS_OK;
     }
 #endif
@@ -8195,6 +8217,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         (void)App_NbiotQualityReportMaybeSend();
 #endif
         APP_LOGN("NBIOT", "[[ServicePlatformWake]] done");
+        App_NbiotServiceWakeSummary(p_wakeResult, wakeSent);
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
         /* [MOD-DFOTA 2026-11-25] 전원 차단 직전 DFOTA URC 대기 창 */
         App_Bc95AtDfotaListenWindow();
@@ -8864,7 +8887,7 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
     /* [v19 NNMI 유실 방지] 이번 UL 세션의 DL 응답은 이전 wake의 래치 캐시와
      * 무관해야 한다: 동일 프레임 중복 판정 방지 (부팅 직후 세션만 정상이던 원인) */
     App_Bc95AtNnmiLatchReset();
-    APP_LOGN("NBIOT", "[[ServicePlatformWake]] QLWULDATAEX send obj=0 len=%u seq=%u mode=0x0100 (LGU syntax)",
+    APP_LOGN("NBIOT", "[[ServicePlatformWake]] QLWULDATAEX send obj=0 len=%u seq=%u mode=0x0100 path=platform (LGU syntax)",
              (unsigned)length,
              (unsigned)seqNum);
     status = App_Bc95AtSendCommand(appBc95AtCmdTxBuf,
@@ -12181,6 +12204,46 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
 /* 세션 종료 전 호출(호출부는 service/mgmt/boot 다수): 만료/새벽 윈도우 판정 후 리포트 1발 전송.
  * [QREP-INDEPENDENT] mgmt 전송 결과와 무관하게 호출되며, 중복 호출 시 due 판정이
  * 걸러주므로 안전하다. */
+/* [QREP-WINDOW-GUARD 2026-11-27] 오늘 QREP 윈도우가 이미 처리되었는가.
+ * 실측 11-27 04:23: 04:23 service 세션에서 QREP 를 전송했는데 같은 세션 종료 시 다음
+ * AlarmB 가 QREP due(04:24:49)로 재무장되어 91초 뒤 [[QrepOnlyWake]] 가 세션을 다시
+ * 열었다(attach 13.5s 소모, 전송 0건 - MaybeSend 의 elapsedDays<2 로 스킵).
+ * FSM 은 QREP due 시각(윈도우 시작 + 스프레드)만 알고 "이미 보냈는가"는 모른다.
+ * 전송 이력을 가진 이 모듈이 판정해 준다. */
+uint8_t App_NbiotQualityReportWindowServed(void)
+{
+#if (APP_TX_QREP_ENABLE != 1u)
+    return APP_TRUE;   /* QREP 비활성: 전용 wake 자체가 무의미하다 */
+#else
+    AppDateTime_t now;
+    uint32_t nowDays;
+
+    if (g_appQualityReportLastValid != APP_TRUE)
+    {
+        return APP_FALSE;
+    }
+    if (RTC_GetTime(&now) != APP_STATUS_OK)
+    {
+        return APP_FALSE;
+    }
+#if (APP_QUALITY_REPORT_INTERVAL_DAYS >= 2u)
+    if (((uint32_t)now.day % 2u) != (uint32_t)APP_QUALITY_REPORT_DAY_PARITY)
+    {
+        return APP_FALSE;
+    }
+#endif
+    if (((uint32_t)now.hour < (uint32_t)APP_QUALITY_REPORT_WINDOW_START_HOUR) ||
+        ((uint32_t)now.hour >= (uint32_t)APP_QUALITY_REPORT_WINDOW_END_HOUR))
+    {
+        return APP_FALSE;
+    }
+
+    /* MaybeSend 와 같은 날짜키 식(year*366 + month*31 + day) - 같은 윈도우/같은 날 판정 */
+    nowDays = ((uint32_t)now.year * 366u) + ((uint32_t)now.month * 31u) + (uint32_t)now.day;
+    return (g_appQualityReportLastDays == nowDays) ? APP_TRUE : APP_FALSE;
+#endif
+}
+
 static AppStatus_t App_NbiotQualityReportMaybeSend(void)
 {
 #if (APP_TX_QREP_ENABLE != 1u)
@@ -12270,14 +12333,15 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     {
         g_appQualityReportLastValid = APP_TRUE;
         g_appQualityReportLastDays  = nowDays;
-        APP_LOGN("NBIOT", "[[QREP]] sent (len=%u, boot=%u, %u.%02u %02u:%02u)",
+        APP_LOGN("NBIOT", "[[QREP]] sent (len=%u, boot=%u, %u.%02u %02u:%02u, path=udp dst=%s:%u)",
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
-                 (unsigned)now.hour, (unsigned)now.minute);
+                 (unsigned)now.hour, (unsigned)now.minute,
+                 APP_QUALITY_REPORT_HOST, (unsigned)APP_QUALITY_REPORT_PORT);
     }
     else
     {
-        APP_LOGW("NBIOT", "[[QREP]] send fail (status=%d, stage=%d)",
+        APP_LOGW("NBIOT", "[[QREP]] send fail (status=%d, stage=%d, path=udp)",
                  (int)status, (int)sendResult.lastStage);
     }
     return status;

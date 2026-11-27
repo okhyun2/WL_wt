@@ -353,8 +353,11 @@ extern "C" {
 #define APP_MGMT_TX_DAY_PARITY                      (0u)   /* 0=짝수날, 1=홀수날 */
 /* [MGMT-WINDOW] 새벽 전송 윈도우(02~04시) + catch-up. QREP과 동일 정책:
  * due일이라도 윈도우 밖이면 대기하고, 만료+1일 경과 시 윈도우 무시 즉시 전송. */
-#define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
-#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
+//#define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
+//#define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
+//TODO debug
+#define APP_MGMT_TX_WINDOW_START_HOUR               (9u)   /* 새벽 윈도우 02시 */
+#define APP_MGMT_TX_WINDOW_END_HOUR                 (10u)   /* ~ 04시 (04시 포함) */
 #define APP_MGMT_TX_CATCHUP_EXTRA_DAYS              (1u)   /* 만료 후 1일 경과 시 즉시 전송 */
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 판정을 "다음 due 시각 비교" 가 아니라
  * 윈도우(02~06시) 판정으로 수행한다.
@@ -382,8 +385,11 @@ extern "C" {
 #define APP_QUALITY_REPORT_MSG_VER                  (0x04u)
 #define APP_QUALITY_REPORT_INTERVAL_DAYS            (1u)   /* 1=하루 1회, 2=2일 1회 */
 #define APP_QUALITY_REPORT_DAY_PARITY               (0u)   /* 0=짝수날, 1=홀수날 */
-#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (4u)   /* 새벽 윈도우 02시 */
-#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (6u)   /* ~ 06시 (04시 포함) */
+//#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (4u)   /* 새벽 윈도우 02시 */
+//#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (6u)   /* ~ 06시 (04시 포함) */
+//TODO debug
+#define APP_QUALITY_REPORT_WINDOW_START_HOUR        (10u)   /* 새벽 윈도우 02시 */
+#define APP_QUALITY_REPORT_WINDOW_END_HOUR          (11u)   /* ~ 06시 (04시 포함) */
 #define APP_QUALITY_REPORT_CATCHUP_EXTRA_DAYS       (1u)   /* 만료 후 1일 경과 시 윈도우 무시 즉시 전송 */
 #define APP_QUALITY_REPORT_MODEL_STRING             APP_BC95_PLATFORM_LGU_MODEL_STRING
 

@@ -432,6 +432,10 @@ const char *App_DlAckNameOf(uint8_t cmd);
 uint16_t    App_NbiotGetLastRejectCause(void);
 const char *App_NbiotGetLastCeer(void);
 
+/* [[QREP-WINDOW-GUARD]] 오늘 QREP 윈도우를 이미 전송했으면 TRUE.
+ * FSM 이 QREP 전용 wake(세션 오픈)를 열기 전에 확인한다. */
+uint8_t     App_NbiotQualityReportWindowServed(void);
+
 #ifdef __cplusplus
 }
 #endif
