@@ -719,7 +719,10 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
             }
         }
 #else
-        (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
+        /* [MGMT-SINGLE-CALL 2026-11-27] 0083(5552b45) 반영 시 기존 (void) 호출이 남아
+         * mgmt wake 마다 mgmt 전송이 2회 수행됐다. APP_BENCH_MGMT_LIVE_RECORD=TRUE 인
+         * 현재 빌드에서는 이 #else 가 컴파일되지 않아 드러나지 않지만, 출하 전 벤치 스위치를
+         * APP_FALSE 로 원복하면 즉시 중복 전송(배터리/트래픽 2배)이 된다. */
         mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
 #endif
 
@@ -4406,7 +4409,13 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
         case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
         {
             uint8_t isBootResetTrack = (g_appFsmFirstAttachCycleDone != APP_TRUE) ? APP_TRUE : APP_FALSE;
-            uint8_t deleteOnServiceTx = APP_TRUE;   /* [MGMT-FIXED] mgmt 주기 always enabled */
+            /* [SERVICE-UNSENT-ONLY 2026-11-27] service 는 저장소를 삭제하지 않는다.
+             * service = 직전 전송 이후 새 레코드(unsent)만 전송 + 전송 표시,
+             * mgmt   = 적재분 전체 전송 + 삭제.  (사용자 정의 역할 분담)
+             * 종전 service 는 전량 전송 + DeleteOldest 였고, 겹침 wake 에서 service 가
+             * 먼저 전량을 지워 mgmt 가 보낼 레코드를 없앴다(실측 11-27 14:21:20:
+             * cnt=4 -> service 전송 -> mgmt cnt=0(skip) -> mgmt 0발). */
+            uint8_t deleteOnServiceTx = APP_FALSE;
             AppStatus_t trackStatus;
 
 #if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)

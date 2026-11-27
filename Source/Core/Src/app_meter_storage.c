@@ -494,6 +494,51 @@ AppStatus_t App_MeterStorageDeleteOldestSent(uint8_t *p_deletedCount)
     return APP_STATUS_OK;
 }
 
+AppStatus_t App_MeterStorageDeleteOldestSentMax(uint8_t maxCount, uint8_t *p_deletedCount)
+{
+    AppMeterStorageRecord_t record;
+    uint8_t deleteCount = 0u;
+    uint8_t logicalIndex;
+    uint8_t physicalIndex;
+
+    if (App_MeterStorageIsInitialized() != APP_TRUE)
+    {
+        APP_RETURN_IF_FALSE(App_MeterStorageInit() == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+    }
+
+    APP_RETURN_IF_FALSE(p_deletedCount != NULL, APP_STATUS_INVALID_PARAM);
+    *p_deletedCount = 0u;
+
+    if (maxCount == 0u)
+    {
+        return APP_STATUS_OK;
+    }
+
+    for (logicalIndex = 0u; logicalIndex < g_appMeterStorageContext.info.count; logicalIndex++)
+    {
+        if (deleteCount >= maxCount)
+        {
+            break;
+        }
+        physicalIndex = App_MeterStorageGetPhysicalIndex(logicalIndex);
+        APP_RETURN_IF_FALSE(App_MeterStorageReadPhysical(physicalIndex, &record) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        if ((record.flags & APP_METER_STORAGE_FLAG_SENT) == 0u)
+        {
+            break;
+        }
+        deleteCount++;
+    }
+
+    if (deleteCount == 0u)
+    {
+        return APP_STATUS_OK;
+    }
+
+    APP_RETURN_IF_FALSE(App_MeterStorageDeleteOldest(deleteCount) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+    *p_deletedCount = deleteCount;
+    return APP_STATUS_OK;
+}
+
 uint8_t App_MeterStorageCount(void)
 {
     return g_appMeterStorageContext.info.count;

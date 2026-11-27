@@ -84,6 +84,11 @@ AppStatus_t App_MeterStorageDeleteOldest(uint8_t deleteCount);
 AppStatus_t App_MeterStorageMarkOldestSent(uint8_t sentCount);
 AppStatus_t App_MeterStorageMarkOldestUnsentSent(uint8_t sentCount);
 AppStatus_t App_MeterStorageDeleteOldestSent(uint8_t *p_deletedCount);
+/* [MGMT-DELETE-SENT-ONLY 2026-11-27] SENT(전송 완료) 플래그가 붙은 선두 레코드만, 최대
+ * maxCount 개까지 삭제한다. service 가 아직 전송하지 않은(unsent) 레코드는 남겨 두어
+ * 다음 service wake 가 이어서 보낼 수 있게 한다. 한 패킷에 실린 개수(recordCount)로
+ * 상한을 걸어, 스토리지가 패킷 용량보다 많을 때 보내지 않은 레코드까지 지우는 것을 막는다. */
+AppStatus_t App_MeterStorageDeleteOldestSentMax(uint8_t maxCount, uint8_t *p_deletedCount);
 uint8_t App_MeterStorageCount(void);
 AppStatus_t App_MeterStorageClearAll(void);
 AppStatus_t App_MeterStorageGetInfo(AppMeterStorageInfo_t *p_info);

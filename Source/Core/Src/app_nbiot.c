@@ -8115,6 +8115,8 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
     AppBc95UdpResult_t mgmtSendResult;
     const char *p_wakeResult = "unknown";
     uint8_t wakeSent = 0u;
+    /* [SERVICE-UNSENT-ONLY] 서비스 경로는 저장소를 삭제하지 않는다 - 인자는 호출부 호환용 */
+    (void)deleteStorage;
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
     AppCommServiceSessionMetrics_t sessionMetrics;
     const AppNbiotCarrierContext_t *pCarrier;
@@ -8151,9 +8153,12 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
             (s_appNbiotBootServiceLiveValid == APP_TRUE) ? &s_appNbiotBootServiceLiveRecord : NULL;
         s_appNbiotBootServiceLiveValid = APP_FALSE;
 
+        /* [SERVICE-UNSENT-ONLY 2026-11-27] service 는 "직전 전송 이후 새 레코드"만 보내고
+         * 저장소를 지우지 않는다(전송 표시만 남긴다). 적재분 전체 전송 + 삭제는 mgmt 담당.
+         * service 가 표시만 하면 뒤따르는 mgmt 가 같은 레코드를 전송하고 삭제한다. */
         status = App_NBIoTTransmitPlatformInternal("[[ServiceTx]]",
-                                                   deleteStorage,
-                                                   APP_FALSE,
+                                                   APP_FALSE,   /* 삭제 금지 */
+                                                   APP_TRUE,    /* unsent(신규)만 */
                                                    p_bootLive);
         if (status != APP_STATUS_OK)
         {
@@ -12495,7 +12500,13 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
             }
             else if (effectiveDeleteStorage == APP_TRUE)
             {
-                AppStatus_t clearStatus = App_MeterStorageDeleteOldest(buildResult.recordCount);
+                /* [MGMT-DELETE-SENT-ONLY 2026-11-27] 적재분 전체를 보낸 뒤, SENT 플래그가
+                 * 붙은 선두 레코드만 이번 패킷에 실린 개수(recordCount)까지 삭제한다.
+                 * 종전 DeleteOldest 는 service 가 아직 보내지 않은 레코드까지 함께 지워
+                 * service 서버 기준으로 해당 구간이 영구 누락됐다. 남은 unsent 레코드는
+                 * 다음 service wake 가 이어서 전송한다. */
+                uint8_t deletedCount = 0u;
+                AppStatus_t clearStatus = App_MeterStorageDeleteOldestSentMax(buildResult.recordCount, &deletedCount);
                 if (clearStatus != APP_STATUS_OK)
                 {
                     APP_LOGD("NBIOT", "%s storage delete failed (status=%ld, records=%u)",
@@ -12504,11 +12515,12 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                              (unsigned int)buildResult.recordCount);
                     return clearStatus;
                 }
-                buildResult.cleared = APP_TRUE;
-                APP_LOGD("NBIOT", "%s storage deleted (records=%u, remain=%u)",
+                buildResult.cleared = (deletedCount != 0u) ? APP_TRUE : APP_FALSE;
+                APP_LOGD("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=%u)",
                          p_logTag,
-                         (unsigned int)buildResult.recordCount,
-                         (unsigned int)App_MeterStorageCount());
+                         (unsigned int)deletedCount,
+                         (unsigned int)App_MeterStorageCount(),
+                         (unsigned int)(buildResult.recordCount - deletedCount));
             }
         }
     }
