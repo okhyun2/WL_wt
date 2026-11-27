@@ -253,6 +253,13 @@ static uint8_t g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
 static uint8_t  g_appFsmTxAfterMeterPending = APP_FALSE;
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 dedupe(날짜키). RAM 전용(리셋 시 초기화). */
 static uint32_t g_appFsmMgmtTxLastFiredDateKey = 0u;
+/* [[WAKE-ORDER 2026-11-27]] AlarmB 에서 service+mgmt 가 겹칠 때 mgmt 용 live 레코드를
+ * service 전송 "전"에 1회만 읽어 두는 슬롯. service 가 저장 레코드를 전부 소비하면
+ * mgmt 는 보낼 것이 없고, 전송 뒤에 읽으면 모뎀 RF 가 살아있는 구간이라 계량기 응답이
+ * 실패한다(실측 11-27 11:08:494 - status=13 placeholder -> mgmt 0발, 그날 영구 누락.
+ * 같은 코드가 전송 전인 11:05:50 에는 성공했다). 순서를 뒤집어 사전 확보한다. */
+static AppMeterStorageRecord_t g_appFsmMgmtWakeLiveRecord;
+static uint8_t g_appFsmMgmtWakeLiveValid = APP_FALSE;
 
 #define APP_FSM_MGMT_TX_GUARD_SHIFT_MAX      (2u)
 static uint8_t  g_appFsmMgmtTxGuardShiftStreak = 0u;
@@ -662,6 +669,29 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
         APP_LOGW("FSM", "[[WakeTrack]] service+mgmt due together -> run service first");
     }
 
+#if (APP_BENCH_MGMT_LIVE_RECORD == APP_TRUE)
+    /* [[WAKE-ORDER 2026-11-27]] service+mgmt 동시 due 이면 mgmt 용 계량 레코드를
+     * service 전송 전에 확보한다. 이 시점은 이 wake 의 UDP 전송이 아직 없어
+     * 계량기 UART 가 조용하다(실측 11:05 성공 / 11:08 전송 후 실패). */
+    g_appFsmMgmtWakeLiveValid = APP_FALSE;
+    if ((g_appFsmRtcMgmtTxWakePending == APP_TRUE) &&
+        (g_appFsmRtcServiceTxWakePending == APP_TRUE))
+    {
+        (void)memset(&g_appFsmMgmtWakeLiveRecord, 0, sizeof(g_appFsmMgmtWakeLiveRecord));
+        if ((App_FsmMeterProbeNoStore("[[MgmtPreTx]]", &g_appFsmMgmtWakeLiveRecord) == APP_STATUS_OK) &&
+            ((g_appFsmMgmtWakeLiveRecord.flags & 0x08u) != 0u))
+        {
+            g_appFsmMgmtWakeLiveValid = APP_TRUE;
+            APP_LOGN("FSM", "[[MgmtPreTx]] meter captured before service tx (reading_valid) -> mgmt reuses");
+        }
+        else
+        {
+            APP_LOGW("FSM", "[[MgmtPreTx]] meter capture failed (flags=0x%02X) -> mgmt falls back to storage",
+                     (unsigned)g_appFsmMgmtWakeLiveRecord.flags);
+        }
+    }
+#endif
+
     if (g_appFsmRtcServiceTxWakePending == APP_TRUE)
     {
         (void)App_NBIoTServicePlatformWakeTrack(deleteOnServiceTx);
@@ -696,7 +726,15 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
              * 반면 같은 로그에서 전원차단 620 ms 뒤(MeterWake) 3회는 전부 정상 응답했다.
              * 그래서 reading_valid(flags bit3)가 없으면 live 전송을 포기하고 스토리지
              * 경로로 넘긴다 - 0 값이 서버로 가는 것만 즉시 막는 최소 수정이다. */
-            if ((App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK) &&
+            if (g_appFsmMgmtWakeLiveValid == APP_TRUE)
+            {
+                /* [[WAKE-ORDER]] service 전에 확보한 레코드 재사용 - 재검침/재실패 없음 */
+                mgmtLiveRecord = g_appFsmMgmtWakeLiveRecord;
+                g_appFsmMgmtWakeLiveValid = APP_FALSE;
+                APP_LOGN("FSM", "[[MgmtLiveTx]] reuse pre-service capture (no re-probe)");
+                (void)App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
+            }
+            else if ((App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK) &&
                 ((mgmtLiveRecord.flags & 0x08u) != 0u))
             {
                 (void)App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);

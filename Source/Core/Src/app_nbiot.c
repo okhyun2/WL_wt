@@ -300,6 +300,14 @@ static AppBc95Quality_t g_appBc95AtQuality;
 static uint8_t  g_appBc95UdpSkipAckWait   = APP_FALSE;
 static uint8_t  g_appQualityReportLastValid = APP_FALSE;
 static uint32_t g_appQualityReportLastDays  = 0u;
+/* [[QREP-WAKE-DEDUPE 2026-11-27]] 같은 AlarmB wake 안에서 QREP 이 두 번 나가는 것을 막는다.
+ * MaybeSend 는 service 트랙과 mgmt 트랙 양쪽에서 호출되고(부팅 live 경로 포함 3곳),
+ * 정상 빌드에서는 elapsedDays 조기 반환이 중복을 막아 준다. 그러나 벤치 강제 due
+ * (APP_BENCH_QREP_ALWAYS_DUE) 나 같은 날 두 번째 세션에서는 그 방어가 사라져
+ * 실측 11-08 wake 에서 QREP 이 seq=8, seq=9 로 2발 나갔다. 전송 성공 시각을 기억해
+ * 이 창(ms) 안의 재호출은 조용히 스킵한다. 리셋으로 초기화되는 RAM 전용. */
+#define APP_QUALITY_REPORT_WAKE_DEDUPE_MS   (120000u)
+static uint32_t g_appQualityReportLastSentTick = 0u;
 static AppBc95NetStatus_t g_appBc95AtNetStatus;
 static AppNbiotCarrierContext_t g_appNbiotCarrierContext;
 static uint8_t g_appBc95UsimFatal = APP_FALSE;
@@ -12264,6 +12272,16 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
 
     (void)memset(&sendResult, 0, sizeof(sendResult));
 
+    /* [[QREP-WAKE-DEDUPE]] 같은 wake 재호출 차단(모든 due 판정보다 앞) */
+    if ((g_appQualityReportLastSentTick != 0u) &&
+        ((HAL_GetTick() - g_appQualityReportLastSentTick) < APP_QUALITY_REPORT_WAKE_DEDUPE_MS))
+    {
+        APP_LOGN("NBIOT", "[[QREP]] skip: already sent %lu ms ago in this wake (dedupe=%lu ms)",
+                 (unsigned long)(HAL_GetTick() - g_appQualityReportLastSentTick),
+                 (unsigned long)APP_QUALITY_REPORT_WAKE_DEDUPE_MS);
+        return APP_STATUS_OK;
+    }
+
     if (RTC_GetTime(&now) != APP_STATUS_OK)
     {
         return APP_STATUS_NOT_INITIALIZED;   /* RTC 미확정 -> 판정 보류 */
@@ -12340,6 +12358,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     {
         g_appQualityReportLastValid = APP_TRUE;
         g_appQualityReportLastDays  = nowDays;
+        g_appQualityReportLastSentTick = HAL_GetTick();
         APP_LOGN("NBIOT", "[[QREP]] sent (len=%u, boot=%u, %u.%02u %02u:%02u, path=udp dst=%s:%u)",
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
