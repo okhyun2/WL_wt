@@ -687,13 +687,24 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
             AppMeterStorageRecord_t mgmtLiveRecord;
 
             (void)memset(&mgmtLiveRecord, 0, sizeof(mgmtLiveRecord));
-            if (App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK)
+            /* [[MGMT-LIVE-PLACEHOLDER 2026-11-27]] 실측(11-27 10:51/10:54): mgmt 는 서비스
+             * 세션이 끝난 직후, 즉 모뎀 RF 가 아직 살아있는 구간에서 계량기를 읽는다
+             * (since NBIOT power-off done=0 ms -> 전원차단 후 가드가 적용되지 않음).
+             * 그 구간의 probe 는 연속 2회 모두 status=13(meter rx line IDLE)으로 실패했고,
+             * App_FsmMeterProbeNoStore 는 실패해도 placeholder 레코드를 만들어 OK 를 돌려준다.
+             * 그대로 보내면 계량값 0 인 placeholder 가 서버로 나간다(데이터 오염).
+             * 반면 같은 로그에서 전원차단 620 ms 뒤(MeterWake) 3회는 전부 정상 응답했다.
+             * 그래서 reading_valid(flags bit3)가 없으면 live 전송을 포기하고 스토리지
+             * 경로로 넘긴다 - 0 값이 서버로 가는 것만 즉시 막는 최소 수정이다. */
+            if ((App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK) &&
+                ((mgmtLiveRecord.flags & 0x08u) != 0u))
             {
                 (void)App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
             }
             else
             {
-                APP_LOGW("FSM", "[[MgmtLiveTx]] live probe failed -> fallback to storage path");
+                APP_LOGW("FSM", "[[MgmtLiveTx]] live probe not valid (flags=0x%02X) -> skip live tx, fallback to storage",
+                         (unsigned)mgmtLiveRecord.flags);
                 (void)App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
             }
         }

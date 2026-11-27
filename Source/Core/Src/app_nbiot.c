@@ -12284,6 +12284,13 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     bootReport = (g_appQualityReportLastValid == APP_FALSE) ? APP_TRUE : APP_FALSE;
 
     due = bootReport;
+#if (APP_BENCH_QREP_ALWAYS_DUE == APP_TRUE)
+    /* [[BENCH-SCHED-FIX 2026-11-27]] 강제 due 는 반드시 elapsedDays 조기 반환 "앞"에 있어야 한다.
+     * 종전에는 due 판정 이후(아래 if(due==APP_FALSE) 직전)에 넣어, 같은 날 두 번째 이후
+     * 세션은 그 전에 return 되어 강제가 도달하지 못했다(실측 10:47~10:54: 스케줄 웨이크
+     * 3회 중 QREP 0회, 부팅 boot=1 1회뿐). */
+    due = APP_TRUE;
+#endif
     if (due == APP_FALSE)
     {
         elapsedDays = nowDays - g_appQualityReportLastDays;
@@ -12299,10 +12306,6 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                                 (uint32_t)APP_QUALITY_REPORT_CATCHUP_EXTRA_DAYS)))
               ? APP_TRUE : APP_FALSE;
     }
-#if (APP_BENCH_QREP_ALWAYS_DUE == APP_TRUE)
-    /* [[BENCH-SCHED]] 경과일/윈도우 판정 무시 - 스케줄 웨이크마다 QREP 1발 전송 */
-    due = APP_TRUE;
-#endif
     if (due == APP_FALSE)
     {
         return APP_STATUS_OK;
