@@ -187,7 +187,7 @@ extern "C" {
 #define APP_SERVICE_SERVER_IP             "59.27.15.61" //public ip
 #endif // NBIOT_SUPPORT_DNS
 #define APP_MGMT_SERVER_PORT                    (6001u)
-#define APP_SERVICE_SERVER_PORT                 (6001u)
+#define APP_SERVICE_SERVER_PORT                 (7001u)
 
 /* BC95-GV board-aligned platform provisioning defaults */
 #define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"
@@ -273,7 +273,7 @@ extern "C" {
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
 #undef NBIOT_TRACE_DEBUG
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
-#define APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
+#undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
