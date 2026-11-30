@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # ──────────────────────────────────────────────────────────────
 # 통신 규격 (펌웨어와 합의된 값)
@@ -308,6 +308,12 @@ class WlwtLink:
                 if MAGIC_ACK in line:
                     self._log(f"장치 응답 확인: {line}")
                     return
+                # 매직이 아닌 응답 = 세션은 열려 있다. 바로 다시 보내 ACK 를 받아낸다.
+                if n <= 6:
+                    self._log(f"수신(매직 아님): {line}")
+                self.drain()
+                self._write(MAGIC_FRAME)
+                n += 1
             if progress is not None and (n % 4) == 0:
                 progress(time.time() - t0, last)
         raise LinkError(
@@ -927,8 +933,11 @@ class FieldToolApp(tk.Tk):
         self.withdraw()          # 본문은 준비가 끝난 뒤에 보여준다
 
         self.state_ = AppState()
-        self.link = WlwtLink(self.log)
         self.q: "queue.Queue[tuple]" = queue.Queue()
+        # [THREAD-SAFE-LOG 2026-11-30] 링크 콜백은 작업 스레드에서 호출된다.
+        # Tk 위젯을 다른 스레드에서 직접 만지면 교착이 생겨 송신 루프가 멈춘다.
+        # (실측: 포트 열림/대기 시작 뒤 송신이 끊기고 장치가 20초 무응답으로 종료)
+        self.link = WlwtLink(self._th_log)
         self._busy = False
         self._cancel = False
         self._combo_vars: dict = {}
@@ -1464,9 +1473,19 @@ class FieldToolApp(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _th_log(self, msg: str):
+        """작업 스레드 → UI 스레드 로그 전달. Tk 를 직접 건드리지 않는다."""
+        try:
+            self.q.put(("ui", ("log", str(msg)), None))
+        except Exception:
+            pass
+
     def _handle_ui_event(self, payload):
         """작업 스레드가 보낸 UI 갱신 이벤트(진행률 등)를 처리한다."""
         if not isinstance(payload, tuple) or len(payload) < 1:
+            return
+        if payload[0] == "log":
+            self.log(str(payload[1]))
             return
         if payload[0] == "enter":
             _tag, text = payload
