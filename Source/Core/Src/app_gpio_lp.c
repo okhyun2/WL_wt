@@ -17,7 +17,7 @@ extern NFC_LP_Handle_t g_nfcLpHandle;
 
 /** @brief Truly unconnected pins on GPIOA based on current board pin map. */
 #define APP_GPIO_LP_UNUSED_PORTA_MASK \
-    (GPIO_PIN_0 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_15)
+    (GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_15)
 
 /** @brief Truly unconnected pins on GPIOB based on current board pin map. */
 #define APP_GPIO_LP_UNUSED_PORTB_MASK \
