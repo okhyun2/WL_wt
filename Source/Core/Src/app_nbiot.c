@@ -5582,7 +5582,7 @@ uint32_t App_Bc95AtDiscardStaleRx(void)
 
     (void)HAL_UART_Receive_IT(p_huart, &g_appBc95AtRxBuf[0], 1u);
 
-    APP_LOGN("NBIOT", "[[MCLI]] at rx drained isr=0x%08lX", (unsigned long)isrSnap);
+    APP_LOGN("NBIOT", "[MCLI] at rx drained isr=0x%08lX", (unsigned long)isrSnap);
     return isrSnap;
 }
 

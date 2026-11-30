@@ -630,7 +630,10 @@ extern "C" {
  * 시점 의존이 사라지고, 세션은 준비 완료 후 열린다.
  * 위치는 App_SystemInit() 직후(모듈 초기화 완료 + 로그레벨 확정, FSM 진입 전). */
 #define APP_MAINT_CLI_EARLY_LISTEN                  (APP_TRUE)
-#define APP_MAINT_CLI_EARLY_LISTEN_MS               (800u)
+/* [MCLI-LISTEN-LONG 2026-11-30] 800ms -> 2000ms. PC 는 250ms 간격으로 프레임을
+ * 반복 전송하므로 창이 길수록 재시도 기회가 많다(5프레임 -> 8프레임). 오버런으로
+ * 일부 바이트를 잃어도 다음 프레임에서 매직을 다시 시도할 수 있다. */
+#define APP_MAINT_CLI_EARLY_LISTEN_MS               (2000u)
 /* [MCLI-EARLY-SESSION 2026-11-30] early listen 에서 매직을 잡으면 "그 자리에서" 세션을 연다.
  * 위 EARLY_LISTEN 주석은 세션을 f/w 준비 시점까지 미루는 설계였으나, 그 "준비 시점" 창은
  * 주기 wake 수집 경로(App_SystemRunWakeDataCollection)에만 있어서 현장에서 실제로 쓰는

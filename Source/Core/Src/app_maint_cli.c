@@ -47,6 +47,8 @@ static uint32_t s_windowRxBytes = 0u;
 static uint8_t  s_magicMaxMatched = 0u;
 static uint8_t  s_rxHead[8];
 static uint8_t  s_rxHeadLen = 0u;
+/* [MCLI-FAST-RX 2026-11-30] ORE/FE/NE/PE 누적 횟수. 0 이 아니면 수신이 밀렸다는 뜻. */
+static uint32_t s_rxErrorCount = 0u;
 static uint32_t s_lastRxMs;
 
 /* [0069] 키 -> 필드 식별자. 테이블 순서와 switch 가 어긋나지 않도록
@@ -138,7 +140,7 @@ static void McliUartOpen(void)
 
     if (HAL_UART_Init(APP_UART_METER_HANDLE) != HAL_OK)
     {
-        APP_LOGW(MCLI_TAG, "[[MCLI]] uart open failed");
+        APP_LOGW(MCLI_TAG, "[MCLI] uart open failed");
         return;
     }
 
@@ -150,7 +152,7 @@ static void McliUartOpen(void)
                           UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
     __HAL_UART_SEND_REQ(APP_UART_METER_HANDLE, UART_RXDATA_FLUSH_REQUEST);
 
-    APP_LOGN(MCLI_TAG, "[[MCLI]] window open baud=%lu", (unsigned long)APP_MAINT_CLI_BAUD);
+    APP_LOGN(MCLI_TAG, "[MCLI] window open baud=%lu", (unsigned long)APP_MAINT_CLI_BAUD);
 }
 
 static void McliUartClose(void)
@@ -167,7 +169,7 @@ static void McliUartClose(void)
     APP_UART_METER_HANDLE->Init.OverSampling = UART_OVERSAMPLING_16;
 
     (void)HAL_UART_Init(APP_UART_METER_HANDLE);
-    APP_LOGN(MCLI_TAG, "[[MCLI]] window closed, meter uart restored baud=%lu",
+    APP_LOGN(MCLI_TAG, "[MCLI] window closed, meter uart restored baud=%lu",
              (unsigned long)APP_METER_BAUDRATE);
 }
 
@@ -674,7 +676,7 @@ static void McliHandleConfirm(const char *p_tok)
     (void)App_MeterServerOptionsSave(&opt);
 
     McliWrite("OK\r\n");
-    APP_LOGN(MCLI_TAG, "[[MCLI]] erase cfg done");
+    APP_LOGN(MCLI_TAG, "[MCLI] erase cfg done");
 }
 
 static void McliHandleEraseAll(void)
@@ -685,13 +687,13 @@ static void McliHandleEraseAll(void)
         return;
     }
     McliWrite("OK\r\n");
-    APP_LOGN(MCLI_TAG, "[[MCLI]] erase all done");
+    APP_LOGN(MCLI_TAG, "[MCLI] erase all done");
 }
 
 static void McliEnterBootloader(void)
 {
     McliWrite("WLWT-FW\r\n");
-    APP_LOGN(MCLI_TAG, "[[MCLI]] fw: BOOT0 set -> reset");
+    APP_LOGN(MCLI_TAG, "[MCLI] fw: BOOT0 set -> reset");
 
     /* C6(10uF) 충전으로 BOOT0 를 리셋 구간까지 유지시킨다. */
     App_HwSetChargeBoot0(GPIO_PIN_SET);
@@ -730,7 +732,7 @@ static void McliProcessLine(void)
     {
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
-        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session");
+        APP_LOGN(MCLI_TAG, "[MCLI] magic accepted -> session");
         return;
     }
 
@@ -782,6 +784,7 @@ static void McliRxTraceReset(void)
 {
     s_magicMaxMatched = 0u;
     s_rxHeadLen = 0u;
+    s_rxErrorCount = 0u;
     (void)memset(s_rxHead, 0xFF, sizeof(s_rxHead));
 }
 
@@ -807,15 +810,40 @@ static void McliLogRxTrace(const char *p_where, uint8_t found)
     }
 
     APP_LOGN(MCLI_TAG,
-             "[[MCLI]] %s rx=%lu bytes magic=%s max=%u/4 head=%02X %02X %02X %02X %02X %02X %02X %02X",
+             "[MCLI] %s rx=%lu bytes magic=%s max=%u/4 err=%lu head=%02X %02X %02X %02X %02X %02X %02X %02X",
              p_where, (unsigned long)s_windowRxBytes, p_state,
-             (unsigned)s_magicMaxMatched,
+             (unsigned)s_magicMaxMatched, (unsigned long)s_rxErrorCount,
              (unsigned)s_rxHead[0], (unsigned)s_rxHead[1],
              (unsigned)s_rxHead[2], (unsigned)s_rxHead[3],
              (unsigned)s_rxHead[4], (unsigned)s_rxHead[5],
              (unsigned)s_rxHead[6], (unsigned)s_rxHead[7]);
 }
 
+/* [MCLI-FAST-RX 2026-11-30] RXNE 를 직접 폴링해 1바이트를 꺼낸다.
+ * 종전 HAL_UART_Receive(...,1,20ms) 는 호출당 오버헤드가 커서, 115200(87us/바이트)
+ * 연속 수신에서 데이터 레지스터가 덮여 쓰였다(오버런). 실측 2026-11-30 14:50:
+ * PC 가 800ms 동안 3프레임(24바이트)을 보냈는데 장치 로그에는 rx=4 bytes,
+ * head=57 4C 57 4C (4번째가 'T'(0x54) 가 아닌 'L'(0x4C)) 로 찍혔다.
+ * RDR 직접 읽기는 수 us 라 오버런이 발생하지 않는다.
+ * 반환: 1=바이트 있음, 0=없음. 오류 플래그는 개수만 세고 지운다. */
+static uint8_t McliPollByte(uint8_t *p_ch)
+{
+    UART_HandleTypeDef *h = APP_UART_METER_HANDLE;
+
+    if (__HAL_UART_GET_FLAG(h, UART_FLAG_ORE) != 0u)
+    {
+        s_rxErrorCount++;
+        __HAL_UART_CLEAR_FLAG(h,
+            UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
+        return 0u;
+    }
+    if (__HAL_UART_GET_FLAG(h, UART_FLAG_RXNE) == 0u)
+    {
+        return 0u;
+    }
+    *p_ch = (uint8_t)(h->Instance->RDR & 0xFFu);
+    return 1u;
+}
 
 static uint8_t McliWaitMagic(uint32_t budgetMs)
 {
@@ -825,30 +853,29 @@ static uint8_t McliWaitMagic(uint32_t budgetMs)
 
     while ((HAL_GetTick() - start) < budgetMs)
     {
-        if (HAL_UART_Receive(APP_UART_METER_HANDLE, &ch, 1u,
-                             APP_MAINT_CLI_RX_SLICE_MS) != HAL_OK)
+        if (McliPollByte(&ch) == 0u)
         {
             continue;
         }
         s_windowRxBytes++;
 
-        /* [MCLI-RX-TRACE] 첫 바이트들을 보관한다(수신 내용 파악용). */
+        /* 첫 바이트들을 보관한다(수신 내용 파악용). */
         if (s_rxHeadLen < (uint8_t)sizeof(s_rxHead))
         {
             s_rxHead[s_rxHeadLen] = ch;
             s_rxHeadLen++;
         }
 
-        /* "WLWT" 진행 매칭 */
+        /* "WLWT" 진행 매칭. 루프 안에서는 로그를 남기지 않는다 - 로그 1줄 출력이
+         * 수 ms 를 잡아먹어 그 사이 들어온 바이트를 놓친다(자기 유발 오버런).
+         * 진행도는 s_magicMaxMatched 에만 기록하고 창 종료 후 1회 출력한다. */
         if (ch == (uint8_t)"WLWT"[matched])
         {
             matched++;
 
-            /* 진행도가 갱신될 때만 1회 로그 (프레임마다 반복 출력 방지) */
             if (matched > s_magicMaxMatched)
             {
                 s_magicMaxMatched = matched;
-                APP_LOGN(MCLI_TAG, "[[MCLI]] magic match %u/4", (unsigned)matched);
             }
             if (matched >= 4u) { return 1u; }
         }
@@ -872,8 +899,7 @@ static void McliRunSession(uint32_t idleTimeoutMs)
 
     while ((HAL_GetTick() - s_lastRxMs) < idleTimeoutMs)
     {
-        if (HAL_UART_Receive(APP_UART_METER_HANDLE, &ch, 1u,
-                             APP_MAINT_CLI_RX_SLICE_MS) != HAL_OK)
+        if (McliPollByte(&ch) == 0u)
         {
             /* [MCLI-READY-ECHO] PC 가 첫 명령을 보내기 전까지만 ACK 를 반복한다. */
             if ((gotFirstLine == 0u) && (echoCount < APP_MAINT_CLI_READY_ECHO_MAX) &&
@@ -904,8 +930,8 @@ static void McliRunSession(uint32_t idleTimeoutMs)
             s_lineLen = 0u;   /* 오버런: 라인 폐기 */
         }
     }
-    APP_LOGN(MCLI_TAG, "[[MCLI]] session idle timeout");
-    APP_LOGN(MCLI_TAG, "[[MCLI]] session idle timeout (idle=%lu ms, ready_echo=%u)",
+    APP_LOGN(MCLI_TAG, "[MCLI] session idle timeout");
+    APP_LOGN(MCLI_TAG, "[MCLI] session idle timeout (idle=%lu ms, ready_echo=%u)",
              (unsigned long)idleTimeoutMs, (unsigned)echoCount);
 }
 
@@ -935,7 +961,7 @@ void App_MaintCliServiceWindow(void)
     s_windowOpen = 1u;
     s_windowRxBytes = 0u;
     McliRxTraceReset();
-    APP_LOGN(MCLI_TAG, "[[MCLI]] service window pending=%u", (unsigned)s_pendingSession);
+    APP_LOGN(MCLI_TAG, "[MCLI] service window pending=%u", (unsigned)s_pendingSession);
     McliUartOpen();
 
     if (s_pendingSession != 0u)
@@ -944,11 +970,11 @@ void App_MaintCliServiceWindow(void)
          * 바로 세션을 연다. 이 시점은 identity/ADC 가 모두 유효하다. */
         s_pendingSession = 0u;
         found = 1u;
-        APP_LOGN(MCLI_TAG, "[[MCLI]] magic latched at boot -> session now (no wait)");
+        APP_LOGN(MCLI_TAG, "[MCLI] magic latched at boot -> session now (no wait)");
     }
     else
     {
-        APP_LOGN(MCLI_TAG, "[[MCLI]] entry window %u ms", (unsigned)APP_MAINT_CLI_WINDOW_MS);
+        APP_LOGN(MCLI_TAG, "[MCLI] entry window %u ms", (unsigned)APP_MAINT_CLI_WINDOW_MS);
         found = McliWaitMagic(APP_MAINT_CLI_WINDOW_MS);
     }
 
@@ -956,7 +982,7 @@ void App_MaintCliServiceWindow(void)
     {
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
-        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session (rx=%lu bytes)",
+        APP_LOGN(MCLI_TAG, "[MCLI] magic accepted -> session (rx=%lu bytes)",
                  (unsigned long)s_windowRxBytes);
         McliRunSession(APP_MAINT_CLI_IDLE_TIMEOUT_MS);
         s_session = 0u;
@@ -965,7 +991,7 @@ void App_MaintCliServiceWindow(void)
     else
     {
         /* rx=0 이면 배선/포트 문제, rx>0 이면 수신은 되나 매직 불일치/타이밍 문제다. */
-        APP_LOGN(MCLI_TAG, "[[MCLI]] no magic in window -> normal boot (rx=%lu bytes)",
+        APP_LOGN(MCLI_TAG, "[MCLI] no magic in window -> normal boot (rx=%lu bytes)",
                  (unsigned long)s_windowRxBytes);
     }
 
@@ -994,7 +1020,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
          * idle 은 화면 조작 시간을 담도록 길게 잡는다. */
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
-        APP_LOGN(MCLI_TAG, "[[MCLI]] early session open (latch -> session now, no defer)");
+        APP_LOGN(MCLI_TAG, "[MCLI] early session open (latch -> session now, no defer)");
         McliRunSession(APP_MAINT_CLI_EARLY_SESSION_IDLE_MS);
         s_session = 0u;
         (void)App_Bc95AtDiscardStaleRx();
@@ -1013,7 +1039,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
         s_pendingSession = 1u;
     }
 #endif
-    APP_LOGN(MCLI_TAG, "[[MCLI]] early listen %u ms -> %s (rx=%lu bytes)",
+    APP_LOGN(MCLI_TAG, "[MCLI] early listen %u ms -> %s (rx=%lu bytes)",
              (unsigned)listenMs,
              (found != 0u) ? "latched" : "none",
              (unsigned long)s_windowRxBytes);
