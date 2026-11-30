@@ -36,6 +36,17 @@ static uint8_t  s_pendingSession = 0u;
 /* [MCLI-RX-DIAG] 창 동안 실제로 수신한 바이트 수. 매직 실패가 "배선"인지
  * "펌웨어 수신"인지 로그만으로 구분하기 위한 계측값. */
 static uint32_t s_windowRxBytes = 0u;
+/* [MCLI-RX-TRACE 2026-11-30] "매직이 실제로 들어왔는가" 를 로그로 판정하기 위한 추적.
+ *  rx 바이트 수만으로는 "수신은 되는데 매직이 아님" 과 "아예 수신 없음" 이 구분되지
+ *  않는다. 진행 일치 최대값(max/4)과 첫 수신 바이트(head)를 남겨 배선/타이밍/파싱을
+ *  현장에서 즉시 가른다.
+ *    rx=0            -> 배선/포트 문제 (TX/RX 교차, GND 공통)
+ *    rx>0, max=0     -> 수신은 되나 매직 문자 아님 (baud 불일치 등)
+ *    0<max<4         -> 매직 일부만 도달 (프레임 절단/타이밍)
+ *    max=4           -> 매직 수신 완료 */
+static uint8_t  s_magicMaxMatched = 0u;
+static uint8_t  s_rxHead[8];
+static uint8_t  s_rxHeadLen = 0u;
 static uint32_t s_lastRxMs;
 
 /* [0069] 키 -> 필드 식별자. 테이블 순서와 switch 가 어긋나지 않도록
@@ -767,6 +778,45 @@ static void McliProcessLine(void)
 }
 
 /* 창 동안 매직을 기다린다. 발견 시 1 반환. */
+static void McliRxTraceReset(void)
+{
+    s_magicMaxMatched = 0u;
+    s_rxHeadLen = 0u;
+    (void)memset(s_rxHead, 0xFF, sizeof(s_rxHead));
+}
+
+static void McliLogRxTrace(const char *p_where, uint8_t found)
+{
+    const char *p_state;
+
+    if (found != 0u)
+    {
+        p_state = "RECEIVED";
+    }
+    else if (s_windowRxBytes == 0u)
+    {
+        p_state = "NO_DATA(check wiring)";
+    }
+    else if (s_magicMaxMatched == 0u)
+    {
+        p_state = "NOT_RECEIVED(rx ok, magic absent)";
+    }
+    else
+    {
+        p_state = "PARTIAL(magic cut)";
+    }
+
+    APP_LOGN(MCLI_TAG,
+             "[[MCLI]] %s rx=%lu bytes magic=%s max=%u/4 head=%02X %02X %02X %02X %02X %02X %02X %02X",
+             p_where, (unsigned long)s_windowRxBytes, p_state,
+             (unsigned)s_magicMaxMatched,
+             (unsigned)s_rxHead[0], (unsigned)s_rxHead[1],
+             (unsigned)s_rxHead[2], (unsigned)s_rxHead[3],
+             (unsigned)s_rxHead[4], (unsigned)s_rxHead[5],
+             (unsigned)s_rxHead[6], (unsigned)s_rxHead[7]);
+}
+
+
 static uint8_t McliWaitMagic(uint32_t budgetMs)
 {
     uint8_t ch;
@@ -782,10 +832,24 @@ static uint8_t McliWaitMagic(uint32_t budgetMs)
         }
         s_windowRxBytes++;
 
+        /* [MCLI-RX-TRACE] 첫 바이트들을 보관한다(수신 내용 파악용). */
+        if (s_rxHeadLen < (uint8_t)sizeof(s_rxHead))
+        {
+            s_rxHead[s_rxHeadLen] = ch;
+            s_rxHeadLen++;
+        }
+
         /* "WLWT" 진행 매칭 */
         if (ch == (uint8_t)"WLWT"[matched])
         {
             matched++;
+
+            /* 진행도가 갱신될 때만 1회 로그 (프레임마다 반복 출력 방지) */
+            if (matched > s_magicMaxMatched)
+            {
+                s_magicMaxMatched = matched;
+                APP_LOGN(MCLI_TAG, "[[MCLI]] magic match %u/4", (unsigned)matched);
+            }
             if (matched >= 4u) { return 1u; }
         }
         else
@@ -796,18 +860,29 @@ static uint8_t McliWaitMagic(uint32_t budgetMs)
     return 0u;
 }
 
-static void McliRunSession(void)
+static void McliRunSession(uint32_t idleTimeoutMs)
 {
     uint8_t ch;
+    uint8_t echoCount = 0u;
+    uint8_t gotFirstLine = 0u;
+    uint32_t lastEchoMs = HAL_GetTick();
 
     s_lineLen = 0u;
     s_lastRxMs = HAL_GetTick();
 
-    while ((HAL_GetTick() - s_lastRxMs) < APP_MAINT_CLI_IDLE_TIMEOUT_MS)
+    while ((HAL_GetTick() - s_lastRxMs) < idleTimeoutMs)
     {
         if (HAL_UART_Receive(APP_UART_METER_HANDLE, &ch, 1u,
                              APP_MAINT_CLI_RX_SLICE_MS) != HAL_OK)
         {
+            /* [MCLI-READY-ECHO] PC 가 첫 명령을 보내기 전까지만 ACK 를 반복한다. */
+            if ((gotFirstLine == 0u) && (echoCount < APP_MAINT_CLI_READY_ECHO_MAX) &&
+                ((HAL_GetTick() - lastEchoMs) >= APP_MAINT_CLI_READY_ECHO_MS))
+            {
+                McliWrite("WLWT-READY\r\n");
+                lastEchoMs = HAL_GetTick();
+                echoCount++;
+            }
             continue;
         }
 
@@ -815,6 +890,7 @@ static void McliRunSession(void)
 
         if ((ch == '\r') || (ch == '\n'))
         {
+            gotFirstLine = 1u;
             McliProcessLine();
             s_lineLen = 0u;
             continue;
@@ -829,6 +905,8 @@ static void McliRunSession(void)
         }
     }
     APP_LOGN(MCLI_TAG, "[[MCLI]] session idle timeout");
+    APP_LOGN(MCLI_TAG, "[[MCLI]] session idle timeout (idle=%lu ms, ready_echo=%u)",
+             (unsigned long)idleTimeoutMs, (unsigned)echoCount);
 }
 
 /* ============================================================
@@ -856,6 +934,7 @@ void App_MaintCliServiceWindow(void)
 
     s_windowOpen = 1u;
     s_windowRxBytes = 0u;
+    McliRxTraceReset();
     APP_LOGN(MCLI_TAG, "[[MCLI]] service window pending=%u", (unsigned)s_pendingSession);
     McliUartOpen();
 
@@ -879,7 +958,7 @@ void App_MaintCliServiceWindow(void)
         McliWrite("WLWT-READY\r\n");
         APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session (rx=%lu bytes)",
                  (unsigned long)s_windowRxBytes);
-        McliRunSession();
+        McliRunSession(APP_MAINT_CLI_IDLE_TIMEOUT_MS);
         s_session = 0u;
         (void)App_Bc95AtDiscardStaleRx();
     }
@@ -890,6 +969,7 @@ void App_MaintCliServiceWindow(void)
                  (unsigned long)s_windowRxBytes);
     }
 
+    McliLogRxTrace("service window", found);
     McliUartClose();
     s_windowOpen = 0u;
 }
@@ -901,6 +981,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
     if (listenMs == 0u) { return 0u; }
 
     s_windowRxBytes = 0u;
+    McliRxTraceReset();
     s_windowOpen = 1u;
     McliUartOpen();
     found = McliWaitMagic(listenMs);
@@ -909,11 +990,12 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
     if (found != 0u)
     {
         /* [MCLI-EARLY-SESSION] 래치 즉시 세션을 연다. 이 시점에 EEPROM/ADC 는 준비됨.
-         * 계량기 UART 는 아직 아무도 쓰지 않고 WWDG 도 미가동이라 블로킹이 안전하다. */
+         * 계량기 UART 는 아직 아무도 쓰지 않고 WWDG 도 미가동이라 블로킹이 안전하다.
+         * idle 은 화면 조작 시간을 담도록 길게 잡는다. */
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
         APP_LOGN(MCLI_TAG, "[[MCLI]] early session open (latch -> session now, no defer)");
-        McliRunSession();
+        McliRunSession(APP_MAINT_CLI_EARLY_SESSION_IDLE_MS);
         s_session = 0u;
         (void)App_Bc95AtDiscardStaleRx();
     }
@@ -935,6 +1017,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
              (unsigned)listenMs,
              (found != 0u) ? "latched" : "none",
              (unsigned long)s_windowRxBytes);
+    McliLogRxTrace("early listen", found);
     return found;
 }
 

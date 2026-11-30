@@ -639,6 +639,17 @@ extern "C" {
  * 이 지점은 App_SystemInit() 이후라 스토리지/ADC/EEPROM 이 모두 준비되어 있고,
  * MX_WWDG_Init() 은 main 루프 직전이라 워치독이 아직 돌지 않아 블로킹 대기가 안전하다. */
 #define APP_MAINT_CLI_EARLY_SESSION_NOW              (APP_TRUE)
+/* [MCLI-EARLY-IDLE 2026-11-30] early 세션의 무응답 종료 시간.
+ * 종전 20초는 PC 화면에서 "설정 읽기" 를 누르기까지의 사람 시간을 담지 못했다.
+ * 세션이 닫히면 계량기 UART 가 1200bps 로 복원되므로 그 뒤에 보낸 명령은 전부 깨진다. */
+#define APP_MAINT_CLI_EARLY_SESSION_IDLE_MS          (120000u)
+/* [MCLI-READY-ECHO 2026-11-30] 세션이 열린 뒤 PC 가 첫 명령을 보낼 때까지 ACK 를
+ * 주기적으로 다시 보낸다. PC 는 프레임 전송 직전에 수신 버퍼를 비우므로(drain)
+ * 개방 시점의 ACK 한 줄을 놓칠 수 있고, 그러면 양쪽이 서로를 기다리며 세션이 닫힌다
+ * (실측 2026-11-30 14:16: early session open -> session idle timeout, PC 수신 0건).
+ * 첫 명령이 오면 즉시 중단한다 - 명령 응답 파싱을 방해하지 않기 위함. */
+#define APP_MAINT_CLI_READY_ECHO_MS                  (2000u)
+#define APP_MAINT_CLI_READY_ECHO_MAX                 (5u)
 #define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (20000u)  /* 세션 무응답 종료 */
 #define APP_MAINT_CLI_RX_SLICE_MS                   (20u)     /* 1바이트 수신 타임아웃 */
 #define APP_MAINT_CLI_TX_TIMEOUT_MS                 (100u)
