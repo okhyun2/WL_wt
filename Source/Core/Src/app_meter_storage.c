@@ -1159,6 +1159,160 @@ void App_DeviceConfigInfo(void)
              (unsigned)APP_STORAGE_CONFIG_SLOT_COUNT,
              (uint32_t)sizeof(AppDeviceConfig_t));
 }
+ 
+/* ================================================================
+ *  [DEVCFG-DEVSERIAL20 / DEVCFG-RSRP 2026-11-30]
+ *  reserved[] 를 이름 붙여 쓰는 캐시 필드. 구조체 크기를 바꾸지 않으므로
+ *  EEPROM 슬롯 레이아웃/CRC/magic 이 그대로 유지된다(마이그레이션 불필요).
+ * ================================================================ */
+AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits)
+{
+    AppDeviceConfig_t dev;
+    uint8_t bcd[APP_DEVCFG_DEVSERIAL20_LEN];
+    uint8_t digits[20];
+    uint8_t n = 0u;
+    uint8_t i;
+
+    APP_RETURN_IF_FALSE(p_asciiDigits != NULL, APP_STATUS_INVALID_PARAM);
+
+    for (i = 0u; (p_asciiDigits[i] != '\0') && (n < 20u); i++)
+    {
+        if ((p_asciiDigits[i] < '0') || (p_asciiDigits[i] > '9'))
+        {
+            continue;
+        }
+        digits[n] = (uint8_t)(p_asciiDigits[i] - '0');
+        n++;
+    }
+    APP_RETURN_IF_FALSE(n >= 10u, APP_STATUS_INVALID_PARAM);
+
+    for (i = 0u; i < APP_DEVCFG_DEVSERIAL20_LEN; i++)
+    {
+        uint8_t hi = ((uint16_t)(2u * i) < n) ? digits[2u * i] : 0x0Fu;
+        uint8_t lo = (((uint16_t)(2u * i) + 1u) < n) ? digits[2u * i + 1u] : 0x0Fu;
+        bcd[i] = (uint8_t)((uint8_t)(hi << 4) | lo);
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+    {
+        App_DeviceConfigSetDefaults(&dev);
+    }
+
+    if (memcmp(&dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX], bcd,
+               APP_DEVCFG_DEVSERIAL20_LEN) == 0)
+    {
+        return APP_STATUS_OK;
+    }
+
+    (void)memcpy(&dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX], bcd,
+                 APP_DEVCFG_DEVSERIAL20_LEN);
+    APP_LOGN("STOR", "[[DevSerial20]] cached %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+             (unsigned)bcd[0], (unsigned)bcd[1], (unsigned)bcd[2], (unsigned)bcd[3], (unsigned)bcd[4],
+             (unsigned)bcd[5], (unsigned)bcd[6], (unsigned)bcd[7], (unsigned)bcd[8], (unsigned)bcd[9]);
+    return App_DeviceConfigSave(&dev);
+}
+
+AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize)
+{
+    AppDeviceConfig_t dev;
+    uint16_t n = 0u;
+    uint8_t i;
+    uint8_t any = 0u;
+
+    APP_RETURN_IF_FALSE((p_out != NULL) && (outSize >= 2u), APP_STATUS_INVALID_PARAM);
+    p_out[0] = '\0';
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    for (i = 0u; (i < APP_DEVCFG_DEVSERIAL20_LEN) && ((n + 1u) < outSize); i++)
+    {
+        uint8_t nib[2];
+        uint8_t k;
+
+        nib[0] = (uint8_t)(dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX + i] >> 4);
+        nib[1] = (uint8_t)(dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX + i] & 0x0Fu);
+
+        for (k = 0u; k < 2u; k++)
+        {
+            if (nib[k] > 9u)
+            {
+                i = APP_DEVCFG_DEVSERIAL20_LEN;
+                break;
+            }
+            if ((n + 1u) >= outSize)
+            {
+                break;
+            }
+            p_out[n] = (char)('0' + nib[k]);
+            n++;
+            any = 1u;
+        }
+    }
+    p_out[n] = '\0';
+    return (any != 0u) ? APP_STATUS_OK : APP_STATUS_NOT_INITIALIZED;
+}
+
+AppStatus_t App_DeviceConfigSetCachedRsrp(int16_t rsrpDbm, uint32_t dayKey)
+{
+    AppDeviceConfig_t dev;
+    uint8_t enc;
+
+    if ((rsrpDbm < -160) || (rsrpDbm > 20))
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+    enc = (uint8_t)((int16_t)rsrpDbm + 128);
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+    {
+        App_DeviceConfigSetDefaults(&dev);
+    }
+
+    if ((dev.reserved[APP_DEVCFG_RSRP_DBM_IDX] == enc) &&
+        (dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX] == (uint8_t)(dayKey & 0xFFu)))
+    {
+        return APP_STATUS_OK;
+    }
+
+    dev.reserved[APP_DEVCFG_RSRP_DBM_IDX] = enc;
+    dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX] = (uint8_t)(dayKey & 0xFFu);
+    APP_LOGN("STOR", "[[RsrpCache]] %d dBm (dayKey=0x%02X) stored",
+             (int)rsrpDbm, (unsigned)(dayKey & 0xFFu));
+    return App_DeviceConfigSave(&dev);
+}
+
+AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey)
+{
+    AppDeviceConfig_t dev;
+    uint8_t enc;
+
+    APP_RETURN_IF_FALSE(p_rsrpDbm != NULL, APP_STATUS_INVALID_PARAM);
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    enc = dev.reserved[APP_DEVCFG_RSRP_DBM_IDX];
+    if (enc == 0xFFu)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+
+    *p_rsrpDbm = (int16_t)((int16_t)enc - 128);
+    if (p_dayKey != NULL)
+    {
+        *p_dayKey = (uint32_t)dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX];
+    }
+    return APP_STATUS_OK;
+}
 
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
 {

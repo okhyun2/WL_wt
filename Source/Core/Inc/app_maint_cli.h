@@ -31,6 +31,10 @@ uint8_t App_MaintCliIsWindowOpen(void);
  */
 void App_MaintCliServiceWindow(void);
 
+/* [MCLI-EARLY-LATCH] 부팅 초반 listenMs 동안 매직을 포착한다. 포착하면 세션 예약.
+ * 반환: 1=포착, 0=없음. 부팅 시간에 listenMs 만큼 더해진다. */
+uint8_t App_MaintCliEarlyListen(uint32_t listenMs);
+
 /**
  * @brief 메인 루프 훅. 창이 닫혀 있으면 즉시 반환한다(비용 0).
  *        세션 중에는 세션 진행을 돕는다.
@@ -42,6 +46,7 @@ void App_MaintCliPoll(void);
 #define App_MaintCliInit()               ((void)0)
 #define App_MaintCliIsWindowOpen()       (0u)
 #define App_MaintCliServiceWindow()      ((void)0)
+#define App_MaintCliEarlyListen(ms)      ((void)(ms), 0u)
 #define App_MaintCliPoll()               ((void)0)
 
 #endif /* APP_SUPPORT_MAINT_CLI */

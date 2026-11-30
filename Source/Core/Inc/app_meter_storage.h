@@ -101,6 +101,18 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
 #define APP_DEVICE_CONFIG_MAGIC         (0x44434647u)   /* 'DCFG' */
 #define APP_DEVICE_CONFIG_VERSION       (0x01u)
 
+/* [DEVCFG-FIELDS 2026-11-30] reserved[32] 배치. 구조체 크기(39B)와 슬롯 레이아웃을
+ * 바꾸지 않고 필드를 추가하기 위해 reserved 를 이름 붙여 쓴다(마이그레이션 불필요).
+ *   1     reset_enable (기존, app_maint_cli.c)
+ *   2..11 dev_serial20 : 단말 식별자 20자리 BCD (10B). ICCID 기반.
+ *   12    rsrp_dbm     : QREP 전송 시점 RSRP + 128 (0xFF = 없음)
+ *   13    rsrp_day_key : 저장한 날짜 코드 하위 8bit */
+#define APP_DEVCFG_RESET_ENABLE_IDX    (1u)
+#define APP_DEVCFG_DEVSERIAL20_IDX     (2u)
+#define APP_DEVCFG_DEVSERIAL20_LEN     (10u)
+#define APP_DEVCFG_RSRP_DBM_IDX        (12u)
+#define APP_DEVCFG_RSRP_DAY_KEY_IDX    (13u)
+
 //If APP_STORAGE_CONFIG_SLOT_COUNT:4 -> Max 1KByte/4 = 256Byte
 typedef struct APP_METER_STORAGE_PACKED
 {
@@ -147,6 +159,18 @@ AppStatus_t App_DeviceConfigClear(void);
 AppStatus_t App_SimIdentityGuardCheck(void);
 void        App_DeviceConfigInfo (void);
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config);
+
+/* [DEVCFG-DEVSERIAL20 2026-11-30] 단말 식별자 20자리 BCD 캐시.
+ * ICCID(19~20자리) 같은 ASCII 숫자열을 20자리 BCD 10B 로 예약 저장한다.
+ * 20자리 미만은 나머지 니블을 0xF 로 채운다. 변경이 없으면 EEPROM write 를 생략한다.
+ * options.deviceSerialBcd(5B)는 서버 패킷 규격값(장치코드+USIM serial)이므로 별개다. */
+AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits);
+AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize);
+
+/* [DEVCFG-RSRP 2026-11-30] QREP 전송 시점의 RSRP 캐시(1일 1회 갱신).
+ * 부팅 초반 MCLI 조회에서 모뎀 없이 "마지막 전송 시점의 무선품질"을 보여주기 위함. */
+AppStatus_t App_DeviceConfigSetCachedRsrp(int16_t rsrpDbm, uint32_t dayKey);
+AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey);
 
 #ifdef __cplusplus
 }

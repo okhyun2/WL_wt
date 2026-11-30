@@ -267,6 +267,15 @@ int main(void)
     Error_Handler();
   }
 
+  /* [MCLI-EARLY-LATCH 2026-11-30] 모듈 초기화가 끝난 직후(FSM 진입 전) 매직을 포착한다.
+   * App_SystemInit() 이전은 로그레벨/스토리지가 확정되지 않아 진단 출력이 불안정하고,
+   * FSM 진입 이후는 BootTrack(attach 최대 600s) 때문에 진입 시각이 가변이다.
+   * 여기서 잡아 두면 PC 도구는 리셋 직후부터 스트리밍만 하면 되고, 세션은
+   * f/w 준비 시점(App_SystemRunWakeDataCollection 진입)에 열린다. */
+#if (APP_MAINT_CLI_EARLY_LISTEN == APP_TRUE)
+  (void)App_MaintCliEarlyListen(APP_MAINT_CLI_EARLY_LISTEN_MS);
+#endif
+
   /* [[TIMEBASE]] eRTC/base 시각 세팅은 여기서 하지 않는다.
    * LSE 확정(App_ClockConfirmLseAtBoot) 이후로 이동했다 - 아래 [TIMEBASE] 블록 참조.
    * 이동 이유: 이 지점은 아직 LSI 구간이라 (a) LSI로 계산된 기준시각이 스케줄/hold

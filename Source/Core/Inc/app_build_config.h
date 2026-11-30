@@ -623,6 +623,14 @@ extern "C" {
 #define APP_MAINT_CLI_BAUD                          (115200u)
 #define APP_MAINT_CLI_WINDOW_MS                     (3000u)   /* 진입창 길이 */
 #define APP_MAINT_CLI_READY_BEEP_MS                 (80u)
+/* [MCLI-EARLY-LATCH 2026-11-30] 리셋 직후 매직을 먼저 "포착"만 하고 세션은
+ * f/w 준비 시점(정체성/ADC 유효)까지 미룬다. 종전에는 창이 BootTrack(attach 최대
+ * 600s)+provisioning+USIM 조회 뒤에야 열려 진입 시점이 19초~가변이고, attach 실패 시
+ * 창이 아예 없었다. PC 도구는 리셋 전부터 WLWT 를 스트리밍하므로 부팅 초반에 잡으면
+ * 시점 의존이 사라지고, 세션은 준비 완료 후 열린다.
+ * 위치는 App_SystemInit() 직후(모듈 초기화 완료 + 로그레벨 확정, FSM 진입 전). */
+#define APP_MAINT_CLI_EARLY_LISTEN                  (APP_TRUE)
+#define APP_MAINT_CLI_EARLY_LISTEN_MS               (800u)
 #define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (20000u)  /* 세션 무응답 종료 */
 #define APP_MAINT_CLI_RX_SLICE_MS                   (20u)     /* 1바이트 수신 타임아웃 */
 #define APP_MAINT_CLI_TX_TIMEOUT_MS                 (100u)

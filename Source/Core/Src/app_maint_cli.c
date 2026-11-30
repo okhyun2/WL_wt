@@ -31,6 +31,11 @@ static uint16_t s_lineLen;
 static uint8_t  s_windowOpen;
 static uint8_t  s_session;
 static uint16_t s_confirmToken;
+/* [MCLI-EARLY-LATCH] 부팅 초반에 포착한 매직 (세션은 준비 시점에 연다) */
+static uint8_t  s_pendingSession = 0u;
+/* [MCLI-RX-DIAG] 창 동안 실제로 수신한 바이트 수. 매직 실패가 "배선"인지
+ * "펌웨어 수신"인지 로그만으로 구분하기 위한 계측값. */
+static uint32_t s_windowRxBytes = 0u;
 static uint32_t s_lastRxMs;
 
 /* [0069] 키 -> 필드 식별자. 테이블 순서와 switch 가 어긋나지 않도록
@@ -59,6 +64,8 @@ typedef enum
     MCLI_F_SVC_ACK_POLL,
     MCLI_F_LINK_TYPE,           /* device config: 0=LoRa, 1=NB-IoT */
     MCLI_F_BOOT_COUNT,          /* device config: 읽기 전용 */
+    MCLI_F_DEV_SERIAL20,        /* [DEVCFG-DEVSERIAL20] EEPROM 캐시, 읽기 전용 */
+    MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT,
     MCLI_F_RESET_ENABLE
@@ -88,6 +95,8 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "svc_ack_poll_100ms",1u,MCLI_F_SVC_ACK_POLL     },
     { "link_type",        1u, MCLI_F_LINK_TYPE        },
     { "boot_count",       0u, MCLI_F_BOOT_COUNT       },
+    { "dev_serial20",     0u, MCLI_F_DEV_SERIAL20     },
+    { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "delete_after_send",1u, MCLI_F_DELETE_AFTER_SEND},
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -121,6 +130,15 @@ static void McliUartOpen(void)
         APP_LOGW(MCLI_TAG, "[[MCLI]] uart open failed");
         return;
     }
+
+    /* [MCLI-ORE-CLEAR 2026-11-30] 1200bps 계량기 구간에서 남은 ORE/FE/NE/PE 와
+     * RX 데이터를 지우고 시작한다. 종전에는 DeInit/Init 만 해서 프레이밍 오류
+     * 상태가 남았고, App_FsmMeterReinitUart() 가 같은 이유로 수행하는
+     * 플래그 클리어 + RX 플러시와 비대칭이었다. */
+    __HAL_UART_CLEAR_FLAG(APP_UART_METER_HANDLE,
+                          UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
+    __HAL_UART_SEND_REQ(APP_UART_METER_HANDLE, UART_RXDATA_FLUSH_REQUEST);
+
     APP_LOGN(MCLI_TAG, "[[MCLI]] window open baud=%lu", (unsigned long)APP_MAINT_CLI_BAUD);
 }
 
@@ -289,6 +307,31 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_BOOT_COUNT:
             (void)snprintf(buf, sizeof(buf), "OK %lu\r\n", (unsigned long)dev.bootCount);
             break;
+        case MCLI_F_DEV_SERIAL20:
+            if (App_DeviceConfigGetDevSerial20Ascii(num, sizeof(num)) == APP_STATUS_OK)
+            {
+                (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+            }
+            else
+            {
+                (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
+            }
+            break;
+        case MCLI_F_RSRP_CACHED:
+        {
+            int16_t cachedRsrp = 0;
+            uint32_t cachedDay = 0u;
+
+            if (App_DeviceConfigGetCachedRsrp(&cachedRsrp, &cachedDay) == APP_STATUS_OK)
+            {
+                (void)snprintf(buf, sizeof(buf), "OK %d\r\n", (int)cachedRsrp);
+            }
+            else
+            {
+                (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
+            }
+            break;
+        }
         case MCLI_F_DELETE_AFTER_SEND:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.deleteAfterSend);
             break;
@@ -414,6 +457,36 @@ static void McliEmitConfig(void)
     McliWriteU32("log_level",         dev.logLevel);
     McliWriteU32("link_type",         dev.linkType);
     McliWriteU32("boot_count",        dev.bootCount);
+
+    /* [DEVCFG-DEVSERIAL20 / DEVCFG-RSRP] EEPROM 캐시 - 모뎀 없이 조회 가능 */
+    {
+        char s20[32];
+
+        if (App_DeviceConfigGetDevSerial20Ascii(s20, sizeof(s20)) == APP_STATUS_OK)
+        {
+            (void)snprintf(buf, sizeof(buf), "dev_serial20=%s\r\n", s20);
+        }
+        else
+        {
+            (void)snprintf(buf, sizeof(buf), "dev_serial20=n/a\r\n");
+        }
+        McliWrite(buf);
+    }
+    {
+        int16_t cachedRsrp = 0;
+        uint32_t cachedDay = 0u;
+
+        if (App_DeviceConfigGetCachedRsrp(&cachedRsrp, &cachedDay) == APP_STATUS_OK)
+        {
+            (void)snprintf(buf, sizeof(buf), "rsrp_cached=%d\r\n", (int)cachedRsrp);
+        }
+        else
+        {
+            (void)snprintf(buf, sizeof(buf), "rsrp_cached=n/a\r\n");
+        }
+        McliWrite(buf);
+    }
+
     McliWriteU32("reset_enable",
                  (uint32_t)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
 
@@ -696,6 +769,7 @@ static uint8_t McliWaitMagic(uint32_t budgetMs)
         {
             continue;
         }
+        s_windowRxBytes++;
 
         /* "WLWT" 진행 매칭 */
         if (ch == (uint8_t)"WLWT"[matched])
@@ -755,6 +829,8 @@ void App_MaintCliInit(void)
     s_windowOpen = 0u;
     s_session = 0u;
     s_confirmToken = 0u;
+    s_pendingSession = 0u;
+    s_windowRxBytes = 0u;
     s_lastRxMs = 0u;
 }
 
@@ -765,32 +841,69 @@ uint8_t App_MaintCliIsWindowOpen(void)
 
 void App_MaintCliServiceWindow(void)
 {
-    uint8_t found;
+    uint8_t found = 0u;
 
     s_windowOpen = 1u;
-    APP_LOGN(MCLI_TAG, "[[MCLI]] entry window %u ms", (unsigned)APP_MAINT_CLI_WINDOW_MS);
-
+    s_windowRxBytes = 0u;
     McliUartOpen();
-    found = McliWaitMagic(APP_MAINT_CLI_WINDOW_MS);
+
+    if (s_pendingSession != 0u)
+    {
+        /* [MCLI-EARLY-LATCH] 부팅 초반에 이미 매직을 받았다. 여기서는 기다리지 않고
+         * 바로 세션을 연다. 이 시점은 identity/ADC 가 모두 유효하다. */
+        s_pendingSession = 0u;
+        found = 1u;
+        APP_LOGN(MCLI_TAG, "[[MCLI]] magic latched at boot -> session now (no wait)");
+    }
+    else
+    {
+        APP_LOGN(MCLI_TAG, "[[MCLI]] entry window %u ms", (unsigned)APP_MAINT_CLI_WINDOW_MS);
+        found = McliWaitMagic(APP_MAINT_CLI_WINDOW_MS);
+    }
 
     if (found != 0u)
     {
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
-        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session");
+        APP_LOGN(MCLI_TAG, "[[MCLI]] magic accepted -> session (rx=%lu bytes)",
+                 (unsigned long)s_windowRxBytes);
         McliRunSession();
         s_session = 0u;
-
-        /* 세션 동안 파싱되지 않고 쌓인 모듈 URC 를 정리한다. */
         (void)App_Bc95AtDiscardStaleRx();
     }
     else
     {
-        APP_LOGN(MCLI_TAG, "[[MCLI]] no magic in window -> normal boot");
+        /* rx=0 이면 배선/포트 문제, rx>0 이면 수신은 되나 매직 불일치/타이밍 문제다. */
+        APP_LOGN(MCLI_TAG, "[[MCLI]] no magic in window -> normal boot (rx=%lu bytes)",
+                 (unsigned long)s_windowRxBytes);
     }
 
     McliUartClose();
     s_windowOpen = 0u;
+}
+
+uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
+{
+    uint8_t found;
+
+    if (listenMs == 0u) { return 0u; }
+
+    s_windowRxBytes = 0u;
+    s_windowOpen = 1u;
+    McliUartOpen();
+    found = McliWaitMagic(listenMs);
+    McliUartClose();
+    s_windowOpen = 0u;
+
+    if (found != 0u)
+    {
+        s_pendingSession = 1u;
+    }
+    APP_LOGN(MCLI_TAG, "[[MCLI]] early listen %u ms -> %s (rx=%lu bytes)",
+             (unsigned)listenMs,
+             (found != 0u) ? "latched, session deferred to ready point" : "none",
+             (unsigned long)s_windowRxBytes);
+    return found;
 }
 
 void App_MaintCliPoll(void)
