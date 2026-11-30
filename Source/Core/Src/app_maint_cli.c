@@ -49,6 +49,13 @@ static uint8_t  s_rxHead[8];
 static uint8_t  s_rxHeadLen = 0u;
 /* [MCLI-FAST-RX 2026-11-30] ORE/FE/NE/PE 누적 횟수. 0 이 아니면 수신이 밀렸다는 뜻. */
 static uint32_t s_rxErrorCount = 0u;
+/* [MCLI-TX-DIAG 2026-11-30] 송신 성공/실패 누적. 장치는 ACK 를 5번 보냈다고 세지만
+ * PC 에는 0바이트가 도착하는 상황이 있어(실측 15:31), "펌웨어가 실제로 PA2 로
+ * 내보냈는가" 와 "배선이 끊겼는가" 를 로그만으로 가르기 위한 계측값.
+ *   tx_ok>0, PC 수신 0  -> 배선(PA2 -> 어댑터 RX)
+ *   tx_fail>0           -> HAL 이 송신을 거부(BUSY/ERROR), 펌웨어 문제 */
+static uint32_t s_txOkCount = 0u;
+static uint32_t s_txFailCount = 0u;
 static uint32_t s_lastRxMs;
 
 /* [0069] 키 -> 필드 식별자. 테이블 순서와 switch 가 어긋나지 않도록
@@ -172,14 +179,37 @@ static void McliUartClose(void)
     APP_LOGN(MCLI_TAG, "[MCLI] window closed, meter uart restored baud=%lu",
              (unsigned long)APP_METER_BAUDRATE);
 }
+ 
+static HAL_StatusTypeDef McliWriteEx(const char *p_text)
+{
+    HAL_StatusTypeDef st;
+
+    if (p_text == NULL) { return HAL_ERROR; }
+
+    st = HAL_UART_Transmit(APP_UART_METER_HANDLE,
+                           (uint8_t *)p_text,
+                           (uint16_t)strlen(p_text),
+                           APP_MAINT_CLI_TX_TIMEOUT_MS);
+    if (st == HAL_OK)
+    {
+        s_txOkCount++;
+    }
+    else
+    {
+        s_txFailCount++;
+        /* HAL 이 거부한 경우에만 상태를 남긴다(정상 시 로그 없음). */
+        APP_LOGW(MCLI_TAG, "[MCLI] tx FAIL st=%d gState=%d RxState=%d err=0x%08lX",
+                 (int)st,
+                 (int)APP_UART_METER_HANDLE->gState,
+                 (int)APP_UART_METER_HANDLE->RxState,
+                 (unsigned long)APP_UART_METER_HANDLE->ErrorCode);
+    }
+    return st;
+}
 
 static void McliWrite(const char *p_text)
 {
-    if (p_text == NULL) { return; }
-    (void)HAL_UART_Transmit(APP_UART_METER_HANDLE,
-                            (uint8_t *)p_text,
-                            (uint16_t)strlen(p_text),
-                            APP_MAINT_CLI_TX_TIMEOUT_MS);
+    (void)McliWriteEx(p_text);
 }
 
 static void McliWriteU32(const char *p_key, uint32_t value)
@@ -785,6 +815,8 @@ static void McliRxTraceReset(void)
     s_magicMaxMatched = 0u;
     s_rxHeadLen = 0u;
     s_rxErrorCount = 0u;
+    s_txOkCount = 0u;
+    s_txFailCount = 0u;
     (void)memset(s_rxHead, 0xFF, sizeof(s_rxHead));
 }
 
