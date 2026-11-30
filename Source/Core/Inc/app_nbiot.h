@@ -406,6 +406,9 @@ AppStatus_t App_NBIoTSetBootServiceLiveRecord(const AppMeterStorageRecord_t *p_r
 AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage);
 AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage);
 AppStatus_t App_NBIoTTransmitMgmtUdp(uint8_t deleteStorage);
+/* [MGMT-MULTI-PACKET 2026-11-30] 미전송(unsent) 레코드부터 이어 보내는 mgmt 전송.
+ * 2번째 패킷부터 사용한다(첫 패킷은 전체 스토리지 기준). */
+AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage);
 AppStatus_t App_NBIoTSetBootPiggybackSkip(uint8_t enable);
 AppStatus_t App_NBIoTSetMgmtOnlyWake(uint8_t enable);
 AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_record);

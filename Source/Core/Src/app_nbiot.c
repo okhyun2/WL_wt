@@ -8264,7 +8264,33 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
 
     {
         AppStatus_t mgmtStatus = App_NBIoTTransmitMgmtUdp(deleteStorage);
+#if (APP_MGMT_MULTI_PACKET_ENABLE == APP_TRUE)
+        /* [MGMT-MULTI-PACKET 2026-11-30] 1패킷(24건)을 넘는 잔량을 같은 세션에서 이어 보낸다.
+         * 2번째 패킷은 unsentOnly=TRUE 라 첫 미전송 레코드부터 시작하므로 중복이 없다.
+         * 삭제가 일어나지 않아 잔량이 줄지 않으면(진행 없음) 즉시 중단한다 -
+         * 그대로 계속하면 같은 레코드를 반복 전송하게 된다. */
+        {
+            uint8_t loopIter;
+            uint8_t prevCount = App_MeterStorageCount();
 
+            for (loopIter = 1u;
+                 (mgmtStatus == APP_STATUS_OK) && (loopIter < (uint8_t)APP_MGMT_PACKET_LOOP_MAX);
+                 loopIter++)
+            {
+                uint8_t nowCount = App_MeterStorageCount();
+
+                if ((nowCount == 0u) || (nowCount >= prevCount))
+                {
+                    break;
+                }
+                prevCount = nowCount;
+                APP_LOGN("NBIOT", "[[MgmtTx]] multi-packet iter=%u remain=%u",
+                         (unsigned)loopIter, (unsigned)nowCount);
+                mgmtStatus = App_NBIoTTransmitMgmtUdpUnsent(deleteStorage);
+            }
+        }
+#endif
+ 
 #if (APP_CLOCK_LSE_STUCK_PERMA_SLEEP_ENABLE == APP_TRUE)
         /* [LSE-STUCK] 영구 sleep 진입 조건: mgmt LSE_FAIL 전송 성공 확인 시에만.
          * 전송 실패 시 다음 wake 부팅 확정이 재실패 -> 플래그 재생성 -> 재전송. */
@@ -12591,6 +12617,15 @@ AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage)
     return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_DOMAIN, APP_SERVICE_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
 #else
     return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_IP, APP_SERVICE_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
+#endif
+}
+
+AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage)
+{
+#ifdef NBIOT_SUPPORT_DNS
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", APP_MGMT_SERVER_DOMAIN, APP_MGMT_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
+#else
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", APP_MGMT_SERVER_IP, APP_MGMT_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
 #endif
 }
 

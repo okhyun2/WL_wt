@@ -70,7 +70,13 @@ static uint8_t app_comm_is_effective_weak(void)
  * 변경하지 않는다. */
 #define APP_COMM_LADDER_TOP_HOURS        (24u)
 #define APP_COMM_LADDER_TOP_HOLD_RESET   (7u)   /* 최상단 유지 세션 수 = 7일 */
-#define APP_COMM_LADDER_WEAK_TRIES       (1u)   /* 약전계: 단계당 시도 1회 */
+/* [LADDER-WEAK-TRIES 2026-11-30] 약전계 1회 실패로 승단하면 기준 주기(4h)를 한 번도
+ * 쓰지 않고 곧장 6h 로 올라간다(next_after(4h)=6h). 실측 11-29 17:15 - 일시적 AT 스톨
+ * (QLWULDATAEX 3발 실패) 1회로 period=6h 가 되어 다음 AlarmB 가 23:27 로 밀렸고
+ * 보고 공백이 372분 발생했다. 2회로 올려 "4h 로 1회 더 시도 -> 그래도 실패하면 6h"
+ * 순서를 보장한다(강전계 3회와 같은 구조). 6h 라는 단계 폭 자체는 4h 기준 +50% 로
+ * 적절하므로 값은 유지하고 진입 조건만 조정한다. */
+#define APP_COMM_LADDER_WEAK_TRIES       (2u)   /* 약전계: 단계당 시도 2회 */
 #define APP_COMM_LADDER_STRONG_TRIES     (3u)   /* 강전계: 단계당 시도 3회 */
 
 static const uint8_t s_commLadderHours[] = { 2u, 4u, 6u, 8u, 12u, 24u };
