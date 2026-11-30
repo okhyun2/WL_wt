@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # ──────────────────────────────────────────────────────────────
 # 통신 규격 (펌웨어와 합의된 값)
@@ -819,6 +819,89 @@ class AppState:
 
 
 # ──────────────────────────────────────────────────────────────
+# 준비 화면(스플래시)
+# ──────────────────────────────────────────────────────────────
+class _Splash(tk.Toplevel):
+    """실행 직후 표시되는 준비 화면.
+
+    PyInstaller onefile 은 실행 직후 압축 해제에 수 초가 걸리고, Tk 위젯 생성과
+    시리얼 포트 열거도 수백 ms~수 초가 걸린다. 그 동안 화면이 비어 있으면
+    "실행이 안 된 것"처럼 보이므로 즉시 이 창을 띄우고 애니메이션으로
+    동작 중임을 보여준다.
+    """
+
+    SPIN = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
+    W, H = 430, 216
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.overrideredirect(True)
+        try:
+            self.attributes("-topmost", True)
+        except Exception:
+            pass
+        self.configure(bg=C_NAVY, highlightthickness=2, highlightbackground=C_BLUE)
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            self.geometry(f"{self.W}x{self.H}+{max(0,(sw-self.W)//2)}+{max(0,(sh-self.H)//3)}")
+        except Exception:
+            pass
+
+        tk.Label(self, text="WL_wt", bg=C_NAVY, fg=C_WHITE,
+                 font=ui_font(26, True)).pack(pady=(34, 0))
+        tk.Label(self, text="현장 유지보수 도구를 준비하고 있습니다", bg=C_NAVY, fg="#9db4d4",
+                 font=ui_font(10)).pack(pady=(4, 0))
+
+        row = tk.Frame(self, bg=C_NAVY)
+        row.pack(pady=(24, 0))
+        self.lbl_spin = tk.Label(row, text=self.SPIN[0], bg=C_NAVY, fg="#ffd166",
+                                 font=ui_font(17, True), width=2)
+        self.lbl_spin.pack(side="left")
+        self.lbl_step = tk.Label(row, text="시작하는 중\u2026", bg=C_NAVY, fg="#c9d8ec",
+                                 font=ui_font(10))
+        self.lbl_step.pack(side="left", padx=(6, 0))
+
+        self.lbl_note = tk.Label(self, text="", bg=C_NAVY, fg="#6f8cb0", font=ui_font(8))
+        self.lbl_note.pack(side="bottom", pady=12)
+
+        self._i = 0
+        self._alive = True
+        self.deiconify()
+        self.lift()
+        self._animate()
+
+    def _animate(self):
+        if not self._alive:
+            return
+        self._i = (self._i + 1) % len(self.SPIN)
+        try:
+            self.lbl_spin.configure(text=self.SPIN[self._i])
+        except Exception:
+            return
+        self.after(90, self._animate)
+
+    def set_step(self, text):
+        try:
+            self.lbl_step.configure(text=text)
+        except Exception:
+            pass
+
+    def set_note(self, text):
+        try:
+            self.lbl_note.configure(text=text)
+        except Exception:
+            pass
+
+    def close(self):
+        self._alive = False
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+# ──────────────────────────────────────────────────────────────
 # 메인 애플리케이션
 # ──────────────────────────────────────────────────────────────
 class FieldToolApp(tk.Tk):
@@ -832,29 +915,120 @@ class FieldToolApp(tk.Tk):
         ("6", "펌웨어 업데이트", "새 펌웨어를 기록합니다"),
     ]
 
+    BUSY_SPIN = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
+
     def __init__(self):
+        self._boot_t0 = time.time()
         super().__init__()
         self.title(f"{APP_TITLE}  v{APP_VERSION}")
-        # Tk 위젯 생성 후에만 아이콘을 지정할 수 있다.
-        _apply_window_icon(self)
         self.geometry("1180x800")
         self.minsize(1080, 720)
         self.configure(bg=C_BG)
+        self.withdraw()          # 본문은 준비가 끝난 뒤에 보여준다
 
         self.state_ = AppState()
         self.link = WlwtLink(self.log)
-        self.prog = ProgrammerCli()
         self.q: "queue.Queue[tuple]" = queue.Queue()
         self._busy = False
         self._cancel = False
         self._combo_vars: dict = {}
+        self._spinner_i = 0
+        self._busy_text = ""
+        self.prog = None
+        self.btn_close_port = None
+        self.lbl_busy = None
 
-        self._build_styles()
+        # 준비 화면을 먼저 띄우고, 무거운 초기화는 _boot_tick 이 단계별로 실행한다.
+        self._splash = _Splash(self)
+        # 순서 주의: _build_layout 안의 6단계 화면이 ProgrammerCli 를 참조하므로
+        # 도구 탐색(_boot_programmer)을 레이아웃보다 먼저 실행해야 한다.
+        self._boot_steps = [
+            ("화면 구성", self._build_styles),
+            ("장치 도구 확인", self._boot_programmer),
+            ("메뉴 구성", self._boot_layout),
+            ("단계 초기화", self._boot_first_step),
+        ]
+        self._boot_i = 0
+        self.after(20, self._boot_tick)
+
+    # ── 준비 단계 ────────────────────────────────────────
+    def _boot_tick(self):
+        if self._boot_i >= len(self._boot_steps):
+            self._finish_boot()
+            return
+        label, fn = self._boot_steps[self._boot_i]
+        self._boot_i += 1
+        if self._splash is not None:
+            self._splash.set_step(f"{label}\u2026")
+            self._splash.set_note(f"{self._boot_i}/{len(self._boot_steps)}")
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            fn()
+        except Exception as e:                       # noqa: BLE001
+            print(f"[boot] {label} 실패: {e}", file=sys.stderr)
+        self.after(30, self._boot_tick)
+
+    def _boot_layout(self):
         self._build_layout()
-        self._show_step(0)
 
-        self.after(80, self._poll_queue)
+    def _boot_first_step(self):
+        self._show_step(0)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(80, self._poll_queue)
+
+    def _boot_programmer(self):
+        self.prog = ProgrammerCli()
+
+    def _finish_boot(self):
+        if self._splash is not None:
+            self._splash.set_step("준비 완료")
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        _apply_window_icon(self)      # 1024px 아이콘 디코딩 - 화면 표시 뒤에 한다
+        if self._splash is not None:
+            self._splash.close()
+            self._splash = None
+        self.deiconify()
+        self.lift()
+        try:
+            self.focus_force()
+        except Exception:
+            pass
+        self.log(f"도구 준비 완료 ({time.time() - self._boot_t0:.1f}초)")
+
+    # ── 작업 중 표시 ─────────────────────────────────────
+    def _set_busy_ui(self, on: bool, text: str = ""):
+        self._busy_text = text
+        if self.lbl_busy is None:
+            return
+        if on:
+            self._spinner_tick()
+        else:
+            try:
+                self.lbl_busy.configure(text="")
+            except Exception:
+                pass
+
+    def _spinner_tick(self):
+        if not self._busy or self.lbl_busy is None:
+            if self.lbl_busy is not None:
+                try:
+                    self.lbl_busy.configure(text="")
+                except Exception:
+                    pass
+            return
+        i = self._spinner_i % len(self.BUSY_SPIN)
+        self._spinner_i += 1
+        try:
+            self.lbl_busy.configure(text=f"{self.BUSY_SPIN[i]}  {self._busy_text}")
+        except Exception:
+            return
+        self.after(120, self._spinner_tick)
 
     # ── 스타일 ───────────────────────────────────────────
     def _build_styles(self):
@@ -899,9 +1073,22 @@ class FieldToolApp(tk.Tk):
                  font=ui_font(16, True)).pack(side="left", padx=24, pady=16)
         tk.Label(head, text="계량기 UART 접속 · 설정 · 펌웨어 업데이트", bg=C_NAVY, fg="#9db4d4",
                  font=ui_font(9)).pack(side="left", pady=24)
-        self.lbl_conn = tk.Label(head, text="●  연결 안 됨", bg=C_NAVY, fg="#ff9a9a",
+        # 우측 상단: 연결 상태 + (포트가 열렸을 때만) 포트 닫기 버튼
+        self.connbox = tk.Frame(head, bg=C_NAVY)
+        self.connbox.pack(side="right", padx=(0, 18))
+        self.lbl_conn = tk.Label(self.connbox, text="●  연결 안 됨", bg=C_NAVY, fg="#ff9a9a",
                                  font=ui_font(10, True))
-        self.lbl_conn.pack(side="right", padx=24)
+        self.lbl_conn.pack(side="left", padx=(0, 10))
+        self.btn_close_port = tk.Button(
+            self.connbox, text="\u2715  포트 닫기", command=self._close_port,
+            bg="#2f5580", fg=C_WHITE, activebackground=C_ERR, activeforeground=C_WHITE,
+            font=ui_font(9, True), bd=0, cursor="hand2", padx=12, pady=5)
+        # pack 은 _set_port_state(True) 에서 수행한다.
+        # 포트가 닫혀 있을 때는 자리를 차지하지 않는다.
+
+        # 작업 중 스피너 (헤더 좌측에 표시)
+        self.lbl_busy = tk.Label(head, text="", bg=C_NAVY, fg="#ffd166", font=ui_font(9, True))
+        self.lbl_busy.pack(side="right", padx=(0, 8))
 
         body = tk.Frame(self, bg=C_BG)
         body.pack(side="top", fill="both", expand=True)
@@ -1260,12 +1447,13 @@ class FieldToolApp(tk.Tk):
         self.logbox.configure(state="disabled")
 
     # ── 비동기 실행 ──────────────────────────────────────
-    def _run_async(self, fn, done: Optional[Callable] = None):
+    def _run_async(self, fn, done: Optional[Callable] = None, label: str = "장치 응답 대기 중"):
         if self._busy:
             messagebox.showwarning(APP_TITLE, "이전 작업이 진행 중입니다.")
             return
         self._busy = True
         self.config(cursor="watch")
+        self._set_busy_ui(True, label)
 
         def worker():
             try:
@@ -1287,6 +1475,10 @@ class FieldToolApp(tk.Tk):
             except Exception:
                 pass
             return
+        if payload[0] == "ports":
+            _tag, ports = payload
+            self._apply_ports(ports)
+            return
         if payload[0] == "fwstep":
             _tag, stage, pct = payload
             self.pb.configure(value=pct)
@@ -1303,6 +1495,7 @@ class FieldToolApp(tk.Tk):
                     continue          # UI 이벤트는 busy 상태를 건드리지 않는다
                 self._busy = False
                 self.config(cursor="")
+                self._set_busy_ui(False)
                 if kind == "ok":
                     if done:
                         done(payload)
@@ -1324,20 +1517,68 @@ class FieldToolApp(tk.Tk):
             self.lbl_serial_state.configure(
                 text="pyserial 이 설치되어 있지 않습니다.  pip install pyserial", fg=C_ERR)
             return
-        ports = WlwtLink.list_ports()
-        items = [f"{dev}  —  {desc}" for dev, desc in ports]
-        self.cmb_port["values"] = items
-        if items and not self.cmb_port.get():
-            self.cmb_port.current(0)
-        self.lbl_serial_state.configure(
-            text=f"{len(items)}개 포트 발견" if items else "포트를 찾지 못했습니다. 케이블을 확인하십시오.",
-            fg=C_MUTED if items else C_WARN)
+        # 포트 열거는 Windows 에서 수 초가 걸릴 수 있다(블루투스 COM 등).
+        # UI 를 멈추지 않도록 스레드에서 하고, 결과는 큐로 받는다.
+        self.lbl_serial_state.configure(text="포트를 검색하는 중\u2026", fg=C_MUTED)
+
+        def worker():
+            try:
+                ports = WlwtLink.list_ports()
+            except Exception:
+                ports = []
+            self.q.put(("ui", ("ports", ports), None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_ports(self, ports):
+        try:
+            items = [f"{dev}  —  {desc}" for dev, desc in ports]
+            self.cmb_port["values"] = items
+            if items and not self.cmb_port.get():
+                self.cmb_port.current(0)
+            self.lbl_serial_state.configure(
+                text=f"{len(items)}개 포트 발견" if items
+                     else "포트를 찾지 못했습니다. 케이블을 확인하십시오.",
+                fg=C_MUTED if items else C_WARN)
+        except Exception:
+            pass
 
     def _selected_port(self) -> str:
         raw = self.cmb_port.get()
         if not raw:
             raise LinkError("통신 포트를 선택하십시오.")
         return raw.split("  —  ")[0].strip()
+
+    def _set_port_state(self, is_open: bool, text: str = "", fg: str = "#8ce99a"):
+        """헤더의 연결 상태와 '포트 닫기' 버튼 표시를 한 곳에서 관리한다."""
+        try:
+            if is_open:
+                self.lbl_conn.configure(text=text or "\u25cf  연결됨", fg=fg)
+                if self.btn_close_port is not None and self.btn_close_port.winfo_manager() == "":
+                    self.btn_close_port.pack(side="left")
+            else:
+                self.lbl_conn.configure(text="\u25cf  연결 안 됨", fg="#ff9a9a")
+                if self.btn_close_port is not None and self.btn_close_port.winfo_manager() != "":
+                    self.btn_close_port.pack_forget()
+        except Exception:
+            pass
+
+    def _close_port(self):
+        if self._busy:
+            messagebox.showwarning(APP_TITLE, "진행 중인 작업이 끝난 뒤에 닫으십시오.")
+            return
+        port = self.state_.port or (self.link.port or "")
+        try:
+            self.link.exit_session()
+        except Exception:
+            pass
+        try:
+            self.link.close()
+        except Exception:
+            pass
+        self.state_.port = ""
+        self._set_port_state(False)
+        self.log(f"포트를 닫았습니다: {port}" if port else "포트를 닫았습니다.")
 
     def _open_port(self):
         try:
@@ -1348,7 +1589,7 @@ class FieldToolApp(tk.Tk):
         try:
             self.link.open(port, CLI_BAUD, "N")
             self.state_.port = port
-            self.lbl_conn.configure(text=f"●  {port} 열림 (대기)", fg="#ffd166")
+            self._set_port_state(True, f"\u25cf  {port} 열림 (대기)", "#ffd166")
             self.log("포트를 열었습니다. 다음 단계에서 자석으로 장치를 진입시키십시오.")
             self._show_step(1)
         except LinkError as e:
@@ -1378,7 +1619,7 @@ class FieldToolApp(tk.Tk):
             self.state_.entered = True
             self.btn_enter.configure(text="장치 진입 대기 시작", command=self._do_enter)
             self.lbl_enter.configure(text="✓ 장치 진입 성공 — 유지보수 모드", fg=C_OK)
-            self.lbl_conn.configure(text=f"●  {self.state_.port} 연결됨", fg="#8ce99a")
+            self._set_port_state(True, f"\u25cf  {self.state_.port} 연결됨", "#8ce99a")
             self._show_step(2)
 
         self._run_async(job, done)
@@ -1567,7 +1808,9 @@ class FieldToolApp(tk.Tk):
     def _verify_after_flash(self):
         try:
             self.link.open(self.state_.port, CLI_BAUD, "N")
+            self._set_port_state(True, f"\u25cf  {self.state_.port} 열림 (버전 확인)", "#ffd166")
         except Exception as e:
+            self._set_port_state(False)
             self.lbl_fwstep.configure(
                 text="기록은 완료됐으나 자동 확인 실패 — 자석으로 다시 진입해 3단계에서 확인하십시오.",
                 fg=C_WARN)
@@ -1613,6 +1856,16 @@ def main():
         except Exception:
             pass
     app = FieldToolApp()
+
+    def _close_pyi_splash():
+        """PyInstaller --onefile --splash 로 빌드한 경우, 자체 스플래시가 뜬 뒤 닫는다."""
+        try:
+            import pyi_splash  # type: ignore
+            pyi_splash.close()
+        except Exception:
+            pass
+
+    app.after(250, _close_pyi_splash)
     app.mainloop()
 
 
