@@ -631,6 +631,14 @@ extern "C" {
  * 위치는 App_SystemInit() 직후(모듈 초기화 완료 + 로그레벨 확정, FSM 진입 전). */
 #define APP_MAINT_CLI_EARLY_LISTEN                  (APP_TRUE)
 #define APP_MAINT_CLI_EARLY_LISTEN_MS               (800u)
+/* [MCLI-EARLY-SESSION 2026-11-30] early listen 에서 매직을 잡으면 "그 자리에서" 세션을 연다.
+ * 위 EARLY_LISTEN 주석은 세션을 f/w 준비 시점까지 미루는 설계였으나, 그 "준비 시점" 창은
+ * 주기 wake 수집 경로(App_SystemRunWakeDataCollection)에만 있어서 현장에서 실제로 쓰는
+ * 자석 리셋 부팅(BootTrack 경로)에서는 세션이 결코 열리지 않았다(실측 2026-11-30 14:01:
+ * early listen rx=4 로 래치 성공, 그러나 "magic latched at boot" 로그 없음).
+ * 이 지점은 App_SystemInit() 이후라 스토리지/ADC/EEPROM 이 모두 준비되어 있고,
+ * MX_WWDG_Init() 은 main 루프 직전이라 워치독이 아직 돌지 않아 블로킹 대기가 안전하다. */
+#define APP_MAINT_CLI_EARLY_SESSION_NOW              (APP_TRUE)
 #define APP_MAINT_CLI_IDLE_TIMEOUT_MS               (20000u)  /* 세션 무응답 종료 */
 #define APP_MAINT_CLI_RX_SLICE_MS                   (20u)     /* 1바이트 수신 타임아웃 */
 #define APP_MAINT_CLI_TX_TIMEOUT_MS                 (100u)

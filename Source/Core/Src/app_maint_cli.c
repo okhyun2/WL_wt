@@ -845,6 +845,7 @@ void App_MaintCliServiceWindow(void)
 
     s_windowOpen = 1u;
     s_windowRxBytes = 0u;
+    APP_LOGN(MCLI_TAG, "[[MCLI]] service window pending=%u", (unsigned)s_pendingSession);
     McliUartOpen();
 
     if (s_pendingSession != 0u)
@@ -892,13 +893,33 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
     s_windowOpen = 1u;
     McliUartOpen();
     found = McliWaitMagic(listenMs);
+
+#if (APP_MAINT_CLI_EARLY_SESSION_NOW == APP_TRUE)
+    if (found != 0u)
+    {
+        /* [MCLI-EARLY-SESSION] 래치 즉시 세션을 연다. 이 시점에 EEPROM/ADC 는 준비됨.
+         * 계량기 UART 는 아직 아무도 쓰지 않고 WWDG 도 미가동이라 블로킹이 안전하다. */
+        s_session = 1u;
+        McliWrite("WLWT-READY\r\n");
+        APP_LOGN(MCLI_TAG, "[[MCLI]] early session open (latch -> session now, no defer)");
+        McliRunSession();
+        s_session = 0u;
+        (void)App_Bc95AtDiscardStaleRx();
+    }
+#endif
+
     McliUartClose();
     s_windowOpen = 0u;
 
+#if (APP_MAINT_CLI_EARLY_SESSION_NOW == APP_TRUE)
+    /* 세션은 위에서 이미 소진했다. pending 을 세우지 않으므로 뒤쪽 창은 정상 대기한다. */
+    (void)found;
+#else
     if (found != 0u)
     {
         s_pendingSession = 1u;
     }
+#endif
     APP_LOGN(MCLI_TAG, "[[MCLI]] early listen %u ms -> %s (rx=%lu bytes)",
              (unsigned)listenMs,
              (found != 0u) ? "latched, session deferred to ready point" : "none",

@@ -995,6 +995,17 @@ AppStatus_t App_SystemRunBootSelfTest(void)
         return APP_STATUS_SELFTEST_INIT_FAILED;
     }
 
+    /* [MCLI-BOOT-PATH 2026-11-30] 부팅(자석 리셋) 경로에도 유지보수 CLI 창을 연다.
+     * 종전 창은 주기 wake 수집 경로(App_SystemRunWakeDataCollection)에만 있어
+     * 현장에서 실제로 쓰는 자석 리셋 부팅에서는 창이 아예 열리지 않았다(실측:
+     * early listen 이 매직을 잡아도 이를 소비할 창이 실행되지 않아 세션 미개방).
+     * 셀프테스트 "시퀀스" 이전이고 계량기 UART 를 아직 점유하지 않는 지점이다.
+     * App_MaintCliServiceWindow 는 APP_SUPPORT_MAINT_CLI == 0 빌드에서 no-op 매크로다. */
+    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
+    HAL_Delay(APP_MAINT_CLI_READY_BEEP_MS);
+    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
+    App_MaintCliServiceWindow();
+
     App_SelfTestSetNbiotExecutedHint(APP_TRUE);
     status = App_SelfTestRunBootSequence();
     g_appSystemContext.selfTestCompleted = APP_TRUE;
