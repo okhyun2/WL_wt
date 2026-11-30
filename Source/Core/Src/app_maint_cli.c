@@ -755,6 +755,23 @@ static void McliProcessLine(void)
     s_line[s_lineLen] = '\0';
     if (s_lineLen == 0u) { return; }
 
+    /* [MCLI-JUNK-LINE 2026-11-30] 매직 프레임의 잔여 바이트(0x01 0x00 CR LF)나 회선
+     * 잡음이 세션 첫 줄로 들어오면 "ERR 1 unknown_cmd" 를 내보내고, PC 는 그것을
+     * 방금 보낸 명령(CFG)의 응답으로 오해한다(실측 16:53:21: WLWT-READY 직후
+     * ERR 1 unknown_cmd -> 설정 조회 실패). 출력 가능한 ASCII 가 아닌 문자가
+     * 하나라도 있으면 응답 없이 조용히 버린다. */
+    {
+        uint16_t i;
+        for (i = 0u; i < s_lineLen; i++)
+        {
+            uint8_t c = (uint8_t)s_line[i];
+            if ((c < 0x20u) || (c > 0x7Eu))
+            {
+                return;
+            }
+        }
+    }
+
     /* 매직 프레임: "WLWT" + 임의 바이트 */
     if ((s_lineLen >= 4u) &&
         (s_line[0] == 'W') && (s_line[1] == 'L') &&
@@ -909,7 +926,16 @@ static uint8_t McliWaitMagic(uint32_t budgetMs)
             {
                 s_magicMaxMatched = matched;
             }
-            if (matched >= 4u) { return 1u; }
+            if (matched >= 4u)
+            {
+                /* [MCLI-FRAME-TAIL 2026-11-30] 매직 4바이트를 인식한 즉시 프레임
+                 * 꼬리(0x01 0x00 CR LF)를 비운다. 남겨두면 세션 첫 줄이 잡음이 되어
+                 * 불필요한 ERR 응답이 나간다. 수 us 뒤 도착분은 위 잡음 필터가 거른다. */
+                __HAL_UART_CLEAR_FLAG(APP_UART_METER_HANDLE,
+                    UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
+                __HAL_UART_SEND_REQ(APP_UART_METER_HANDLE, UART_RXDATA_FLUSH_REQUEST);
+                return 1u;
+            }
         }
         else
         {
