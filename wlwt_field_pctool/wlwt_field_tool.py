@@ -117,7 +117,8 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "1.3.2"
+APP_VERSION = "3.2.0"
+SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
 # 통신 규격 (펌웨어와 합의된 값)
@@ -175,6 +176,10 @@ class ProtocolError(Exception):
     pass
 
 
+class Cancelled(Exception):
+    """사용자가 작업을 중지했을 때. 오류 대화상자를 띄우지 않기 위해 LinkError 와 구분한다."""
+
+
 # ──────────────────────────────────────────────────────────────
 # 시리얼 링크 (WLWT ASCII 라인 프로토콜)
 # ──────────────────────────────────────────────────────────────
@@ -190,6 +195,15 @@ class WlwtLink:
         # 세션이 없는데 EXIT 를 115200 으로 보내면, 1200bps 로 복원된 계량기 회선에
         # 프레이밍 오류 잡음을 흘린다. 응답을 받은 경우에만 EXIT 를 보낸다.
         self.ready_seen = False
+        # 진입 대기 중 실제로 받은 바이트 수 (화면 표시용).
+        self.rx_bytes = 0
+        # 직전 명령에서 실제로 받은 원시 바이트 (응답 없음 진단용).
+        self.last_raw = bytearray()
+        # [SESSION-KEEPALIVE 2026-11-30] 명령/응답 직렬화용 잠금과 마지막 활동 시각.
+        self._io_lock = threading.RLock()
+        self.last_activity = time.time()
+        self._keep_alive = False
+        self._in_command = False
 
     # ── 가용성 ───────────────────────────────────────────
     @staticmethod
@@ -225,7 +239,10 @@ class WlwtLink:
                 bytesize=8,
                 parity=parity,
                 stopbits=1,
-                timeout=0.2,
+                # [RX-LATENCY 2026-11-30] 0.2 -> 0.02.
+                # read(1) 이 0.2초 블록하면 _readline(0.05) 의 마감이 무의미해져
+                # 응답 확인이 최대 200ms 늦어진다. 20ms 면 충분하다.
+                timeout=0.02,
                 write_timeout=2.0,
             )
         except Exception as e:
@@ -255,16 +272,28 @@ class WlwtLink:
         self.ser.write(data)
         self.ser.flush()
 
-    def _readline(self, timeout: float) -> Optional[str]:
-        """개행까지 읽는다. 타임아웃이면 None."""
+    def _readline(self, timeout: float, on_tick=None) -> Optional[str]:
+        """개행까지 읽는다. 타임아웃이면 None. on_tick(elapsed) 로 진행을 알린다."""
         if not self.is_open:
             raise LinkError("포트가 열려 있지 않습니다.")
-        deadline = time.time() + timeout
+        t_start = time.time()
+        deadline = t_start + timeout
+        next_tick = t_start + 3.0
         buf = bytearray()
         while time.time() < deadline:
+            if on_tick is not None and time.time() >= next_tick:
+                next_tick = time.time() + 3.0
+                try:
+                    on_tick(time.time() - t_start)
+                except Exception:
+                    pass
             chunk = self.ser.read(1)
             if not chunk:
                 continue
+            self.rx_bytes += 1
+            self.last_activity = time.time()
+            if len(self.last_raw) < 192:
+                self.last_raw += chunk
             if chunk in (b"\r", b"\n"):
                 if buf:
                     break
@@ -275,9 +304,15 @@ class WlwtLink:
         if not buf:
             return None
         try:
-            return buf.decode("ascii", errors="replace").strip()
+            text = buf.decode("ascii", errors="replace")
         except Exception:
             return None
+        # [NUL-STRIP 2026-11-30] 유휴 구간에 섞여 들어오는 0x00(부유 회선 잡음)과
+        # 제어문자를 제거한다. 실측 16:47:47 수신이 "\x00WLWT-READY" 로 왔는데
+        # 선두 NUL 때문에 라인 비교가 어긋날 수 있다.
+        text = "".join(ch for ch in text if ch == " " or (31 < ord(ch) < 127))
+        text = text.strip()
+        return text or None
 
     def drain(self) -> None:
         """수신 버퍼 비우기 (이전 세션 잔여 데이터 제거)."""
@@ -287,6 +322,51 @@ class WlwtLink:
             self.ser.reset_input_buffer()
         except Exception:
             pass
+
+    # ── 회선 정리 ────────────────────────────────────────
+    def _quiesce(self, quiet: float = 0.15, limit: float = 1.5) -> int:
+        """조용해질 때까지 읽어 버린다. 버린 바이트 수를 돌려준다.
+
+        [QUIESCE 2026-11-30] 진입 대기 중에는 매직 프레임을 0.25초마다 보냈다.
+        장치가 그 프레임을 다 소화하기 전에 다음 명령을 밀어 넣으면, 장치 쪽
+        라인 버퍼에 매직 꼬리(01 00 CR LF)와 명령이 뒤섞여 응답이 사라진다
+        (실측 17:11:19 진입 성공 -> 17:11:29 CFG 응답 없음). 명령을 보내기 전에
+        회선이 조용해질 때까지 기다린다.
+        """
+        if not self.is_open:
+            return 0
+        got = 0
+        t_end = time.time() + limit
+        last_rx = time.time()
+        while time.time() < t_end:
+            chunk = self.ser.read(64)
+            if chunk:
+                got += len(chunk)
+                last_rx = time.time()
+            elif (time.time() - last_rx) >= quiet:
+                break
+            else:
+                time.sleep(0.01)
+        return got
+
+    def _open_command_line(self) -> None:
+        """장치의 미완성 라인을 닫고 버퍼를 비운 뒤 명령을 받을 준비를 한다."""
+        self._quiesce()
+        self.drain()
+        # 빈 줄: 장치가 매직 꼬리 등으로 들고 있던 미완성 라인을 완결시켜 버린다.
+        self._write(b"\r\n")
+        self._quiesce(quiet=0.12, limit=0.6)
+        self.drain()
+
+    def _resync(self) -> None:
+        """세션을 다시 연다(매직 재전송 후 응답 확인)."""
+        self._quiesce(quiet=0.15, limit=0.8)
+        self.drain()
+        for _ in range(6):
+            self._write(MAGIC_FRAME)
+            if self._readline(0.4) is not None:
+                self.ready_seen = True
+                break
 
     # ── 프로토콜 ─────────────────────────────────────────
     def wait_magic(self, deadline_sec: float = ENTER_WAIT_SEC,
@@ -306,10 +386,16 @@ class WlwtLink:
         last = ""
         n = 0
         next_tx = t0
+        self.rx_bytes = 0
+        # [RX-DRAIN-FIX 2026-11-30] drain 은 시작할 때 한 번만.
+        # 종전에는 프레임을 보낼 때마다 drain() 했는데, 장치가 방금 보낸
+        # WLWT-READY 가 그 순간 버퍼에 있으면 그대로 버려졌다.
+        # (장치는 세션 중 매 프레임마다 ACK 를 재전송하므로 경합이 상시 발생)
+        self.drain()
 
         while (time.time() - t0) < deadline_sec:
             if cancel is not None and cancel.is_set():
-                raise LinkError("사용자가 진입 대기를 중지했습니다.")
+                raise Cancelled("사용자가 진입 대기를 중지했습니다.")
 
             # 대기 중에도 계속 읽는다(응답을 놓치지 않기 위함).
             line = self._readline(0.05)
@@ -319,28 +405,22 @@ class WlwtLink:
                     self.ready_seen = True
                     self._log(f"장치 응답 확인: {line}")
                     return
-                if n <= 6:
-                    self._log(f"수신(매직 아님): {line}")
+
 
             now = time.time()
             if now < next_tx:
                 continue
 
-            self.drain()
             self._write(MAGIC_FRAME)
             n += 1
             next_tx = now + RETRY_INTERVAL
 
-            # [TX-HEARTBEAT] 송신이 살아 있음을 주기적으로 남긴다.
-            # "PC 는 계속 보내는데 장치 무응답" 과 "PC 송신이 죽었다" 를 구분하기 위함.
-            if (n % 4) == 0:
-                self._log(f"프레임 {n}회 전송 ({time.time() - t0:.1f}s) — "
-                          f"마지막 수신: {last or '없음'}")
-                if progress is not None:
-                    try:
-                        progress(time.time() - t0, last)
-                    except Exception:
-                        pass
+            # 진행 상황은 화면(대기 표시)으로만 알린다.
+            if (n % 4) == 0 and progress is not None:
+                try:
+                    progress(time.time() - t0, last)
+                except Exception:
+                    pass
 
         raise LinkError(
             "장치가 응답하지 않습니다 (" + f"{deadline_sec:.0f}초 동안 매직 재전송).\n\n"
@@ -349,31 +429,109 @@ class WlwtLink:
             "  · PC TX → 단말기 RX / PC RX → 단말기 TX 결선\n"
             "  · 자석으로 리셋해 알림음이 울렸는지\n"
             "  · 포트 번호가 맞는지 (다른 프로그램이 점유하지 않았는지)\n"
+            f"  · 수신 바이트: {self.rx_bytes}B\n"
             f"  · 마지막 수신: {last or '없음'}")
 
     def handshake(self, attempts: int = 3) -> None:
         """짧은 1회성 핸드셰이크 (하위 호환용)."""
         self.wait_magic(max(1.0, attempts * 0.5))
 
-    def command(self, cmd: str, timeout: float = 3.0) -> Tuple[str, List[str]]:
+    # ── 세션 유지 (유휴 종료 방지) ───────────────────────
+    def start_keepalive(self, log=None, interval: float = 30.0) -> None:
+        """유지보수 세션이 유휴로 닫히지 않게 주기적으로 신호를 보낸다.
+
+        [SESSION-KEEPALIVE 2026-11-30] 펌웨어는 **마지막 수신 바이트**로부터
+        APP_MAINT_CLI_EARLY_SESSION_IDLE_MS(120초)가 지나면 세션을 닫는다
+        (McliRunSession: while ((HAL_GetTick() - s_lastRxMs) < idleTimeoutMs)).
+        설정을 읽고(17:16:21) 값을 고쳐 적용하기까지(17:23:29) 7분이 걸리면
+        그 사이 세션이 이미 닫혀 SET/ERASE 가 전부 무응답이 된다.
+        'WLWT' 한 줄은 장치가 WLWT-READY 로 응답하며 수신 시각을 갱신하므로,
+        잡음 꼬리가 붙는 매직 프레임 대신 ASCII 한 줄을 보낸다.
+        """
+        self.stop_keepalive()
+        self._keep_alive = True
+
+        def loop():
+            while self._keep_alive and self.is_open:
+                if self._in_command:
+                    # [KEEPALIVE-YIELD 2026-11-30] 명령이 진행 중이면 신호를 보내지
+                    # 않는다. 장치가 플래시를 지우는 동안 보낸 WLWT 는 RX 버퍼에
+                    # 쌓였다가 소거 완료 후 첫 줄로 읽혀 응답을 덮어쓴다.
+                    time.sleep(0.5)
+                    continue
+                if (time.time() - self.last_activity) >= interval:
+                    try:
+                        with self._io_lock:
+                            self.drain()
+                            self._write(b"WLWT\r\n")
+                            self._readline(0.6)
+                        self.last_activity = time.time()
+                    except Exception:
+                        return
+                time.sleep(0.5)
+
+        threading.Thread(target=loop, daemon=True).start()
+        if log:
+            log(f"세션 유지 시작 — {interval:.0f}초마다 신호를 보내 세션 만료(120초)를 막습니다.")
+
+    def stop_keepalive(self) -> None:
+        self._keep_alive = False
+
+    def session_idle_left(self) -> float:
+        """세션이 닫히기까지 남은 시간(초). 펌웨어 유휴 한도 120초 기준."""
+        return max(0.0, SESSION_IDLE_LIMIT - (time.time() - self.last_activity))
+
+    def command(self, cmd: str, timeout: float = 3.0,
+                progress=None) -> Tuple[str, List[str]]:
+        """명령 실행. 세션 유지 스레드와 겹치지 않도록 직렬화한다."""
+        with self._io_lock:
+            self._in_command = True
+            try:
+                return self._command_locked(cmd, timeout, progress)
+            finally:
+                self._in_command = False
+
+    def _command_locked(self, cmd: str, timeout: float = 3.0,
+                        progress=None) -> Tuple[str, List[str]]:
+        # (응답 정규화는 _readline 에서 NUL/제어문자를 제거하는 것으로 처리한다.)
         """명령 전송 후 (상태, 본문줄들) 반환. 상태는 OK/ERR/기타."""
-        self.drain()
-        self._write((cmd + "\r\n").encode("ascii"))
-        first = self._readline(timeout)
-        if first is None:
-            raise ProtocolError(f"응답 없음 (명령: {cmd})")
+        # [JUNK-RETRY 2026-11-30] 매직 프레임 잔여 바이트가 세션 첫 줄로 들어가면
+        # 장치가 "ERR 1 unknown_cmd" 를 내보내고, 그것이 첫 명령의 응답으로 잡힌다
+        # (실측 16:53:21). 잡음 응답이면 비우고 한 번 더 보낸다.
+        for attempt in range(2):
+            self.drain()
+            self._write((cmd + "\r\n").encode("ascii"))
+            self.last_activity = time.time()
+            self._in_command = True
+            first = self._readline(timeout, on_tick=progress)
+            if first is None:
+                raise ProtocolError(
+                    f"응답 없음 (명령: {cmd})\n\n"
+                    f"유지보수 세션이 닫혔을 수 있습니다(장치 유휴 한도 "
+                    f"{SESSION_IDLE_LIMIT:.0f}초).\n"
+                    f"자석으로 장치를 다시 리셋한 뒤 2단계에서 진입하십시오.")
+            if "unknown_cmd" in first and attempt == 0:
+                self._log("잡음 응답(unknown_cmd) 무시하고 재시도")
+                time.sleep(0.2)
+                continue
+            break
 
         lines: List[str] = []
         if first.startswith("OK"):
             rest = first[2:].strip()
             if rest:
                 lines.append(rest)
-                # 다중 라인 응답은 '.' 또는 빈 종결까지
-                while True:
-                    ln = self._readline(timeout)
-                    if ln is None or ln == ".":
-                        break
-                    lines.append(ln)
+            # [BODY-IDLE 2026-11-30] 본문은 "다음 줄이 올 때까지의 유휴 시간"으로
+            # 끊는다. 종전에는 줄마다 timeout(기본 3초, CONFIRM 은 30초)을 통째로
+            # 기다렸다. 본문이 없는 응답("OK" 한 줄)에서는 종결자 '.' 가 오지 않아
+            # 그대로 timeout 만큼 멈췄다 — 실측: 장치는 14초에 "erase cfg done" 을
+            # 찍고 OK 를 보냈는데 GUI 는 CONFIRM 응답을 30초 더 기다렸다.
+            # 장치는 줄 사이 간격이 수 ms 이므로 0.8초 유휴면 충분하다.
+            while True:
+                ln = self._readline(min(0.8, timeout), on_tick=progress)
+                if ln is None or ln == ".":
+                    break
+                lines.append(ln)
             return "OK", lines
         if first.startswith("ERR"):
             return "ERR", [first]
@@ -381,7 +539,26 @@ class WlwtLink:
 
     # ── 편의 명령 ────────────────────────────────────────
     def get_config(self) -> dict:
-        st, lines = self.command("CFG", timeout=5.0)
+        # [CFG-ROBUST 2026-11-30] 1차 시도에서 응답이 없으면 세션을 재동기화하고
+        # 다시 시도한다. 진입 직후 장치 라인 버퍼가 매직 꼬리로 어긋나 있으면
+        # 두 번째 시도에서 정상 응답이 온다.
+        last = None
+        for attempt in range(3):
+            try:
+                self._open_command_line()
+                st, lines = self.command("CFG", timeout=4.0)
+                if st == "OK":
+                    break
+                last = ProtocolError(f"설정 조회 실패: {lines}")
+            except ProtocolError as e:
+                last = e
+            if attempt < 2:
+                self._log(f"설정 조회 무응답 — 세션 재동기화 후 재시도 ({attempt + 2}/3)")
+                self._resync()
+        else:
+            raise last
+        if st != "OK":
+            raise last
         if st != "OK":
             raise ProtocolError(f"설정 조회 실패: {lines}")
         cfg = {}
@@ -396,15 +573,21 @@ class WlwtLink:
         if st != "OK":
             raise ProtocolError(f"설정 변경 거부됨: {lines[0] if lines else '사유 없음'}")
 
-    def erase(self, scope: str) -> str:
-        """2단계 확인. scope = CFG | ALL. 확인 토큰을 반환한다."""
-        st, lines = self.command(f"ERASE {scope}", timeout=5.0)
+    def erase(self, scope: str, progress=None) -> str:
+        """2단계 확인. scope = CFG | ALL. 확인 토큰을 반환한다.
+
+        [ERASE-PROGRESS 2026-11-30] 실제 소거는 플래시 페이지 소거 + 기본값 재기록
+        이라 CFG 14초, ALL 은 그보다 길다. 그동안 아무 표시가 없으면 멈춘 것처럼
+        보이므로 진행 시간을 콜백으로 알린다.
+        """
+        st, lines = self.command(f"ERASE {scope}", timeout=15.0)
         if st == "OK":
             return ""  # 토큰 없는 구현(이미 완료)
         if lines and lines[0].startswith("CONFIRM"):
             parts = lines[0].split()
             token = parts[1] if len(parts) > 1 else scope
-            st2, lines2 = self.command(f"CONFIRM {token}", timeout=30.0)
+            st2, lines2 = self.command(f"CONFIRM {token}", timeout=180.0,
+                                       progress=progress)
             if st2 != "OK":
                 raise ProtocolError(f"초기화 실패: {lines2}")
             return token
@@ -458,10 +641,25 @@ class ProgrammerCli:
 
     # ── 탐색 ─────────────────────────────────────────────
     def _load_override(self) -> Optional[str]:
-        p = _load_settings().get("programmer_cli")
-        if p and os.path.isfile(p):
-            return p
+        d = _load_settings()
+        for key in ("programmer_cli", "programmer_cli_cached"):
+            p = d.get(key)
+            if p and os.path.isfile(p):
+                return p
         return None
+
+    def _remember(self, path: str) -> None:
+        """[FAST-BOOT 2026-11-30] 찾은 경로를 저장한다.
+
+        종전에는 매 실행마다 레지스트리 조회 -> 표준 경로 -> 드라이브 전체
+        os.walk 를 다시 돌았다. Program Files 트리를 훑는 데만 수십 초가 걸려
+        "도구 준비 완료 (39.4초)" 가 나왔다(실측). 한 번 찾으면 다음부터는
+        settings.json 에서 즉시 읽어 준비 시간이 1초대로 줄어든다.
+        """
+        d = _load_settings()
+        if d.get("programmer_cli_cached") != path:
+            d["programmer_cli_cached"] = path
+            _save_settings(d)
 
     def set_override(self, path: str) -> None:
         """사용자가 직접 지정한 경로를 저장한다."""
@@ -673,6 +871,7 @@ class ProgrammerCli:
                 if os.path.isfile(c):
                     self.last_search.append(f"  발견: {c}")
                     self._cache, self.path = c, c
+                    self._remember(c)
                     return c
         self._cache = None
         self.path = None
@@ -710,7 +909,10 @@ class ProgrammerCli:
     def build_args(self, port: str, filename: str, addr: str = "0x08000000") -> List[str]:
         return [
             self.path or "STM32_Programmer_CLI",
-            "-c", f"port={port}", f"br={BOOT_BAUD}", "parity=even",
+            # [PARITY-WARN 2026-11-30] "parity=even" 을 넣으면 CLI 가
+            # "Warning: Wrong connect parameter: parity=even" 를 출력한다.
+            # ST UART 부트로더 기본값이 이미 even 이므로 인자를 빼서 경고를 없앤다.
+            "-c", f"port={port}", f"br={BOOT_BAUD}",
             "-e", "all",
             "-w", filename, addr,
             "-v",
@@ -718,108 +920,154 @@ class ProgrammerCli:
             "-q",
         ]
 
-    def flash(self,
-              port: str,
-              filename: str,
-              on_step: Callable[[str, int], None],
-              should_cancel: Callable[[], bool],
-              ) -> Tuple[bool, str]:
-        """플래싱 실행. on_step(단계문구, 진행률%)."""
+    @staticmethod
+    def parse_info(log: str) -> dict:
+        """-ob displ 출력에서 칩/RDP 정보를 뽑는다.
+
+        [CHIP-INFO 2026-11-30] GUI 는 접속하면 Device information 에
+        칩 이름·Flash 크기·RDP 레벨을 먼저 보여준다. CLI 는 그 정보를
+        -ob displ 로 받아야 하므로 툴이 대신 읽어 화면에 표시한다.
+        """
+        out = {}
+        for raw in (log or "").splitlines():
+            line = raw.rstrip()
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            k, v = k.strip().lower(), v.strip()
+            if not v:
+                continue
+            if k in ("device name", "device id", "flash size", "chip id",
+                     "rdp", "rdp level", "bootloader version", "device type"):
+                out[k] = v
+        return out
+
+    def read_info(self, port: str) -> Tuple[bool, str, dict]:
+        """칩 정보 + 옵션바이트를 읽는다 (장치가 BOOT0 상태여야 한다)."""
         if not self.path:
             self.locate()
         if not self.path:
-            return False, "STM32CubeProgrammer 를 찾을 수 없습니다."
-
-        args = self.build_args(port, filename)
-        on_step(self.STEP_CONNECT, 5)
-
+            return False, "STM32CubeProgrammer 를 찾을 수 없습니다.", {}
         kwargs = {}
         if platform.system() == "Windows":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
+        args = [self.path, "-c", f"port={port}", f"br={BOOT_BAUD}", "-ob", "displ"]
         try:
-            proc = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=1,
-                universal_newlines=True,
-                errors="replace",
-                **kwargs,
-            )
+            r = subprocess.run(args, capture_output=True, text=True, timeout=40,
+                               errors="replace", **self.run_kwargs(), **kwargs)
         except Exception as e:
-            return False, f"CLI 실행 실패: {e}"
+            return False, f"정보 읽기 실패: {e}", {}
+        log = (r.stdout or "") + (r.stderr or "")
+        return r.returncode == 0, log.strip(), self.parse_info(log)
 
-        stage = self.STEP_CONNECT
-        pct = 5
-        tail: List[str] = []
+    GUI_NAME = "STM32CubeProgrammer.exe"
 
-        def pump():
-            nonlocal stage, pct
-            assert proc.stdout is not None
-            for raw in proc.stdout:
-                line = raw.rstrip()
-                if not line:
+    def _gui_override(self) -> Optional[str]:
+        p = _load_settings().get("cube_gui")
+        if p and os.path.isfile(p):
+            return p
+        return None
+
+    def set_gui_override(self, path: str) -> None:
+        d = _load_settings()
+        d["cube_gui"] = path
+        _save_settings(d)
+
+    def find_gui(self) -> Optional[str]:
+        """GUI 실행 파일(STM32CubeProgrammer.exe)을 찾는다.
+
+        [GUI-LAUNCH 2026-11-30] CLI 경로만 알고 GUI 이름을 추측하면 빗나간다.
+        설치 폴더 구조가 버전마다 달라서 아래 순서로 실제 파일을 확인한다.
+          1) 사용자가 직접 지정한 경로(settings.json: cube_gui)
+          2) CLI 와 같은 폴더 / 한 단계 위 폴더 / 그 하위 2단계
+          3) 시작 메뉴의 STM32CubeProgrammer 바로가기(.lnk)
+        """
+        ov = self._gui_override()
+        if ov:
+            return ov
+
+        cli = self.path or self.locate()
+        roots: List[str] = []
+        if cli:
+            d = os.path.dirname(cli)
+            roots += [d, os.path.dirname(d)]
+        for env in ("STM32CUBEPROGRAMMER_HOME", "STM32CUBEPROG_PATH"):
+            v = os.environ.get(env)
+            if v:
+                roots += [v, os.path.join(v, "bin")]
+        for root in list(roots):
+            for sub in ("bin", "STM32CubeProgrammer", os.path.join("bin", "STM32CubeProgrammer")):
+                roots.append(os.path.join(root, sub))
+
+        want = self.GUI_NAME.lower()
+        seen = set()
+        for root in roots:
+            if not root or root in seen or not os.path.isdir(root):
+                continue
+            seen.add(root)
+            # (a) 정확한 이름
+            for name in (self.GUI_NAME, "STM32CubeProgrammer"):
+                cand = os.path.join(root, name)
+                if os.path.isfile(cand):
+                    return cand
+            # (b) 폴더 안의 exe 중 이름에 cubeprogrammer 포함(CLI/도구 제외)
+            try:
+                for f in os.listdir(root):
+                    low = f.lower()
+                    if not low.endswith(".exe"):
+                        continue
+                    if "cubeprogrammer" in low and "cli" not in low and "sw" not in low:
+                        return os.path.join(root, f)
+            except Exception:
+                pass
+
+        # (c) 시작 메뉴 바로가기
+        if platform.system() == "Windows":
+            bases = [
+                os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
+                             "Microsoft", "Windows", "Start Menu", "Programs"),
+                os.path.join(os.environ.get("APPDATA", ""),
+                             "Microsoft", "Windows", "Start Menu", "Programs"),
+            ]
+            for base in bases:
+                if not base or not os.path.isdir(base):
                     continue
-                tail.append(line)
-                if len(tail) > 40:
-                    tail.pop(0)
-                low = line.lower()
+                for dirpath, dirnames, filenames in os.walk(base):
+                    if dirpath.count(os.sep) - base.count(os.sep) > 3:
+                        dirnames[:] = []
+                        continue
+                    for f in filenames:
+                        low = f.lower()
+                        if low.endswith(".lnk") and "cubeprogrammer" in low and "cli" not in low:
+                            return os.path.join(dirpath, f)
+        return None
 
-                if "erasing" in low:
-                    stage, pct = self.STEP_ERASE, max(pct, 15)
-                elif "download in progress" in low or "writing" in low:
-                    stage, pct = self.STEP_WRITE, max(pct, 35)
-                elif "file download complete" in low:
-                    stage, pct = self.STEP_VERIFY, 90
-                elif "verified" in low or "verification" in low:
-                    stage, pct = self.STEP_VERIFY, 95
-                elif "error" in low or "fail" in low:
-                    stage = "오류"
+    def open_gui(self) -> Tuple[bool, str]:
+        """STM32CubeProgrammer GUI 를 실행한다(기록은 사용자가 GUI 에서 수행).
 
-                m = re.search(r"(\d{1,3})\s*%", line)
-                if m:
-                    v = int(m.group(1))
-                    if 0 <= v <= 100:
-                        # 기록 구간을 35~90% 로 매핑
-                        pct = max(pct, 35 + int(v * 0.55))
-
-                on_step(stage, pct)
-
-        t = threading.Thread(target=pump, daemon=True)
-        t.start()
-
-        # 진행률이 안 올라와도 시간 기반으로 조금씩 채운다(90% 상한)
-        t0 = time.time()
-        while proc.poll() is None:
-            if should_cancel():
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                return False, "사용자 취소"
-            el = time.time() - t0
-            if pct < 90:
-                est = 5 + int(min(el, 40.0) / 40.0 * 85)
-                if est > pct:
-                    pct = est
-                    on_step(stage, pct)
-            time.sleep(0.3)
-
-        t.join(timeout=2.0)
-        rc = proc.returncode
-        log = "\n".join(tail)
-
-        if rc == 0 and ("file download complete" in log.lower() or "download complete" in log.lower()
-                        or "verified" in log.lower()):
-            on_step(self.STEP_DONE, 100)
-            return True, log
-        if rc == 0:
-            # 완료 문구를 못 봤지만 종료코드 0 → 조건부 성공으로 보고 재확인을 안내
-            on_step(self.STEP_DONE, 100)
-            return True, log + "\n(완료 문구 미검출 — 버전 확인으로 최종 판정)"
-        on_step("오류", pct)
-        return False, log or f"종료코드 {rc}"
+        [NO-FUSING 2026-11-30] 이 툴은 플래시 기록을 제공하지 않는다. 기록은
+        검증된 STM32CubeProgrammer GUI 에서 하고, 툴은 칩 정보 확인과 안내만 한다.
+        """
+        exe = self.find_gui()
+        if not exe:
+            return False, ("STM32CubeProgrammer GUI 실행 파일을 찾지 못했습니다.\n"
+                           "다음 화면에서 STM32CubeProgrammer.exe 를 직접 선택해 주십시오.\n"
+                           "(보통 ...\\STMicroelectronics\\STM32Cube\\STM32CubeProgrammer\\bin\\"
+                           "STM32CubeProgrammer.exe)")
+        try:
+            if platform.system() == "Windows":
+                if exe.lower().endswith(".lnk"):
+                    os.startfile(exe)   # type: ignore[attr-defined]
+                else:
+                    # CLI 는 자기 폴더의 DLL 을 찾으므로 작업 폴더를 exe 위치로 둔다.
+                    subprocess.Popen([exe], cwd=os.path.dirname(exe) or None,
+                                     close_fds=True,
+                                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+            else:
+                subprocess.Popen([exe], **self.run_kwargs())
+            return True, exe
+        except Exception as e:
+            return False, f"GUI 실행 실패: {e}"
 
 
 # ──────────────────────────────────────────────────────────────
@@ -949,7 +1197,7 @@ class FieldToolApp(tk.Tk):
         ("3", "상태 확인", "현재 설정값과 배터리를 읽습니다"),
         ("4", "설정 변경", "검침·보고 주기 등을 수정합니다"),
         ("5", "공장 초기화", "필요한 경우에만 실행합니다"),
-        ("6", "펌웨어 업데이트", "새 펌웨어를 기록합니다"),
+        ("6", "펌웨어 업데이트", "STM32CubeProgrammer 로 기록합니다"),
     ]
 
     BUSY_SPIN = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
@@ -974,6 +1222,12 @@ class FieldToolApp(tk.Tk):
         self._combo_vars: dict = {}
         self._spinner_i = 0
         self._busy_text = ""
+        self._close_pending = False
+        # 장치를 BOOT0 로 넘겨 포트를 닫아 둔 상태인지 (칩 정보 읽기 직후)
+        self._fw_ready = False
+        # [JOB-GEN 2026-11-30] 작업 세대. 포트를 닫거나 새 작업을 시작하면 증가시켜
+        # 이전 작업 스레드의 결과가 뒤늦게 도착해도 무시한다.
+        self._job_gen = 0
         self.prog = None
         self.btn_close_port = None
         self.lbl_busy = None
@@ -1020,7 +1274,14 @@ class FieldToolApp(tk.Tk):
         self.after(80, self._poll_queue)
 
     def _boot_programmer(self):
+        # [FAST-BOOT 2026-11-30] CubeProgrammer 탐색은 실행 직후가 아니라
+        # 6단계(펌웨어 업데이트)에서 필요할 때 한다. 여기서는 이미 저장된
+        # 경로만 즉시 물려준다(없으면 prog.path=None 으로 두고 넘어간다).
         self.prog = ProgrammerCli()
+        cached = self.prog._load_override()
+        if cached:
+            self.prog.path = cached
+            self.prog._cache = cached
 
     def _finish_boot(self):
         if self._splash is not None:
@@ -1266,7 +1527,11 @@ class FieldToolApp(tk.Tk):
                            "삐 소리가 나면 자동으로 진입하며, 순서를 맞출 필요가 없습니다.",
                  bg="#fdf6ea", fg=C_TEXT, font=ui_font(10), justify="center").pack(padx=16, pady=(0, 14))
 
-        self.btn_enter = ttk.Button(f, text="장치 진입 대기 시작", style="Accent.TButton",
+        # [ONE-BUTTON 2026-11-30] "장치 진입 대기" 와 "부팅창 포착" 은 하는 일이 같다
+        # (250ms 간격으로 WLWT 를 계속 보내며 응답을 기다린다). 차이는 길이(90초/20초)와
+        # 진단 로그뿐이어서 버튼을 하나로 합쳤다. 진단 정보(수신 바이트/hex)는
+        # 기다리는 동안과 실패 시 로그에 그대로 남는다.
+        self.btn_enter = ttk.Button(f, text="장치 진입 대기 시작 (90초)", style="Accent.TButton",
                                     command=self._do_enter)
         self.btn_enter.pack(anchor="w", padx=26, pady=(18, 0))
 
@@ -1354,40 +1619,62 @@ class FieldToolApp(tk.Tk):
     def _build_step_fw(self, f):
         self._card_header(f, 5)
 
-        row = tk.Frame(f, bg=C_WHITE)
-        row.pack(fill="x", padx=26, pady=(14, 0))
-        tk.Label(row, text="펌웨어 파일", bg=C_WHITE, fg=C_TEXT,
-                 font=ui_font(10, True)).pack(side="left")
-        self.lbl_fwfile = tk.Label(row, text="선택 안 됨", bg=C_WHITE, fg=C_MUTED,
-                                   font=ui_font(9))
-        self.lbl_fwfile.pack(side="left", padx=12)
-        ttk.Button(row, text="찾아보기", style="Big.TButton",
-                   command=self._pick_fw).pack(side="right")
+        tk.Label(f, text="이 툴은 펌웨어 기록(fusing)을 제공하지 않습니다. "
+                         "기록은 STM32CubeProgrammer 로 하십시오.",
+                 bg=C_WHITE, fg=C_TEXT, font=ui_font(10, True),
+                 wraplength=780, justify="left", anchor="w").pack(
+            fill="x", padx=26, pady=(14, 6))
 
-        clirow = tk.Frame(f, bg=C_WHITE)
-        clirow.pack(fill="x", padx=26, pady=(10, 0))
-        ttk.Button(clirow, text="다시 찾기", style="Big.TButton",
-                   command=lambda: self._check_cli(force=True)).pack(side="left")
-        ttk.Button(clirow, text="경로 직접 지정", style="Big.TButton",
-                   command=self._pick_cli).pack(side="left", padx=8)
-        ttk.Button(clirow, text="탐색 내역", style="Big.TButton",
-                   command=self._show_cli_diag).pack(side="left")
+        self.lbl_chip = tk.Label(f, text="칩 정보: 아직 읽지 않음 — 아래 [칩 정보 읽기] 를 누르십시오",
+                                 bg=C_WHITE, fg=C_MUTED, font=ui_font(10, True),
+                                 wraplength=780, justify="left", anchor="w")
+        self.lbl_chip.pack(fill="x", padx=26, pady=(0, 10))
+
+        btnrow = tk.Frame(f, bg=C_WHITE)
+        btnrow.pack(anchor="w", padx=26, pady=(0, 10))
+        self.btn_chip = ttk.Button(btnrow, text="칩 정보 읽기", style="Accent.TButton",
+                                   command=self._do_chip_info)
+        self.btn_chip.pack(side="left")
+        self.btn_cube = ttk.Button(btnrow, text="STM32CubeProgrammer 열기", style="Big.TButton",
+                                   command=self._do_open_cube)
+        self.btn_cube.pack(side="left", padx=(10, 0))
+        ttk.Button(btnrow, text="경로 직접 지정", style="Big.TButton",
+                   command=self._pick_cli).pack(side="left", padx=(10, 0))
+        ttk.Button(btnrow, text="탐색 내역", style="Big.TButton",
+                   command=self._show_cli_diag).pack(side="left", padx=(10, 0))
 
         self.lbl_cli = tk.Label(f, text="", bg=C_WHITE, fg=C_MUTED, font=ui_font(9),
-                                wraplength=760, justify="left", anchor="w")
-        self.lbl_cli.pack(fill="x", padx=26, pady=(8, 0))
+                                wraplength=780, justify="left", anchor="w")
+        self.lbl_cli.pack(fill="x", padx=26, pady=(0, 10))
 
-        tk.Frame(f, bg=C_LINE, height=1).pack(fill="x", padx=26, pady=(16, 0))
-
-        self.lbl_fwstep = tk.Label(f, text="대기 — 파일을 선택하고 시작을 누르십시오",
-                                   bg=C_WHITE, fg=C_NAVY, font=ui_font(12, True))
-        self.lbl_fwstep.pack(anchor="w", padx=26, pady=(14, 6))
-        self.pb = ttk.Progressbar(f, mode="determinate", maximum=100)
-        self.pb.pack(fill="x", padx=26, pady=(2, 14))
-
-        self.btn_flash = ttk.Button(f, text="펌웨어 업데이트 시작", style="Accent.TButton",
-                                    command=self._do_flash)
-        self.btn_flash.pack(anchor="w", padx=26, pady=(0, 16))
+        guide = tk.Frame(f, bg="#f4f7fb", highlightthickness=1,
+                         highlightbackground=C_LINE)
+        guide.pack(fill="x", padx=26, pady=(0, 12))
+        tk.Label(guide, text="기록 절차 (STM32CubeProgrammer)", bg="#f4f7fb", fg=C_NAVY,
+                 font=ui_font(10, True), anchor="w").pack(fill="x", padx=14, pady=(10, 4))
+        steps = (
+            "1. 이 화면에서 [칩 정보 읽기] — 장치를 부트로더로 넘기고 칩/RDP 를 확인합니다.",
+            "2. [STM32CubeProgrammer 열기] 로 GUI 실행 → UART 선택 → "
+            "Port: COM4 / Baudrate: 115200 / Parity: Even / Data: 8 / Stop: 1",
+            "3. 필요하면 [Full chip erase] → [Open file] 로 .hex 선택 → "
+            "[Download] → [Verify]",
+            "4. 전원을 재인가하거나 자석으로 리셋한 뒤, 2단계에서 다시 진입하고 "
+            "3단계에서 fw_ver 를 확인합니다.",
+        )
+        for line in steps:
+            tk.Label(guide, text=line, bg="#f4f7fb", fg=C_TEXT, font=ui_font(9),
+                     wraplength=750, justify="left", anchor="w").pack(
+                fill="x", padx=14, pady=1)
+        tk.Label(guide, text="CLI 예시 (복사해서 사용)",
+                 bg="#f4f7fb", fg=C_MUTED, font=ui_font(8), anchor="w").pack(
+            fill="x", padx=14, pady=(8, 2))
+        self.txt_cmd = tk.Text(guide, height=2, bg="#0f1d33", fg="#d7e3f5",
+                               font=("Consolas", 8), relief="flat", wrap="word",
+                               insertbackground="#d7e3f5")
+        self.txt_cmd.pack(fill="x", padx=14, pady=(0, 12))
+        self.txt_cmd.insert("1.0",
+                            r'"<CubeProgrammer>\bin\STM32_Programmer_CLI.exe" -c port=COM4 br=115200 '
+                            "-w firmware.hex 0x08000000 -v -rst")
 
         self._check_cli()
 
@@ -1487,22 +1774,41 @@ class FieldToolApp(tk.Tk):
         self.logbox.configure(state="disabled")
 
     # ── 비동기 실행 ──────────────────────────────────────
-    def _run_async(self, fn, done: Optional[Callable] = None, label: str = "장치 응답 대기 중"):
+    def _run_async(self, fn, done: Optional[Callable] = None,
+                   label: str = "장치 응답 대기 중", watchdog_sec: float = 45.0):
         if self._busy:
             messagebox.showwarning(APP_TITLE, "이전 작업이 진행 중입니다.")
             return
         self._busy = True
+        self._job_gen += 1
+        gen = self._job_gen
         self.config(cursor="watch")
         self._set_busy_ui(True, label)
 
         def worker():
+            # [JOB-ALWAYS-REPORT] 어떤 경우에도 큐에 결과를 넣는다.
+            # 종전에는 fn() 안에서 예외가 나면 아무 통보도 없이 스레드가 죽고
+            # _busy 가 영원히 True 로 남아 "부팅창 포착 중" 표시가 계속 떠 있었다.
             try:
                 res = fn()
-                self.q.put(("ok", res, done))
-            except Exception as e:  # noqa: BLE001
-                self.q.put(("err", e, done))
+                self.q.put(("ok", res, done, gen))
+            except BaseException as e:  # noqa: BLE001
+                self.q.put(("err", e, done, gen))
 
         threading.Thread(target=worker, daemon=True).start()
+
+        def watchdog():
+            if self._busy and (self._job_gen == gen):
+                self._job_gen += 1
+                self._busy = False
+                try:
+                    self.config(cursor="")
+                except Exception:
+                    pass
+                self._set_busy_ui(False)
+                self.log(f"작업 응답 없음 — {watchdog_sec:.0f}초 후 강제 해제했습니다.")
+        if watchdog_sec and watchdog_sec > 0:
+            self.after(int(watchdog_sec * 1000), watchdog)
 
     def _th_log(self, msg: str):
         """작업 스레드 → UI 스레드 로그 전달. Tk 를 직접 건드리지 않는다."""
@@ -1525,41 +1831,72 @@ class FieldToolApp(tk.Tk):
             except Exception:
                 pass
             return
+        if payload[0] == "erase":
+            _tag, text = payload
+            try:
+                self.lbl_erase.configure(text=text, fg=C_MUTED)
+            except Exception:
+                pass
+            return
         if payload[0] == "ports":
             _tag, ports = payload
             self._apply_ports(ports)
             return
-        if payload[0] == "fwstep":
-            _tag, stage, pct = payload
-            self.pb.configure(value=pct)
-            self.lbl_fwstep.configure(text=f"{stage}  {pct}%", fg=C_NAVY)
-            if pct >= 100:
-                self.lbl_fwstep.configure(fg=C_OK)
-
     def _poll_queue(self):
+        # [POLL-ROBUST 2026-11-30] 항목 하나에서 예외가 나도 큐 감시를 멈추지 않는다.
+        # 종전에는 done() 이 예외를 던지면 after 재등록에 도달하지 못해, 그 뒤로는
+        # 어떤 작업 결과도 화면에 반영되지 않았다(증상: 다음 단계로 넘어가지 않음).
         try:
             while True:
-                kind, payload, done = self.q.get_nowait()
-                if kind == "ui":
-                    self._handle_ui_event(payload)
-                    continue          # UI 이벤트는 busy 상태를 건드리지 않는다
-                self._busy = False
-                self.config(cursor="")
-                self._set_busy_ui(False)
-                if kind == "ok":
-                    if done:
-                        done(payload)
-                else:
-                    self.log(f"오류: {payload}")
-                    messagebox.showerror(APP_TITLE, str(payload))
-                    if done:
-                        try:
-                            done(None)
-                        except Exception:
-                            pass
-        except queue.Empty:
-            pass
-        self.after(80, self._poll_queue)
+                try:
+                    item = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._dispatch_queue_item(item)
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"내부 처리 오류: {e}")
+        finally:
+            self.after(80, self._poll_queue)
+
+    def _dispatch_queue_item(self, item):
+        # [QUEUE-SHAPE 2026-11-30] 큐에는 길이 2/3/4 항목이 섞여 들어온다.
+        # 종전에는 길이 2 항목(진입 대기 진행 표시)을 4개로 풀려다 ValueError 가 났고,
+        # 그 예외가 _poll_queue 밖으로 튀어 after() 재등록에 도달하지 못했다.
+        # 결과: 매직을 보내는 순간 큐 감시가 죽어, 장치가 응답해도 화면이 전혀
+        # 갱신되지 않고 다음 단계로 넘어가지 않았다(실측 17:03:55 화면 정지).
+        item = tuple(item)
+        if len(item) == 4:
+            kind, payload, done, gen = item
+        elif len(item) == 3:
+            kind, payload, done = item
+            gen = self._job_gen
+        else:
+            kind, payload = item[0], item[1]
+            done, gen = None, self._job_gen
+
+        if kind == "ui":
+            self._handle_ui_event(payload)
+            return                # UI 이벤트는 busy 상태를 건드리지 않는다
+        if gen != self._job_gen:
+            return                # 무효화된 작업의 늦은 결과
+        self._busy = False
+        self.config(cursor="")
+        self._set_busy_ui(False)
+        if kind == "ok":
+            if done:
+                done(payload)
+        elif isinstance(payload, Cancelled):
+            # 사용자가 스스로 중지한 경우 — 오류 대화상자를 띄우지 않는다.
+            self.log("작업을 중지했습니다.")
+        else:
+            self.log(f"오류: {payload}")
+            messagebox.showerror(APP_TITLE, str(payload))
+            if done:
+                try:
+                    done(None)
+                except Exception:
+                    pass
 
     # ── STEP1 동작 ───────────────────────────────────────
     def _refresh_ports(self):
@@ -1614,9 +1951,41 @@ class FieldToolApp(tk.Tk):
             pass
 
     def _close_port(self):
+        """포트 닫기. 진행 중인 대기(장치 진입 90초 등)가 있으면 먼저 취소하고 닫는다.
+
+        종전에는 _busy 이면 경고만 띄우고 닫지 못했다. 그런데 "장치 진입 대기" 는
+        최대 90초 동안 _busy 를 잡고 있어서, 정작 포트를 넘겨야 할 상황
+        (Tera Term / CubeProgrammer 로 전환)에서 버튼이 무용지물이었다(실측 16:03).
+        """
         if self._busy:
-            messagebox.showwarning(APP_TITLE, "진행 중인 작업이 끝난 뒤에 닫으십시오.")
+            self._close_pending = True
+            ev = getattr(self, "_enter_cancel", None)
+            if ev is not None:
+                ev.set()
+            self.log("진행 중인 작업을 중지하고 포트를 닫습니다…")
+            self._wait_then_close(0)
             return
+        self._do_close_port()
+
+    def _wait_then_close(self, tries: int):
+        # 취소는 최대 50ms 안에 반영된다. 넉넉히 3초까지 기다린 뒤 강제로 닫는다.
+        if self._busy and tries < 30:
+            self.after(100, lambda: self._wait_then_close(tries + 1))
+            return
+        self._close_pending = False
+        self._do_close_port()
+
+    def _do_close_port(self):
+        # [BUSY-CLEAR 2026-11-30] 어떤 경로로 들어와도 "장치 응답 대기 중" 표시가
+        # 남지 않도록 여기서 무조건 해제한다. 종전에는 취소 이벤트가 반영되지 않는
+        # 경우(작업 스레드가 이미 예외로 끝난 뒤 등) 스피너 텍스트가 계속 남았다.
+        self._job_gen += 1        # 진행 중 작업의 결과를 무효화
+        self._busy = False
+        self._set_busy_ui(False)
+        try:
+            self.config(cursor="")
+        except Exception:
+            pass
         port = self.state_.port or (self.link.port or "")
         try:
             self.link.exit_session()
@@ -1630,6 +1999,28 @@ class FieldToolApp(tk.Tk):
         self._set_port_state(False)
         self.log(f"포트를 닫았습니다: {port}" if port else "포트를 닫았습니다.")
 
+    def _release_port_for_cube(self) -> bool:
+        """COM 포트를 완전히 놓아준다 (CubeProgrammer 가 쓸 수 있게).
+
+        [PORT-EXCLUSIVE 2026-11-30] Windows 의 COM 포트는 한 프로세스만 열 수 있다.
+        이 툴이 COM4 를 잡고 있으면 STM32CubeProgrammer 는 접속 단계에서
+        "Unable to open port" / "No STM32 device" 로 실패한다.
+        그래서 GUI 를 띄우거나 부트로더로 넘기기 전에 반드시 닫고, 헤더 표시도
+        실제 상태(닫힘)로 바꾼다. 종전에는 실제로는 닫혔는데 화면에
+        "COM4 연결됨" 이 남아 포트가 살아 있는 것으로 오해할 수 있었다.
+        """
+        if not self.link.is_open:
+            self._set_port_state(False)
+            return True
+        try:
+            self.link.stop_keepalive()
+            self.link.close()
+        except Exception:
+            pass
+        self._set_port_state(False)
+        self.log("포트를 놓았습니다 — STM32CubeProgrammer 가 COM 포트를 사용할 수 있습니다.")
+        return True
+
     def _open_port(self):
         try:
             port = self._selected_port()
@@ -1640,6 +2031,7 @@ class FieldToolApp(tk.Tk):
             self.link.open(port, CLI_BAUD, "N")
             self.state_.port = port
             self._set_port_state(True, f"\u25cf  {port} 열림 (대기)", "#ffd166")
+            self._fw_ready = False
             self.log("포트를 열었습니다. 다음 단계에서 자석으로 장치를 진입시키십시오.")
             self._show_step(1)
         except LinkError as e:
@@ -1650,6 +2042,20 @@ class FieldToolApp(tk.Tk):
         if not self.link.is_open:
             messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 여십시오.")
             return
+        # [BUSY-STALE 2026-11-30] 앞선 작업(부팅 시 파이썬 확인 등)이 _busy 를 잡은 채
+        # 남아 있으면 _run_async 가 경고만 띄우고 즉시 반환한다. 그러면 버튼 문구만
+        # "대기 중지" 로 바뀌고 실제 대기는 시작되지 않아 영원히 다음 단계로 넘어가지
+        # 않는다(실측 17:03:55: 대기 표시가 90초 초기 문구에서 한 번도 갱신되지 않음).
+        if self._busy:
+            self._job_gen += 1
+            self._busy = False
+            try:
+                self.config(cursor="")
+                self._set_busy_ui(False)
+            except Exception:
+                pass
+            self.log("앞서 남아 있던 작업 표시를 정리했습니다.")
+        self._enter_last_log = -1
         self.state_.entered = False
         self._enter_cancel = threading.Event()
         self.btn_enter.configure(text="대기 중지", command=self._cancel_enter)
@@ -1659,20 +2065,36 @@ class FieldToolApp(tk.Tk):
 
         def job():
             def prog(elapsed, last):
-                self.q.put(("ui", ("enter", f"대기 {elapsed:.0f}s — "
-                                            f"자석으로 리셋하십시오 "
-                                            f"(마지막 수신: {last or '없음'})")))
+                self.q.put(("ui", ("enter", f"대기 {elapsed:.0f}s — 자석으로 리셋하십시오  "
+                                            f"[수신 {self.link.rx_bytes}B] "
+                                            f"{last or '없음'}")))
+                # 5초마다 로그에 남겨, 대기가 실제로 돌고 있는지 화면에서 바로 보이게 한다.
+                slot = int(elapsed) // 5
+                if slot != getattr(self, "_enter_last_log", -1):
+                    self._enter_last_log = slot
+                    self._th_log(f"진입 대기 {elapsed:.0f}s — 수신 {self.link.rx_bytes}B"
+                                 + (f", 마지막: {last}" if last else " (장치 무응답)"))
             self.link.wait_magic(ENTER_WAIT_SEC, prog, self._enter_cancel)
             return True
 
-        def done(_):
+        def done(res):
+            if not res:
+                # 취소/타임아웃 — 성공으로 표시하지 않는다.
+                self.state_.entered = False
+                self.btn_enter.configure(text="장치 진입 대기 시작", command=self._do_enter)
+                self.lbl_enter.configure(text="대기 종료 — 장치가 응답하지 않았습니다", fg=C_WARN)
+                return
             self.state_.entered = True
+            self.link.start_keepalive(self._th_log)
             self.btn_enter.configure(text="장치 진입 대기 시작", command=self._do_enter)
             self.lbl_enter.configure(text="✓ 장치 진입 성공 — 유지보수 모드", fg=C_OK)
             self._set_port_state(True, f"\u25cf  {self.state_.port} 연결됨", "#8ce99a")
             self._show_step(2)
 
-        self._run_async(job, done)
+        # [WATCHDOG-VS-WAIT 2026-11-30] 기본 워치독은 45초인데 대기는 90초다.
+        # 45초에 워치독이 _job_gen 을 올려버리면, 60초에 장치가 응답해도 결과가
+        # "무효화된 작업" 으로 버려져 다음 단계로 넘어가지 않는다.
+        self._run_async(job, done, watchdog_sec=ENTER_WAIT_SEC + 30.0)
 
     def _cancel_enter(self):
         if getattr(self, "_enter_cancel", None) is not None:
@@ -1774,115 +2196,95 @@ class FieldToolApp(tk.Tk):
         self.log(f"초기화 요청: {scope}")
 
         def job():
-            self.link.erase(scope)
+            def prog(elapsed):
+                self.q.put(("ui", ("erase", f"초기화 중… {elapsed:.0f}초 "
+                                            f"(장치가 플래시를 소거하는 중)")))
+                slot = int(elapsed) // 5
+                if slot != getattr(self, "_erase_last_log", -1):
+                    self._erase_last_log = slot
+                    self._th_log(f"소거 진행 {elapsed:.0f}초 — 장치 응답 대기 중")
+            self._erase_last_log = -1
+            self.link.erase(scope, progress=prog)
             return True
 
         def done(_):
             self.lbl_erase.configure(text=f"✓ {label} 완료", fg=C_OK)
             self.log(f"{label} 완료. 전원을 재인가하거나 자석으로 리셋하십시오.")
 
-        self._run_async(job, done)
+        # 소거는 CFG 14초, ALL 은 그 이상 걸린다. 기본 워치독(45초)은 너무 짧다.
+        self._run_async(job, done, watchdog_sec=240.0)
 
     # ── STEP6 동작 ───────────────────────────────────────
-    def _pick_fw(self):
-        p = filedialog.askopenfilename(
-            title="펌웨어 파일 선택",
-            filetypes=[("펌웨어", "*.bin *.hex"), ("모든 파일", "*.*")])
-        if p:
-            self.state_.fw_path = p
-            size = os.path.getsize(p)
-            self.lbl_fwfile.configure(text=f"{os.path.basename(p)}  ({size:,} bytes)", fg=C_TEXT)
-            self.log(f"펌웨어 파일 선택: {p}")
+    def _do_open_cube(self):
+        # GUI 가 COM4 를 열 수 있도록 먼저 포트를 놓는다.
+        if self.link.is_open:
+            self._release_port_for_cube()
+        if not self.prog.find_gui():
+            path = filedialog.askopenfilename(
+                title="STM32CubeProgrammer.exe 선택",
+                initialdir=r"C:\Program Files\STMicroelectronics" if platform.system() == "Windows"
+                else os.path.expanduser("~"),
+                filetypes=[("STM32CubeProgrammer", "STM32CubeProgrammer.exe"),
+                           ("바로 가기", "*.lnk"), ("실행 파일", "*.exe"),
+                           ("모든 파일", "*.*")])
+            if not path:
+                return
+            self.prog.set_gui_override(path)
+            self.log(f"GUI 경로 지정: {path}")
+        ok, msg = self.prog.open_gui()
+        if ok:
+            self.log(f"STM32CubeProgrammer 를 실행했습니다: {msg}")
+            self.log("이 툴은 COM4 를 놓았습니다. GUI 작업이 끝나면 1단계에서 포트를 다시 열고 "
+                     "2단계에서 자석으로 재진입하십시오.")
+            self.log("GUI 에서 UART / COM4 / 115200 / Parity Even 으로 접속한 뒤 "
+                     "Open file → Download → Verify 순으로 진행하십시오.")
+        else:
+            messagebox.showwarning(APP_TITLE, msg)
 
-    def _fw_step(self, stage: str, pct: int):
-        self.q.put(("ui", ("fwstep", stage, pct), None))
-
-    def _do_flash(self):
-        if not self.state_.fw_path:
-            messagebox.showwarning(APP_TITLE, "펌웨어 파일을 먼저 선택하십시오.")
-            return
+    def _do_chip_info(self):
         if not self.link.is_open:
-            messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 여십시오.")
+            messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 열고 장치를 FW 모드로 두십시오.")
             return
         if not self.prog.locate():
-            messagebox.showerror(APP_TITLE,
-                                 "STM32CubeProgrammer 를 찾을 수 없습니다.\n"
-                                 "ST 공식 사이트에서 설치한 뒤 다시 시도하십시오.")
+            messagebox.showerror(APP_TITLE, "STM32CubeProgrammer 를 찾을 수 없습니다.")
             return
-
-        batt = self.state_.config.get("batt_mv")
-        if batt:
-            try:
-                if float(batt) < BATT_LOW_MV:
-                    if not messagebox.askyesno(APP_TITLE,
-                                               f"배터리 전압이 {float(batt) / 1000.0:.2f} V 로 낮습니다.\n"
-                                               "업데이트 도중 전원이 끊기면 위험합니다.\n\n"
-                                               "그래도 진행하시겠습니까?"):
-                        return
-            except Exception:
-                pass
-
-        if not messagebox.askyesno(APP_TITLE,
-                                   "단말기를 BOOT0 상태로 리셋하고 펌웨어를 기록합니다.\n"
-                                   "약 1분 소요됩니다. 케이블을 분리하지 마십시오.\n\n"
-                                   "시작하시겠습니까?"):
-            return
-
         port = self.state_.port
+        self.lbl_chip.configure(text="칩 정보를 읽는 중…", fg=C_MUTED)
 
         def job():
-            # 1) 장치를 펌웨어 모드로
-            self._fw_step("장치 재시작 중 (BOOT0)", 2)
-            self.link.enter_fw_mode()
-            self.link.close()
-            time.sleep(1.6)   # C6 홀드 구간 → 부트로더 대기
+            if self.link.is_open:
+                self.link.enter_fw_mode()
+                self.link.close()
+                time.sleep(1.6)
+            res = self.prog.read_info(port)
+            self._fw_ready = True      # 부트로더 상태 · 포트 닫힘
+            return res
 
-            # 2) CLI 로 기록
-            ok, log = self.prog.flash(
-                port=port,
-                filename=self.state_.fw_path,
-                on_step=self._fw_step,
-                should_cancel=lambda: self._cancel,
-            )
-            if not ok:
-                raise LinkError(f"펌웨어 기록 실패\n\n{log[-800:]}")
-            return True
-
-        def done(_):
-            self.lbl_fwstep.configure(text="✓ 기록 완료 — 버전 확인 중", fg=C_OK)
-            self.log("펌웨어 기록 완료. 장치가 재부팅되면 버전을 확인합니다.")
-            self.after(2500, self._verify_after_flash)
-
-        self._run_async(job, done)
-
-    def _verify_after_flash(self):
-        try:
-            self.link.open(self.state_.port, CLI_BAUD, "N")
-            self._set_port_state(True, f"\u25cf  {self.state_.port} 열림 (버전 확인)", "#ffd166")
-        except Exception as e:
-            self._set_port_state(False)
-            self.lbl_fwstep.configure(
-                text="기록은 완료됐으나 자동 확인 실패 — 자석으로 다시 진입해 3단계에서 확인하십시오.",
-                fg=C_WARN)
-            self.log(f"재접속 실패: {e}")
-            return
-
-        def job():
-            self.link.handshake(attempts=2)
-            return self.link.get_config()
-
-        def done(cfg):
-            if not cfg:
+        def done(res):
+            if not res:
+                self.lbl_chip.configure(text="칩 정보를 읽지 못했습니다", fg=C_WARN)
                 return
-            ver = cfg.get("fw_ver", "?")
-            self.lbl_fwstep.configure(text=f"✓ 업데이트 완료 — 현재 버전 {ver}", fg=C_OK)
-            self.log(f"버전 확인: {ver}")
-            self.state_.config = dict(cfg)
-            self._fill_tree(cfg)
-            messagebox.showinfo(APP_TITLE, f"업데이트가 완료되었습니다.\n현재 버전: {ver}\n\n"
-                                           "케이블을 분리하고 자석으로 리셋하십시오.")
+            ok, log, info = res
+            if not ok and not info:
+                self.lbl_chip.configure(text=f"칩 정보를 읽지 못했습니다 — {log[:160]}", fg=C_WARN)
+                return
+            name = info.get("device name") or info.get("device type") or "?"
+            rdp = info.get("rdp level") or info.get("rdp") or "?"
+            fsz = info.get("flash size") or "?"
+            self.lbl_chip.configure(
+                text=f"칩 정보: {name} · Flash {fsz} · RDP level {rdp}", fg=C_OK)
+            self.log(f"칩 정보: {name} / Flash {fsz} / RDP {rdp} "
+                     f"(chip id {info.get('chip id', '?')})")
+            if str(rdp).strip() in ("1", "0x1", "0x01"):
+                self.log("주의: RDP level 1 — 읽기 보호가 걸려 있습니다. "
+                         "STM32CubeProgrammer GUI 에서 [Full chip erase] 로 해제하십시오.")
+            self.log("이제 [STM32CubeProgrammer 열기] 로 GUI 에서 기록하십시오. "
+                     "기록 후 전원 재인가 → 2단계 재진입 → 3단계에서 버전 확인.")
 
-        self._run_async(job, done)
+        # 부트로더로 넘기며 포트를 닫았으므로 화면 표시도 닫힘으로 맞춘다.
+        self._set_port_state(False)
+        self.log("포트를 놓았습니다 — 이제 STM32CubeProgrammer 가 COM4 를 열 수 있습니다.")
+        self._run_async(job, done, watchdog_sec=120.0)
 
     # ── 종료 ─────────────────────────────────────────────
     def _on_close(self):
