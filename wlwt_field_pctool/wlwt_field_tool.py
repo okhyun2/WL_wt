@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 # ──────────────────────────────────────────────────────────────
 # 통신 규격 (펌웨어와 합의된 값)
@@ -186,6 +186,10 @@ class WlwtLink:
         self.ser = None
         self.port = None
         self.parity = "N"
+        # [EXIT-GUARD 2026-11-30] 장치가 WLWT-READY 로 응답한 적이 있는지.
+        # 세션이 없는데 EXIT 를 115200 으로 보내면, 1200bps 로 복원된 계량기 회선에
+        # 프레이밍 오류 잡음을 흘린다. 응답을 받은 경우에만 EXIT 를 보낸다.
+        self.ready_seen = False
 
     # ── 가용성 ───────────────────────────────────────────
     @staticmethod
@@ -228,6 +232,7 @@ class WlwtLink:
             raise LinkError(f"포트를 열 수 없습니다: {port}\n{e}")
         self.port = port
         self.parity = parity
+        self.ready_seen = False
         self._log(f"포트 열림: {port} @ {baud} 8{parity}1")
 
     def close(self) -> None:
@@ -237,6 +242,7 @@ class WlwtLink:
             except Exception:
                 pass
             self.ser = None
+        self.ready_seen = False
 
     @property
     def is_open(self) -> bool:
@@ -310,6 +316,7 @@ class WlwtLink:
             if line is not None:
                 last = line
                 if MAGIC_ACK in line:
+                    self.ready_seen = True
                     self._log(f"장치 응답 확인: {line}")
                     return
                 if n <= 6:
@@ -418,12 +425,17 @@ class WlwtLink:
             raise ProtocolError("장치가 펌웨어 모드 진입을 확인하지 않았습니다.")
 
     def exit_session(self) -> None:
+        # [EXIT-GUARD] 장치가 응답한 적이 없으면 세션이 열려 있지 않다.
+        # 이때 EXIT 를 보내면 1200bps 로 복원된 계량기 회선에 잡음이 들어간다.
+        if not self.ready_seen:
+            return
         try:
             self.drain()
             self._write(b"EXIT\r\n")
             self._readline(1.0)
         except Exception:
             pass
+        self.ready_seen = False
 
 
 # ──────────────────────────────────────────────────────────────
