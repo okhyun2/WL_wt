@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.1"
 
 # ──────────────────────────────────────────────────────────────
 # 통신 규격 (펌웨어와 합의된 값)
@@ -130,6 +130,7 @@ MAGIC_ACK = "WLWT-READY"
 ENTER_WAIT_SEC = 90.0        # 진입 대기 시간 (매직 재전송)
 FW_BYE = "WLWT-FW"
 ENTRY_WINDOW_SEC = 3        # 펌웨어 진입 창 (피에조 울린 시점부터)
+RETRY_INTERVAL = 0.25       # 매직 재전송 간격 (s)
 
 # config 키 정의: (키, 표시이름, 단위, 편집가능, 허용값 or None)
 # 배터리 저전압 경고 임계 (펌웨어 batt_mv 는 mV 정수)
@@ -289,33 +290,51 @@ class WlwtLink:
 
         펌웨어의 진입창은 알림음 직후 3초뿐이라, 한 번만 보내면 타이밍을
         맞추기 어렵다. 창이 열릴 때까지 반복 전송해 타이밍 의존을 없앤다.
+
+        전송 간격은 next_tx 로 절대 시각을 관리한다. 종전에는 "t_end 까지 읽기"
+        루프였는데, 응답이 오면 그 루프를 빠져나가 간격을 건너뛰었다. 장치가
+        계속 데이터를 보내는 상황(깨진 매직 반복)에서 포트가 폭주했고,
+        실측 2초에 4만 프레임까지 올라가 장치 RX 버퍼를 넘칠 수 있었다.
         """
         t0 = time.time()
         last = ""
         n = 0
+        next_tx = t0
+
         while (time.time() - t0) < deadline_sec:
             if cancel is not None and cancel.is_set():
                 raise LinkError("사용자가 진입 대기를 중지했습니다.")
-            self.drain()
-            self._write(MAGIC_FRAME)
-            n += 1
-            t_end = time.time() + 0.25
-            while time.time() < t_end:
-                line = self._readline(0.05)
-                if line is None:
-                    continue
+
+            # 대기 중에도 계속 읽는다(응답을 놓치지 않기 위함).
+            line = self._readline(0.05)
+            if line is not None:
                 last = line
                 if MAGIC_ACK in line:
                     self._log(f"장치 응답 확인: {line}")
                     return
-                # 매직이 아닌 응답 = 세션은 열려 있다. 바로 다시 보내 ACK 를 받아낸다.
                 if n <= 6:
                     self._log(f"수신(매직 아님): {line}")
-                self.drain()
-                self._write(MAGIC_FRAME)
-                n += 1
-            if progress is not None and (n % 4) == 0:
-                progress(time.time() - t0, last)
+
+            now = time.time()
+            if now < next_tx:
+                continue
+
+            self.drain()
+            self._write(MAGIC_FRAME)
+            n += 1
+            next_tx = now + RETRY_INTERVAL
+
+            # [TX-HEARTBEAT] 송신이 살아 있음을 주기적으로 남긴다.
+            # "PC 는 계속 보내는데 장치 무응답" 과 "PC 송신이 죽었다" 를 구분하기 위함.
+            if (n % 4) == 0:
+                self._log(f"프레임 {n}회 전송 ({time.time() - t0:.1f}s) — "
+                          f"마지막 수신: {last or '없음'}")
+                if progress is not None:
+                    try:
+                        progress(time.time() - t0, last)
+                    except Exception:
+                        pass
+
         raise LinkError(
             "장치가 응답하지 않습니다 (" + f"{deadline_sec:.0f}초 동안 매직 재전송).\n\n"
             "확인 사항:\n"
