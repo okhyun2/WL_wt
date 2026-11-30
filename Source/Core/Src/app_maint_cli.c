@@ -694,6 +694,17 @@ static void McliEnterBootloader(void)
  * ============================================================ */
 static void McliProcessLine(void)
 {
+    /* [MCLI-HANDSHAKE-IDEMPOTENT 2026-11-30] PC 도구는 WLWT 프레임을 반복 전송한다.
+     * 세션 중에도 매직 프레임이 오면 응답을 다시 보내 핸드셰이크를 멱등하게 만든다.
+     * 종전에는 세션 개방 시 "1회만" WLWT-READY 를 보냈고, PC 가 그 한 줄을 놓치면
+     * 장치가 아무 응답 없이 20초를 기다리다 세션을 닫았다(실측 2026-11-30 14:16:
+     * early session open -> session idle timeout, 그 사이 PC 수신 0건). */
+    if (strncmp(s_line, "WLWT", 4u) == 0)
+    {
+        McliWrite("WLWT-READY\r\n");
+        return;
+    }
+
     char *p_key;
     char *p_val;
     char *p_sp;
@@ -922,7 +933,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
 #endif
     APP_LOGN(MCLI_TAG, "[[MCLI]] early listen %u ms -> %s (rx=%lu bytes)",
              (unsigned)listenMs,
-             (found != 0u) ? "latched, session deferred to ready point" : "none",
+             (found != 0u) ? "latched" : "none",
              (unsigned long)s_windowRxBytes);
     return found;
 }
