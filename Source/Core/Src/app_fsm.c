@@ -531,7 +531,7 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
 
     elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
-    APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
+    APP_LOGN("FSM", "%s first meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
              (unsigned long)elapsedSincePowerOffDoneMs);
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
     HAL_Delay(100u);
@@ -689,42 +689,19 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
     if (g_appFsmRtcMgmtTxWakePending == APP_TRUE)
     {
         AppStatus_t mgmtWakeStatus = APP_STATUS_OK;
-#if (APP_BENCH_MGMT_LIVE_RECORD == APP_TRUE)
-        /* [[MGMT-LIVE-BENCH]] 앞선 service 세션이 저장 레코드를 소비했을 수 있으므로
-         * 계량기를 1회 직접 읽어 live 레코드로 mgmt 를 전송한다. 읽기 실패 시 종전
-         * 스토리지 경로로 폴백한다(동작 보존). */
-        {
-            AppMeterStorageRecord_t mgmtLiveRecord;
-
-            (void)memset(&mgmtLiveRecord, 0, sizeof(mgmtLiveRecord));
-            /* [[MGMT-LIVE-PLACEHOLDER 2026-11-27]] 실측(11-27 10:51/10:54): mgmt 는 서비스
-             * 세션이 끝난 직후, 즉 모뎀 RF 가 아직 살아있는 구간에서 계량기를 읽는다
-             * (since NBIOT power-off done=0 ms -> 전원차단 후 가드가 적용되지 않음).
-             * 그 구간의 probe 는 연속 2회 모두 status=13(meter rx line IDLE)으로 실패했고,
-             * App_FsmMeterProbeNoStore 는 실패해도 placeholder 레코드를 만들어 OK 를 돌려준다.
-             * 그대로 보내면 계량값 0 인 placeholder 가 서버로 나간다(데이터 오염).
-             * 반면 같은 로그에서 전원차단 620 ms 뒤(MeterWake) 3회는 전부 정상 응답했다.
-             * 그래서 reading_valid(flags bit3)가 없으면 live 전송을 포기하고 스토리지
-             * 경로로 넘긴다 - 0 값이 서버로 가는 것만 즉시 막는 최소 수정이다. */
-            if ((App_FsmMeterProbeNoStore("[[MgmtLiveTx]]", &mgmtLiveRecord) == APP_STATUS_OK) &&
-                ((mgmtLiveRecord.flags & 0x08u) != 0u))
-            {
-                mgmtWakeStatus = App_NBIoTTransmitMgmtLiveRecord(&mgmtLiveRecord);
-            }
-            else
-            {
-                APP_LOGW("FSM", "[[MgmtLiveTx]] live probe not valid (flags=0x%02X) -> skip live tx, fallback to storage",
-                         (unsigned)mgmtLiveRecord.flags);
-                mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
-            }
-        }
-#else
-        /* [MGMT-SINGLE-CALL 2026-11-27] 0083(5552b45) 반영 시 기존 (void) 호출이 남아
-         * mgmt wake 마다 mgmt 전송이 2회 수행됐다. APP_BENCH_MGMT_LIVE_RECORD=TRUE 인
-         * 현재 빌드에서는 이 #else 가 컴파일되지 않아 드러나지 않지만, 출하 전 벤치 스위치를
-         * APP_FALSE 로 원복하면 즉시 중복 전송(배터리/트래픽 2배)이 된다. */
+        /* [MGMT-STORAGE-ONLY 2026-11-27] mgmt 는 저장 경로만 쓴다.
+         * 종전 [[MGMT-LIVE-BENCH]](0074) 는 service 가 저장 레코드를 선소비하던 시절
+         * "보낼 레코드가 없다"를 우회하려고 계량기를 1회 직접 읽어 live 전송했다.
+         * 74a00b0 에서 service 가 삭제하지 않게 되면서(service = 신규분만 전송+표시,
+         * mgmt = 적재분 전체 전송 후 삭제) 저장 경로가 항상 채워지므로 live probe 는
+         * 불필요하다. 실측 11-27 16:53 겹침 wake: service 가 unsent 2건 남기고 전송 ->
+         * mgmt 가 [[Stor]] saved cnt=2 로 정상 전송(port=6001 seq=6 ACK).
+         * 부작용 제거: 이 probe 는 모뎀 RF 가 살아있는 구간(전원차단 후 0 ms)에서
+         * 계량기를 읽어 status=13(meter rx line IDLE)으로 실패 -> placeholder 생성 ->
+         * 진단비트 METER_OPEN(0x1000) 이 mgmt selftest 트레일러에 실려 서버로
+         * "계량기 단선"이 오보고됐다(같은 로그 st=4096, 계량기는 정상).
+         * wake 1회 약 2초(probe 타임아웃)도 함께 줄어든다. */
         mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
-#endif
 
 #if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
         /* [[MGMT-CONSUME-ON-SUCCESS 2026-11-27]] QREP 과 동일: 전송 성공 시에만 그날 1회를

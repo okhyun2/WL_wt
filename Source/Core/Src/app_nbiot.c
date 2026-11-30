@@ -9156,7 +9156,7 @@ static AppStatus_t App_NBIoTTransmitPlatformInternal(const char *p_logTag,
             }
             else
             {
-                APP_LOGD("NBIOT", "%s storage marked sent (records=%u, remain=%u)",
+                APP_LOGN("NBIOT", "%s storage marked sent (records=%u, remain=%u)",
                          p_logTag,
                          (unsigned int)buildResult.recordCount,
                          (unsigned int)App_MeterStorageCount());
@@ -12492,7 +12492,7 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                 }
                 else
                 {
-                    APP_LOGD("NBIOT", "%s storage marked sent (records=%u, remain=%u)",
+                    APP_LOGN("NBIOT", "%s storage marked sent (records=%u, remain=%u)",
                              p_logTag,
                              (unsigned int)buildResult.recordCount,
                              (unsigned int)App_MeterStorageCount());
@@ -12516,11 +12516,26 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                     return clearStatus;
                 }
                 buildResult.cleared = (deletedCount != 0u) ? APP_TRUE : APP_FALSE;
-                APP_LOGD("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=%u)",
-                         p_logTag,
-                         (unsigned int)deletedCount,
-                         (unsigned int)App_MeterStorageCount(),
-                         (unsigned int)(buildResult.recordCount - deletedCount));
+                /* [DELETE-TRACE 2026-11-27] 삭제 결과를 INFO 로 올린다. 종전 DEBUG 라
+                 * 현장 로그(logLevel=3)에서 삭제 성공/보류를 확인할 수 없었다.
+                 * kept_unsent>0 은 service 가 아직 못 보낸 레코드를 남긴 정상 상태이지만,
+                 * 저장소가 72슬롯 rolling 이라 계속 누적되면 오래된 unsent 가 덮어써진다. */
+                if ((buildResult.recordCount - deletedCount) != 0u)
+                {
+                    APP_LOGW("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=%u)",
+                             p_logTag,
+                             (unsigned int)deletedCount,
+                             (unsigned int)App_MeterStorageCount(),
+                             (unsigned int)(buildResult.recordCount - deletedCount));
+                }
+                else
+                {
+                    APP_LOGN("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=0)",
+                             p_logTag,
+                             (unsigned int)deletedCount,
+                             (unsigned int)App_MeterStorageCount());
+                }
+
             }
         }
     }

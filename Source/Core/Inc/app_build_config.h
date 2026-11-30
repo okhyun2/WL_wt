@@ -107,8 +107,8 @@ extern "C" {
  *  둘 다 1 이면 매시 AlarmB 웨이크가 service + mgmt + QREP 를 한 번에 수행한다.
  *  부팅 경로(boot=1)가 아니라 정규 스케줄 경로만 시험하기 위한 것이다. */
 //TODO del . debug
-#define APP_BENCH_QREP_ALWAYS_DUE                   (APP_TRUE)
-#define APP_BENCH_MGMT_ALWAYS_DUE                   (APP_TRUE)
+#define APP_BENCH_QREP_ALWAYS_DUE                   (APP_FALSE)
+#define APP_BENCH_MGMT_ALWAYS_DUE                   (APP_FALSE)
 
 /* [[MGMT-LIVE-BENCH 2026-11-27]] mgmt 스케줄 웨이크를 스토리지 없이 시험한다. 출하는 0.
  *  실측(11-27 10:2x): service 와 mgmt 가 같은 AlarmB 웨이크에 걸리면 service 가 저장
@@ -118,7 +118,7 @@ extern "C" {
  *  1 = mgmt 웨이크에서 계량기를 1회 직접 읽어 live 레코드로 전송
  *      (부팅 BootLiveTx 와 동일한 App_FsmMeterProbeNoStore + TransmitMgmtLiveRecord). */
 //TODO del . debug
-#define APP_BENCH_MGMT_LIVE_RECORD                  (APP_TRUE)
+#define APP_BENCH_MGMT_LIVE_RECORD                  (APP_FALSE)
 
 /* [FOTA 2026-11-24] 기기(앱) FOTA 제공 여부 — 단일 마스터 스위치.
  *  0 = 미제공(기본). 부트로더 UDP 다운로드(boot_udp_dl.c)와 앱측 6.9 FW_BEGIN
