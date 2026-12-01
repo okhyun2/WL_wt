@@ -181,13 +181,16 @@ extern "C" {
 #define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
 #define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
+#define APP_QUALITY_REPORT_HOST       "acorp2.iptime.org" //TODO test server
 #define WARMUPDNS_SERVER_DOMAIN       APP_MGMT_SERVER_DOMAIN
 #else
-#define APP_MGMT_SERVER_IP                "59.27.15.61" //public ip
-#define APP_SERVICE_SERVER_IP             "59.27.15.61" //public ip
+#define APP_MGMT_SERVER_IP                "59.27.15.61" //fix. our mgmt server 
+#define APP_SERVICE_SERVER_IP             "59.27.15.61" //nofix. our service server
+#define APP_QUALITY_REPORT_HOST           "10.120.182.10" //fix. LGU server
 #endif // NBIOT_SUPPORT_DNS
-#define APP_MGMT_SERVER_PORT                    (6001u)
-#define APP_SERVICE_SERVER_PORT                 (7001u)
+#define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
+#define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
+#define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
 
 /* BC95-GV board-aligned platform provisioning defaults */
 #define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"
@@ -406,9 +409,6 @@ extern "C" {
 
 /* [QUALITY-REPORT 2026-11-09] NB-IoT 단말 품질리포트 (규격 v1.8, MSG Ver.04)
  * 목적지/주기/새벽 윈도우는 고정값(컴파일타임 확정, NFC/서버 설정 아님). */
-//#define APP_QUALITY_REPORT_HOST                     "10.120.182.10" //TODO default server
-#define APP_QUALITY_REPORT_HOST                     "acorp2.iptime.org" //TODO test server
-#define APP_QUALITY_REPORT_PORT                     (50000u)
 #define APP_QUALITY_REPORT_MSG_VER                  (0x04u)
 #define APP_QUALITY_REPORT_INTERVAL_DAYS            (1u)   /* 1=하루 1회, 2=2일 1회 */
 #define APP_QUALITY_REPORT_DAY_PARITY               (0u)   /* 0=짝수날, 1=홀수날 */

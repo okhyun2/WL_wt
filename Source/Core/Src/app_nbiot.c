@@ -1757,7 +1757,23 @@ static AppStatus_t App_NbiotBuildMeterPacket(const char *p_logTag,
     App_MeterServerOptionsLoad(&opt);
     App_MeterServerOptionsDump(&opt);
 
-    effectiveDeleteStorage = App_NbiotResolveDeleteAfterSend(deleteStorage, &opt);
+    /* [STORAGE-DELETE-POLICY 2026-12-01] 저장 레코드 삭제 시점은 "전송 경로"로 결정한다.
+     *  - mgmt  : 송신 성공 시점에 삭제한다. 서버 app ACK 를 받지 못해도 삭제한다
+     *            (전송 자체가 성공했으면 저장소에 남길 이유가 없고, 72슬롯이
+     *             시간당 1건씩 차서 3일이면 포화되기 때문).
+     *  - service: 삭제하지 않는다. app ACK 를 받아도 삭제하지 않고 SENT 표시만 한다
+     *            (mgmt 가 자기 몫을 보낼 때까지 레코드를 보존해 service 누락을 막는다).
+     * 종전에는 옵션 deleteAfterSend 하나로 두 경로를 같이 결정해서, 옵션을 켜면
+     * service 전송 시점에도 삭제되어 위 규칙과 어긋날 수 있었다. */
+    if (appendMgmtTrailers == APP_TRUE)
+    {
+        effectiveDeleteStorage = APP_TRUE;    /* mgmt: 송신 성공 시 삭제 */
+    }
+    else
+    {
+        effectiveDeleteStorage = APP_FALSE;   /* service: 삭제 금지, SENT 표시만 */
+    }
+    (void)App_NbiotResolveDeleteAfterSend(deleteStorage, &opt);
 
     if (p_liveRecord != NULL)
     {
@@ -12201,6 +12217,21 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
             }
             modFw[k] = '\0';
             if ((k < 3u) || (strncmp(modFw, "OK", 2u) == 0)) { modFw[0] = '\0'; }
+            else
+            {
+                /* [QREP-FW-20B 2026-12-01] 규격 FW 필드는 최대 20B 이고 앞에
+                 * 단말FW("0x71.5.1/", 9B)가 붙으므로 모듈FW 는 11B 만 남는다.
+                 * LGU+ 모듈의 CGMR 은 "SEBoot,V100R00" 처럼 고정 접두어가 앞에
+                 * 붙어 실제 리비전이 잘려 나갔다(실측 12-01: 서버 표시가
+                 * "0x71.5.1/SEBoot,V100" — "R00" 소실).
+                 * 쉼표 뒤 리비전만 남기면 "0x71.5.1/V100R00"(18B) 으로 전체 보존된다. */
+                char *p_comma = strchr(modFw, ',');
+                if ((p_comma != NULL) && (p_comma[1] != '\0'))
+                {
+                    size_t revLen = strlen(p_comma + 1);
+                    (void)memmove(modFw, p_comma + 1, revLen + 1u);
+                }
+            }
         }
         if (modFw[0] != '\0')
         {
@@ -12209,7 +12240,15 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
         }
     }
     fwLen = strlen(fwStr);
-    if (fwLen > 20u) { fwLen = 20u; }   /* 규격: size 최대 20B(초과 시 축약) */
+    if (fwLen > 20u)
+    {
+        /* 규격: size 최대 20B(초과 시 축약). 축약이 일어나면 서버 화면에서 버전 일부가
+         * 사라지므로(실측 "SEBoot,V100") 조용히 자르지 말고 남긴다. */
+        APP_LOGW("NBIOT", "[[QREP]] FW string truncated to 20B (len=%u): %s",
+                 (unsigned)fwLen, fwStr);
+        fwLen = 20u;
+    }
+
     p_pkt[cursor++] = (uint8_t)fwLen;
     (void)memcpy(&p_pkt[cursor], fwStr, fwLen);
     cursor += (uint16_t)fwLen;
