@@ -970,7 +970,6 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
  * 종전 펌웨어가 남긴 reserved 는 0 이라 "지문 없음 = 최초 실행" 으로 판정된다.
  *
  * 초기화 범위: meter options + meter records + device config(유심 지문).
- * 단, logLevel / linkType 은 유심과 무관한 진단/구성 값이므로 보존한다
  * (초기화로 로그 레벨이 기본값으로 떨어지면 이후 디버깅 자체가 불가능해진다).
  * ================================================================ */
 #define APP_SIM_GUARD_MARKER        (0xA5u)
@@ -992,9 +991,8 @@ static void App_SimGuardWriteFingerprint(AppDeviceConfig_t *p_config, const char
 
     p_config->simGuard.simMarker = APP_SIM_GUARD_MARKER;
     p_config->simGuard.simIccidLen    = (uint8_t)len;
-    (void)memset(&p_config->simGuard.simIccid, 0,
-                 sizeof(p_config->reserved) - APP_SIM_GUARD_OFS_ICCID);
-    (void)memcpy(&p_config->simGuard.simIccid, p_iccid, len);
+    (void)memset(p_config->simGuard.simIccid, 0, sizeof(p_config->simGuard.simIccid));
+    (void)memcpy(p_config->simGuard.simIccid, p_iccid, len);
 }
 
 static uint8_t App_SimGuardFingerprintEquals(const AppDeviceConfig_t *p_config, const char *p_iccid)

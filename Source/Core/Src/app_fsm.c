@@ -2894,13 +2894,11 @@ static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
     {
         return APP_FALSE;
     }
-#if (APP_BENCH_MGMT_ALWAYS_DUE != APP_TRUE)
     if (((uint32_t)now.hour < (uint32_t)APP_MGMT_TX_WINDOW_START_HOUR) ||
         ((uint32_t)now.hour >= (uint32_t)APP_MGMT_TX_WINDOW_END_HOUR))
     {
         return APP_FALSE;
     }
-#endif
 #if (APP_MGMT_TX_INTERVAL_DAYS >= 2u)
     if ((((uint32_t)now.day % 2u) != (uint32_t)APP_MGMT_TX_DAY_PARITY))
     {
@@ -2909,12 +2907,10 @@ static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
 #endif
 
     nowDateKey = App_FsmMeterScheduleDateKey(&now);
-#if (APP_BENCH_MGMT_ALWAYS_DUE != APP_TRUE)
     if (g_appFsmMgmtTxLastFiredDateKey == nowDateKey)
     {
         return APP_FALSE;   /* 오늘 이미 발화 */
     }
-#endif
 
     spreadMaxSeconds = (uint32_t)(APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS / 1000u);
     spreadMs = ((App_ClockGetDeviceUidHash() ^ 0x4D475454u) % (spreadMaxSeconds + 1u)) * 1000u;
@@ -3243,32 +3239,28 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
         return APP_STATUS_INVALID_PARAM;   /* 야간전용 꺼짐 -> 창 없음 */
     }
 
+    startSec = (uint32_t)opt.nightStartHour * 3600u;
+    endSec   = (uint32_t)opt.nightEndHour   * 3600u;
+    if (endSec <= startSec)
+    {
+        endSec += 86400u;                  /* 자정 넘김 창(예: 23~02) */
+    }
+    windowSec = endSec - startSec;
+    if (windowSec == 0u)
+    {
+        return APP_STATUS_INVALID_PARAM;   /* 폭 0 창 -> 나눗셈 방지 */
+    }
+
     status = RTC_GetTime(&now);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
-    /* [NIGHT-SPREAD 2026-12-01] 창 시작 정각 고정 -> 창 내부 결정적 분산.
-     * 같은 단말/같은 날짜는 항상 같은 시각, 단말끼리는 UID 해시로 갈린다. */
-    offsetSec = (App_ClockGetDeviceUidHash() ^
-                 (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) % windowSec;
-    targetSec = startSec + offsetSec;
-    if (targetSec >= 86400u)
-    {
-        targetSec -= 86400u;
-        App_FsmMeterScheduleAddOneDay(&now);
-    }
-
-    now.hour   = (uint8_t)(targetSec / 3600u);
-    now.minute = (uint8_t)((targetSec % 3600u) / 60u);
-    now.second = (uint8_t)((targetSec % 3600u) % 60u);
- 
-    /* 오늘의 야간 윈도우가 이미 끝났다면 다음날로 롤오버,
-       아직 시작 전이라면 오늘 날짜를 그대로 사용 */
-    if (now.hour >= opt.nightEndHour)
+    /* 오늘의 야간 윈도우가 이미 끝났다면 다음날로 롤오버 */
+    if ((uint32_t)now.hour >= opt.nightEndHour)
     {
         App_FsmMeterScheduleAddOneDay(&now);
     }
 
-    /* [NIGHT-SPREAD 2026-12-01] 창 시작 정각 고정 -> 창 내부 결정적 분산.
+    /* [NIGHT-SPREAD] 창 시작 정각 고정 -> 창 내부 결정적 분산.
      * 같은 단말/같은 날짜는 항상 같은 시각, 단말끼리는 UID 해시로 갈린다. */
     offsetSec = (App_ClockGetDeviceUidHash() ^
                  (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) % windowSec;
