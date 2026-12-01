@@ -471,7 +471,6 @@ extern "C" {
 /* OPS-01/02 period policy defaults (allowed values: 1/2/3/4/6/8/12/24h. default:meter-1h, report-4h) */
 #define APP_POLICY_DEFAULT_METERING_PERIOD_HOURS   (1u)
 #define APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS  (1u)
-#define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
 #define APP_POLICY_DELETE_AFTER_UDP_SEND_SUCCESS   (APP_FALSE)
 /* [ACK 정책 분리 2026-11-04] 기존 APP_POLICY_WAIT_SERVER_ACK_ENABLE는
    ServiceTx/MgmtTx 공용 UDP ACK 대기 플래그였음(단일 App_Bc95AtUdpSendOnce 공유).
@@ -496,7 +495,6 @@ extern "C" {
 #define APP_POLICY_SERVICE_ACK_POLL_MS             (100u)
 /* 공용: NSORF 읽기 요청 바이트(경로 무관) */
 #define APP_POLICY_SERVER_ACK_READ_BYTES           (64u)
-#define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
 /* [SPREAD-600S 2026-11-24] 서비스 최적화 가이드 v01.00.00 <2. 전송 시점 분산>:
  * "단말 Serial Number 를 활용하여 1/600(초)로 분산" 예시값 적용.
  * 적용처(모두 단말 고유 UID 해시 기반):

@@ -209,7 +209,6 @@ static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag);
 static AppStatus_t App_FsmMeterScheduleConsumeDueNow(void);
 static AppStatus_t App_FsmTxScheduleConsumeDueNow(uint8_t *p_consumed);
 static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due);
-static AppStatus_t App_FsmTxScheduleLoadSpreadMaxMs(uint32_t *p_spreadMaxMs);
 static uint8_t App_FsmScheduleIsEarlierOrEqual(uint32_t lhsDateKey,
                                                uint32_t lhsMsOfDay,
                                                uint32_t rhsDateKey,
@@ -2592,23 +2591,6 @@ static AppStatus_t App_FsmTxScheduleLoadPeriod(uint8_t *p_periodHours)
     }
 
     *p_periodHours = App_MeterServerOptionsNormalizePeriod(options.reportingPeriodHours);
-    return APP_STATUS_OK;
-}
-
-static AppStatus_t App_FsmTxScheduleLoadSpreadMaxMs(uint32_t *p_spreadMaxMs)
-{
-    AppMeterServerFormatOptions_t options;
-    AppStatus_t status;
-
-    APP_RETURN_IF_FALSE(p_spreadMaxMs != NULL, APP_STATUS_INVALID_PARAM);
-
-    status = App_MeterServerOptionsLoad(&options);
-    if ((status != APP_STATUS_OK) && (status != APP_STATUS_NOT_INITIALIZED))
-    {
-        return status;
-    }
-
-    *p_spreadMaxMs = App_MeterServerOptionsGetReportingSpreadMs(&options);
     return APP_STATUS_OK;
 }
 

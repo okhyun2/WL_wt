@@ -53,7 +53,6 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
 {
     uint8_t originalMetering;
     uint8_t originalReporting;
-    uint8_t originalSpread;
     uint8_t originalAckWait;
     uint8_t originalAckTimeoutSec;
     uint8_t originalAckPoll100Ms;
@@ -62,7 +61,6 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
 
     originalMetering = p_options->meteringPeriodHours;
     originalReporting = p_options->reportingPeriodHours;
-    originalSpread = p_options->reportingSpreadHours;
     originalAckWait = p_options->ackWaitEnabled;
     originalAckTimeoutSec = p_options->ackTimeoutSec;
     originalAckPoll100Ms = p_options->ackPoll100Ms;
@@ -76,22 +74,6 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
         (App_MeterServerOptionsIsPeriodSupported(originalReporting) == APP_TRUE)
         ? originalReporting
         : (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
-
-    if ((originalSpread == 0u) ||
-        ((App_MeterServerOptionsIsPeriodSupported(originalSpread) == APP_TRUE) &&
-         (originalSpread <= p_options->reportingPeriodHours)))
-    {
-        p_options->reportingSpreadHours = originalSpread;
-    }
-    else
-    {
-        p_options->reportingSpreadHours = (uint8_t)APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS;
-        if ((p_options->reportingSpreadHours != 0u) &&
-            (p_options->reportingSpreadHours > p_options->reportingPeriodHours))
-        {
-            p_options->reportingSpreadHours = p_options->reportingPeriodHours;
-        }
-    }
 
     p_options->ackWaitEnabled = App_MeterServerOptionsNormalizeBinaryFlag(originalAckWait,
                                                                           (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE);
@@ -126,18 +108,15 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
 
     if ((originalMetering != p_options->meteringPeriodHours) ||
         (originalReporting != p_options->reportingPeriodHours) ||
-        (originalSpread != p_options->reportingSpreadHours) ||
         (originalAckWait != p_options->ackWaitEnabled) ||
         (originalAckTimeoutSec != p_options->ackTimeoutSec) ||
         (originalAckPoll100Ms != p_options->ackPoll100Ms))
     {
-        APP_LOGD("OPT", "opt fix m=%u>%u r=%u>%u s=%u>%u aw=%u>%u at=%u>%u ap=%u>%u d=%u>%u",
+        APP_LOGD("OPT", "opt fix m=%u>%u r=%u>%u aw=%u>%u at=%u>%u ap=%u>%u d=%u>%u",
                  (unsigned)originalMetering,
                  (unsigned)p_options->meteringPeriodHours,
                  (unsigned)originalReporting,
                  (unsigned)p_options->reportingPeriodHours,
-                 (unsigned)originalSpread,
-                 (unsigned)p_options->reportingSpreadHours,
                  (unsigned)originalAckWait,
                  (unsigned)p_options->ackWaitEnabled,
                  (unsigned)originalAckTimeoutSec,
@@ -146,11 +125,18 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
                  (unsigned)p_options->ackPoll100Ms);
     }
 
-    /* [PROD-FIXED 2026-12-01] 야간전용은 0/0/0 고정.
-     * 학습(사다리)/NFC/CLI 어느 경로로 들어온 값도 여기서 되돌린다. */
+    /* [PROD-FIXED 2026-12-01] 야간전용(nightOnly)은 FALSE 고정.
+     * 학습(사다리)/NFC/CLI 어느 경로로 들어온 값도 여기서 되돌린다.
+     *
+     * [NIGHT-WINDOW-DISPLAY 2026-12-01] 종전에는 시작/종료 시각까지 0/0/0 으로 지웠기
+     * 때문에 저장값·MCLI·현장툴 어디에도 설계값(01~04)이 남지 않았다(실측 15:51
+     * 로그 night_start=0 night_end=0, 현장툴 동일). nightOnly 가 항상 FALSE 라
+     * app_fsm 의 야간 윈도우 분기(App_FsmIsInNightWindow 등)는 진입하지 않으므로
+     * 시작/종료 시각은 순수 표시용 값이다. 저장값과 무관하게 규격 설계값으로
+     * 고정해 표시가 흔들리지 않게 한다. */
     p_options->nightOnly      = APP_FALSE;
-    p_options->nightStartHour = 0u;
-    p_options->nightEndHour   = 0u;
+    p_options->nightStartHour = (uint8_t)APP_COMM_NIGHT_START_HOUR;
+    p_options->nightEndHour   = (uint8_t)APP_COMM_NIGHT_END_HOUR;
 
     return APP_STATUS_OK;
 }
@@ -401,7 +387,6 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
 
     p_options->meteringPeriodHours = (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
     p_options->reportingPeriodHours = (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
-    p_options->reportingSpreadHours = (uint8_t)APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS;
     p_options->ackWaitEnabled = (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
     p_options->ackTimeoutSec = (uint8_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u);
     p_options->ackPoll100Ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
@@ -1026,9 +1011,6 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
 
     APP_LOGD("OPT", "  meter_h : %u", (unsigned)p_options->meteringPeriodHours);
     APP_LOGD("OPT", "  report_h: %u", (unsigned)p_options->reportingPeriodHours);
-    APP_LOGD("OPT", "  spread_h: %u (%s)",
-             (unsigned)p_options->reportingSpreadHours,
-             (p_options->reportingSpreadHours == 0u) ? "legacy/default" : "configured");
     APP_LOGD("OPT", "  ack_en : %u", (unsigned)p_options->ackWaitEnabled);
     APP_LOGD("OPT", "  ack_to : %u", (unsigned)p_options->ackTimeoutSec);
     APP_LOGD("OPT", "  ack_p  : %u", (unsigned)p_options->ackPoll100Ms);
@@ -1136,14 +1118,6 @@ void App_MeterServerOptionsSetTxPeriods(AppMeterServerFormatOptions_t *p_options
     (void)App_MeterServerOptionsValidate(p_options);
 }
 
-void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
-                                     uint8_t spreadHours)
-{
-    if (p_options == NULL) { return; }
-    p_options->reportingSpreadHours = spreadHours;
-    (void)App_MeterServerOptionsValidate(p_options);
-}
-
 void App_MeterServerOptionsSetPolicy(AppMeterServerFormatOptions_t *p_options,
                                      uint8_t ackWaitEnabled,
                                      uint8_t ackTimeoutSec,
@@ -1164,22 +1138,6 @@ void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options
     p_options->nightStartHour = nightStartHour;
     p_options->nightEndHour   = nightEndHour;
     (void)App_MeterServerOptionsValidate(p_options);
-}
-
-uint32_t App_MeterServerOptionsGetReportingSpreadMs(const AppMeterServerFormatOptions_t *p_options)
-{
-    if (p_options == NULL)
-    {
-        App_ErrorRecord(APP_STATUS_INVALID_PARAM, __FILE__, __LINE__);
-        return APP_POLICY_REPORT_SPREAD_FALLBACK_MS;
-    }
-
-    if (p_options->reportingSpreadHours == 0u)
-    {
-        return APP_POLICY_REPORT_SPREAD_FALLBACK_MS;
-    }
-
-    return ((uint32_t)p_options->reportingSpreadHours * 60u * 60u * 1000u);
 }
 
 uint32_t App_MeterServerOptionsGetAckTimeoutMs(const AppMeterServerFormatOptions_t *p_options)

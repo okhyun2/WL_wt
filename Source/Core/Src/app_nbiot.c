@@ -252,7 +252,6 @@ static uint8_t g_appNbiotLastCeerValid = APP_FALSE;
 #define APP_DL_CMD_ACK                        (0x10u)
 #define APP_DL_CMD_RESET                      (0x50u)
 #define APP_DL_CMD_PERIOD                     (0x51u)
-#define APP_DL_CMD_SPREAD                     (0x52u)
 /* [FW-UPD 6.9] 앱 업데이트 시작: [ver(2)][size(4)][crc32(4)][ip(4)][port(2)] 수신 ->
  * DlMeta(META page2) 기록 후 소프트 리셋. 부트가 BOOT UDP 다운로드를 수행한다. */
 #define APP_DL_CMD_FW_BEGIN                    (0x54u)
@@ -3688,9 +3687,8 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             (void)App_MeterServerOptionsValidate(&opt);
             if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh spread=%uh (saved)",
-                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours,
-                         (unsigned)opt.reportingSpreadHours);
+                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh (saved)",
+                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
             }
             else
             {
@@ -3699,35 +3697,6 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             }
             break;
         }
-
-        case APP_DL_CMD_SPREAD:
-            if (len < 5u)
-            {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) payload short (len=%u) -> ignore", (unsigned)len);
-                break;
-            }
-            optStatus = App_MeterServerOptionsLoad(&opt);
-            if ((optStatus != APP_STATUS_OK) && (optStatus != APP_STATUS_NOT_INITIALIZED))
-            {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) options load fail (%d) -> ignore", (int)optStatus);
-                break;
-            }
-            opt.reportingSpreadHours = p_frame[3];  /* 분산 간격(h) */
-            if (opt.reportingSpreadHours > opt.reportingPeriodHours)
-            {
-                opt.reportingSpreadHours = opt.reportingPeriodHours;   /* 명세 규칙: 보고주기 이하 */
-            }
-            if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
-            {
-                APP_LOGN("NBIOT", "[[DlCmd]] spread(6.7) applied spread=%uh (saved)",
-                         (unsigned)opt.reportingSpreadHours);
-            }
-            else
-            {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) save FAILED (spread=%uh)",
-                         (unsigned)opt.reportingSpreadHours);
-            }
-            break;
 
 #if (defined(APP_NBIOT_FW_UPD_ENABLE) && (APP_NBIOT_FW_UPD_ENABLE == 1))
         case APP_DL_CMD_FW_BEGIN:
@@ -12281,23 +12250,11 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
                     size_t revLen = strlen(p_comma + 1);
                     (void)memmove(modFw, p_comma + 1, revLen + 1u);
                 }
-                /* [QREP-FW-REV 2026-12-01] 예산은 규격 필드(20B)에서 단말 F/W 접두어를
-                 * 뺀 나머지로 유도한다. 종전 하드코딩 11 은 접두어 길이가 바뀌면 어긋났다.
-                 * 모듈 리비전이 예산을 넘는 것은 규격상 정상 상황이므로 WARN 을 쓰지 않는다
-                 * (실측 12-01 15:51: "SEBoot,V100R001C00..." -> 11B 예산). */
+                if (strlen(modFw) > APP_QUALITY_REPORT_MODULE_FW_MAX)
                 {
-                    size_t prefixLen = strlen(APP_FW_VERSION_STRING) + 1u;   /* '/' 포함 */
-                    size_t modFwMax  = (prefixLen < (size_t)APP_QUALITY_REPORT_FW_FIELD_MAX)
-                                     ? ((size_t)APP_QUALITY_REPORT_FW_FIELD_MAX - prefixLen)
-                                     : 1u;
-
-                    if (modFwMax > (sizeof(modFw) - 1u)) { modFwMax = sizeof(modFw) - 1u; }
-                    if (strlen(modFw) > modFwMax)
-                    {
-                        modFw[modFwMax] = '\0';
-                        APP_LOGI("NBIOT", "[[QREP]] module FW rev clamped to %uB (field 20B - dev fw %uB): %s",
-                                 (unsigned)modFwMax, (unsigned)prefixLen, modFw);
-                    }
+                    modFw[APP_QUALITY_REPORT_MODULE_FW_MAX] = '\0';
+                    APP_LOGW("NBIOT", "[[QREP]] module FW rev over %uB, cut: %s",
+                             (unsigned)APP_QUALITY_REPORT_MODULE_FW_MAX, modFw);
                 }
                 APP_LOGD("NBIOT", "[[QREP]] module FW rev=%s", modFw);
             }

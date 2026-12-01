@@ -38,7 +38,6 @@ typedef struct
     _unBattery terminalBattery; /*                  + 배터리(1(bit)) */
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
-    uint8_t reportingSpreadHours;           /* 0: legacy/default spread, otherwise <= reportingPeriodHours */
     /* [ACK 분리 2026-11-04] 기존 단일 ack* 필드를 mgmt/service 쌍으로 분리.
      * 구버전 호환: 기존 ackWaitEnabled 등 3필드는 'mgmt' 값으로 취급하고
      * NFC 런타임 오버라이드(paramPolicySet/ackStatusGet)는 mgmt 쪽에만 적용한다
@@ -128,8 +127,6 @@ void App_MeterServerOptionsSetPeriod   (AppMeterServerFormatOptions_t *p_options
 void App_MeterServerOptionsSetTxPeriods(AppMeterServerFormatOptions_t *p_options,
                                         uint8_t meteringHours,
                                         uint8_t reportingHours);   /* [MGMT-FIXED] mgmt 파라미터 제거 */
-void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
-                                     uint8_t spreadHours);
 void App_MeterServerOptionsSetPolicy(AppMeterServerFormatOptions_t *p_options,
                                      uint8_t ackWaitEnabled,
                                      uint8_t ackTimeoutSec,
@@ -138,7 +135,6 @@ void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options
                                         uint8_t nightOnly,
                                         uint8_t nightStartHour,
                                         uint8_t nightEndHour);
-uint32_t App_MeterServerOptionsGetReportingSpreadMs(const AppMeterServerFormatOptions_t *p_options);
 uint32_t App_MeterServerOptionsGetAckTimeoutMs(const AppMeterServerFormatOptions_t *p_options);
 uint32_t App_MeterServerOptionsGetAckPollMs(const AppMeterServerFormatOptions_t *p_options);
 
