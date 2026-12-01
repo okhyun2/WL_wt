@@ -41,9 +41,10 @@ EXPECTED_KEYS = [
     "fw_ver", "imei", "imsi", "dev_serial",
     "metering_h", "reporting_h", "spread_h",
     "ack_wait", "ack_timeout_s", "ack_poll_100ms",
-    "delete_after_send", "night_only", "night_start", "night_end",
-    "log_level", "batt_mv", "rec_count",
-    "iccid", "rsrp", "reset_enable",
+    "night_only", "night_start", "night_end",
+    "svc_ack_wait", "svc_ack_timeout_s", "svc_ack_poll_100ms",
+    "dev_serial20", "rsrp_cached", "batt_mv", "rec_count",
+    "iccid", "rsrp",
 ]
 
 

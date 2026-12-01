@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.4.0"
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -149,15 +149,18 @@ CONFIG_KEYS: List[Tuple[str, str, str, bool, Optional[List[str]]]] = [
     ("ack_wait",    "ACK 대기",           "",       True,  ["0","1"]),
     ("ack_timeout_s", "ACK 타임아웃",     "초",     True,  None),
     ("ack_poll_100ms", "ACK 폴링",        "x100ms", True,  None),
-    ("delete_after_send", "전송 후 삭제", "",       True,  ["0","1"]),
-    ("night_only",  "야간 전용 전송",     "",       True,  ["0","1"]),
-    ("night_start", "야간 시작",          "시",     True,  [str(i) for i in range(24)]),
-    ("night_end",   "야간 종료",          "시",     True,  [str(i) for i in range(24)]),
+    ("svc_ack_wait", "서비스 ACK 대기",   "",       True,  ["0","1"]),
+    ("svc_ack_timeout_s", "서비스 ACK 타임아웃", "초", True, None),
+    ("svc_ack_poll_100ms", "서비스 ACK 폴링", "x100ms", True, None),
+    # [v3.4.0] 펌웨어가 0/0/0 으로 강제하므로 표시 전용
+    ("night_only",  "야간 전용 전송",     "",       False, ["0","1"]),
+    ("night_start", "야간 시작",          "시",     False, [str(i) for i in range(24)]),
+    ("night_end",   "야간 종료",          "시",     False, [str(i) for i in range(24)]),
+    ("dev_serial20", "단말 일련번호(20)", "",       False, None),
     ("rsrp",        "RSRP",               "dBm",    False, None),
+    ("rsrp_cached", "RSRP 캐시",          "dBm",    False, None),
     ("batt_mv",     "배터리 전압",        "mV",     False, None),
     ("rec_count",   "저장 레코드",        "개",     False, None),
-    ("log_level",   "로그 레벨",          "",       True,  ["0","1","2","3"]),
-    ("reset_enable", "NFC 리셋 허용",     "",       True,  ["0","1"]),
 ]
 EDITABLE_KEYS = {k for k, _, _, e, _ in CONFIG_KEYS if e}
 KEY_LABEL = {k: n for k, n, _, _, _ in CONFIG_KEYS}
