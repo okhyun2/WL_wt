@@ -1291,7 +1291,6 @@ AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey
 
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
 {
-    uint32_t i;
 
     if (p_config == NULL)
     {
@@ -1303,14 +1302,17 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
 
     /* reserved 영역 중 0이 아닌 바이트만 표시 (디버깅용) */
     #ifdef DEBUG
-    for (i = 0u; i < (uint32_t)sizeof(p_config->raw); i++)
     {
-        if (p_config->raw[i] != 0u)
+        uint32_t i;
+        for (i = 0u; i < (uint32_t)sizeof(p_config->raw); i++)
         {
-            APP_LOGD("CFG", "  devcfg[%lu]    : 0x%02X", (unsigned long)i, p_config->raw[i]);
+            if (p_config->raw[i] != 0u)
+            {
+                APP_LOGD("CFG", "  devcfg[%lu]    : 0x%02X", (unsigned long)i, p_config->raw[i]);
+            }
         }
     }
-    #endif
+#endif
 
     APP_LOGI("CFG", "  slot(idx=%u, seq=%u)",
              (unsigned)g_appDeviceConfigRegion.latestSlotIndex,
