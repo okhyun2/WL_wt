@@ -56,7 +56,6 @@ typedef struct
     uint8_t ackWaitEnabled;
     uint8_t ackTimeout100ms;
     uint8_t ackPoll100ms;
-    uint8_t deleteAfterSend;
     uint8_t flags;
     uint8_t strongReportingHours;
     uint8_t weakReportingHours;
@@ -75,7 +74,6 @@ typedef struct
     uint8_t ackWaitEnabled;
     uint8_t ackTimeout100ms;
     uint8_t ackPoll100ms;
-    uint8_t deleteAfterSend;
     uint8_t applyMask;
     uint8_t strongReportingHours;
     uint8_t weakReportingHours;
@@ -94,7 +92,6 @@ typedef struct
     uint8_t ackWaitEnabled;
     uint8_t ackTimeout100ms;
     uint8_t ackPoll100ms;
-    uint8_t deleteAfterSend;
     uint8_t verifyResult;
     uint8_t strongReportingHours;
     uint8_t weakReportingHours;
@@ -108,9 +105,9 @@ typedef struct
     uint8_t reserved[20];
 } NfcRspParamPolicySet_t;
 typedef struct { uint8_t reserved[32]; } NfcReqParamDeviceGet_t;
-typedef struct { uint8_t logLevel; uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t flags; uint8_t reserved[27]; } NfcRspParamDeviceGet_t;
-typedef struct { uint8_t logLevel; uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t applyMask; uint8_t reserved[27]; } NfcReqParamDeviceSet_t;
-typedef struct { uint8_t logLevel; uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t verifyResult; uint8_t reserved[27]; } NfcRspParamDeviceSet_t;
+typedef struct { uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t flags; uint8_t reserved[28]; } NfcRspParamDeviceGet_t;
+typedef struct { uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t applyMask; uint8_t reserved[28]; } NfcReqParamDeviceSet_t;
+typedef struct { uint8_t linkType; uint8_t diagProfile; uint8_t resetEnable; uint8_t verifyResult; uint8_t reserved[28]; } NfcRspParamDeviceSet_t;
 typedef struct { uint8_t targetGroup; uint8_t restoreCode; uint8_t reserved[30]; } NfcReqParamRestoreDefault_t;
 typedef struct { uint8_t targetGroup; uint8_t verifyResult; uint8_t reserved[30]; } NfcRspParamRestoreDefault_t;
 typedef struct { uint8_t targetGroup; uint8_t reserved[31]; } NfcReqParamReadbackGet_t;

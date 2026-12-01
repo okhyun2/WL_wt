@@ -16,14 +16,14 @@ static uint8_t g_appCommServiceCostScore = 0u;   /* RAM-only: EEPROM layout 변�
 static uint8_t g_appCommExtremeWeakLatched = APP_FALSE;
 static AppCommAdaptivePolicy_t g_appCommAdaptivePolicy;
 
-#define APP_COMM_DEVICECFG_MARKER_IDX              (5u)
-#define APP_COMM_DEVICECFG_STRONG_REPORT_IDX       (6u)
-#define APP_COMM_DEVICECFG_WEAK_REPORT_IDX         (7u)
-#define APP_COMM_DEVICECFG_STRONG_TX_MIN_IDX       (8u)
-#define APP_COMM_DEVICECFG_WEAK_TX_MIN_IDX         (9u)
-#define APP_COMM_DEVICECFG_STRONG_METER_MIN_IDX    (10u)
-#define APP_COMM_DEVICECFG_WEAK_METER_MIN_IDX      (11u)
-#define APP_COMM_DEVICECFG_FLAGS_IDX               (12u)
+#define APP_COMM_DEVICECFG_MARKER_IDX              (4u)
+#define APP_COMM_DEVICECFG_STRONG_REPORT_IDX       (5u)
+#define APP_COMM_DEVICECFG_WEAK_REPORT_IDX         (6u)
+#define APP_COMM_DEVICECFG_STRONG_TX_MIN_IDX       (7u)
+#define APP_COMM_DEVICECFG_WEAK_TX_MIN_IDX         (8u)
+#define APP_COMM_DEVICECFG_STRONG_METER_MIN_IDX    (9u)
+#define APP_COMM_DEVICECFG_WEAK_METER_MIN_IDX      (10u)
+#define APP_COMM_DEVICECFG_FLAGS_IDX               (11u)
 #define APP_COMM_DEVICECFG_MARKER_VALUE            (0xC7u)
 
 static uint8_t app_comm_is_supported_reporting_period(uint8_t hours)
@@ -331,19 +331,19 @@ static void app_comm_adaptive_policy_decode_from_device(const AppDeviceConfig_t 
     App_CommAdaptivePolicySetDefaults(p_policy);
     if ((p_device == NULL) || (p_policy == NULL)) { return; }
 
-    if (p_device->reserved[APP_COMM_DEVICECFG_MARKER_IDX] != APP_COMM_DEVICECFG_MARKER_VALUE)
+    if (p_device->nfc.commMarker != APP_COMM_DEVICECFG_MARKER_VALUE)
     {
         return;
     }
 
-    p_policy->strongReportingHours = p_device->reserved[APP_COMM_DEVICECFG_STRONG_REPORT_IDX];
-    p_policy->weakReportingHours   = p_device->reserved[APP_COMM_DEVICECFG_WEAK_REPORT_IDX];
-    p_policy->flags                = p_device->reserved[APP_COMM_DEVICECFG_FLAGS_IDX];
+    p_policy->strongReportingHours = p_device->nfc.commStrongReport;
+    p_policy->weakReportingHours   = p_device->nfc.commWeakReport;
+    p_policy->flags                = p_device->nfc.commFlags;
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
-    p_policy->strongTxPeriodMin    = p_device->reserved[APP_COMM_DEVICECFG_STRONG_TX_MIN_IDX];
-    p_policy->weakTxPeriodMin      = p_device->reserved[APP_COMM_DEVICECFG_WEAK_TX_MIN_IDX];
-    p_policy->strongMeterPeriodMin = p_device->reserved[APP_COMM_DEVICECFG_STRONG_METER_MIN_IDX];
-    p_policy->weakMeterPeriodMin   = p_device->reserved[APP_COMM_DEVICECFG_WEAK_METER_MIN_IDX];
+    p_policy->strongTxPeriodMin    = p_device->nfc.commStrongTxMin;
+    p_policy->weakTxPeriodMin      = p_device->nfc.commWeakTxMin;
+    p_policy->strongMeterPeriodMin = p_device->nfc.commStrongMMin;
+    p_policy->weakMeterPeriodMin   = p_device->nfc.commWeakMMin;
 #endif
 
     app_comm_adaptive_policy_sanitize(p_policy);
@@ -392,15 +392,15 @@ void App_CommAdaptivePolicySet(const AppCommAdaptivePolicy_t *p_policy)
         return;
     }
 
-    cfg.reserved[APP_COMM_DEVICECFG_MARKER_IDX]        = APP_COMM_DEVICECFG_MARKER_VALUE;
-    cfg.reserved[APP_COMM_DEVICECFG_STRONG_REPORT_IDX] = g_appCommAdaptivePolicy.strongReportingHours;
-    cfg.reserved[APP_COMM_DEVICECFG_WEAK_REPORT_IDX]   = g_appCommAdaptivePolicy.weakReportingHours;
-    cfg.reserved[APP_COMM_DEVICECFG_FLAGS_IDX]         = g_appCommAdaptivePolicy.flags;
+    cfg.nfc.commMarker        = APP_COMM_DEVICECFG_MARKER_VALUE;
+    cfg.nfc.commStrongReport = g_appCommAdaptivePolicy.strongReportingHours;
+    cfg.nfc.commWeakReport   = g_appCommAdaptivePolicy.weakReportingHours;
+    cfg.nfc.commFlags         = g_appCommAdaptivePolicy.flags;
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
-    cfg.reserved[APP_COMM_DEVICECFG_STRONG_TX_MIN_IDX]    = g_appCommAdaptivePolicy.strongTxPeriodMin;
-    cfg.reserved[APP_COMM_DEVICECFG_WEAK_TX_MIN_IDX]      = g_appCommAdaptivePolicy.weakTxPeriodMin;
-    cfg.reserved[APP_COMM_DEVICECFG_STRONG_METER_MIN_IDX] = g_appCommAdaptivePolicy.strongMeterPeriodMin;
-    cfg.reserved[APP_COMM_DEVICECFG_WEAK_METER_MIN_IDX]   = g_appCommAdaptivePolicy.weakMeterPeriodMin;
+    cfg.nfc.commStrongTxMin    = g_appCommAdaptivePolicy.strongTxPeriodMin;
+    cfg.nfc.commWeakTxMin      = g_appCommAdaptivePolicy.weakTxPeriodMin;
+    cfg.nfc.commStrongMMin = g_appCommAdaptivePolicy.strongMeterPeriodMin;
+    cfg.nfc.commWeakMMin   = g_appCommAdaptivePolicy.weakMeterPeriodMin;
 #endif
     (void)App_DeviceConfigSave(&cfg);
 }
@@ -629,18 +629,10 @@ void App_CommParamRecompose(void)
         targetReportingHours = policy.strongReportingHours;
     }
 
-    if ((policy.flags & APP_COMM_ADAPTIVE_FLAG_BYPASS_NIGHT_ONLY) != 0u)
-    {
-        targetNightOnly = APP_FALSE;
-    }
-    else
-    {
-        /* [REPORT-LADDER] nightOnly는 사다리 최상단(24h) 도달부터 적용 */
-        targetNightOnly = ((effectiveWeak == APP_TRUE) &&
-                           (s_commLadderActive == APP_TRUE) &&
-                           (app_comm_ladder_weak_hours() >= APP_COMM_LADDER_TOP_HOURS))
-                          ? APP_TRUE : APP_FALSE;
-    }
+    /* [PROD-FIXED 2026-12-01] nightOnly 0/0/0 고정 — 사다리 최상단에서도 켜지 않는다.
+     * 야간전용 필드는 남겨두되 값은 항상 FALSE/0/0 이므로 FSM 게이트는 항상 통과한다. */
+    targetNightOnly = APP_FALSE;
+    (void)policy.flags;
 
     if ((opt.reportingPeriodHours != targetReportingHours) ||
         (opt.nightOnly != targetNightOnly))

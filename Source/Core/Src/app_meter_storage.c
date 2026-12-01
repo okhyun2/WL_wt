@@ -922,10 +922,6 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
     if (p_config == NULL) { return; }
 
     (void)memset(p_config, 0, sizeof(*p_config));
-    p_config->bootCountValid = 1u;
-    p_config->bootCount      = 0u;
-    p_config->logLevel       = 3u;
-    p_config->linkType       = 1u;
 }
 
 AppStatus_t App_DeviceConfigInit(void)
@@ -973,7 +969,7 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
  * 구조체 크기(39B)를 바꾸지 않으므로 기존 EEPROM 과 호환되며,
  * 종전 펌웨어가 남긴 reserved 는 0 이라 "지문 없음 = 최초 실행" 으로 판정된다.
  *
- * 초기화 범위: meter options + meter records + device config(bootCount).
+ * 초기화 범위: meter options + meter records + device config(유심 지문).
  * 단, logLevel / linkType 은 유심과 무관한 진단/구성 값이므로 보존한다
  * (초기화로 로그 레벨이 기본값으로 떨어지면 이후 디버깅 자체가 불가능해진다).
  * ================================================================ */
@@ -985,7 +981,7 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
 
 static uint8_t App_SimGuardFingerprintValid(const AppDeviceConfig_t *p_config)
 {
-    return (uint8_t)((p_config->reserved[APP_SIM_GUARD_OFS_MARKER] == APP_SIM_GUARD_MARKER) ? 1u : 0u);
+    return (uint8_t)((p_config->simGuard.simMarker == APP_SIM_GUARD_MARKER) ? 1u : 0u);
 }
 
 static void App_SimGuardWriteFingerprint(AppDeviceConfig_t *p_config, const char *p_iccid)
@@ -994,21 +990,21 @@ static void App_SimGuardWriteFingerprint(AppDeviceConfig_t *p_config, const char
 
     if (len > (size_t)APP_SIM_GUARD_ICCID_MAX) { len = (size_t)APP_SIM_GUARD_ICCID_MAX; }
 
-    p_config->reserved[APP_SIM_GUARD_OFS_MARKER] = APP_SIM_GUARD_MARKER;
-    p_config->reserved[APP_SIM_GUARD_OFS_LEN]    = (uint8_t)len;
-    (void)memset(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], 0,
+    p_config->simGuard.simMarker = APP_SIM_GUARD_MARKER;
+    p_config->simGuard.simIccidLen    = (uint8_t)len;
+    (void)memset(&p_config->simGuard.simIccid, 0,
                  sizeof(p_config->reserved) - APP_SIM_GUARD_OFS_ICCID);
-    (void)memcpy(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], p_iccid, len);
+    (void)memcpy(&p_config->simGuard.simIccid, p_iccid, len);
 }
 
 static uint8_t App_SimGuardFingerprintEquals(const AppDeviceConfig_t *p_config, const char *p_iccid)
 {
-    uint8_t len = p_config->reserved[APP_SIM_GUARD_OFS_LEN];
+    uint8_t len = p_config->simGuard.simIccidLen;
     size_t curLen = strlen(p_iccid);
 
     if ((size_t)len != curLen) { return APP_FALSE; }
     if (len == 0u)             { return APP_FALSE; }
-    return (uint8_t)((memcmp(&p_config->reserved[APP_SIM_GUARD_OFS_ICCID], p_iccid, (size_t)len) == 0)
+    return (uint8_t)((memcmp(&p_config->simGuard.simIccid, p_iccid, (size_t)len) == 0)
                      ? APP_TRUE : APP_FALSE);
 }
 
@@ -1016,8 +1012,6 @@ AppStatus_t App_SimIdentityGuardCheck(void)
 {
     AppDeviceConfig_t config;
     char    iccid[APP_NBIOT_SIM_ICCID_BUF_SIZE];
-    uint8_t preservedLogLevel;
-    uint8_t preservedLinkType;
     uint8_t hadFingerprint;
 
     if (App_NBIoTGetSimIccid(iccid, sizeof(iccid)) != APP_TRUE)
@@ -1072,34 +1066,19 @@ AppStatus_t App_SimIdentityGuardCheck(void)
     /* --- 유심 변경 확정 --- */
     {
         char oldIccid[APP_SIM_GUARD_ICCID_MAX + 1u];
-        uint8_t oldLen = config.reserved[APP_SIM_GUARD_OFS_LEN];
+        uint8_t oldLen = config.simGuard.simIccidLen;
         if (oldLen > (uint8_t)APP_SIM_GUARD_ICCID_MAX) { oldLen = (uint8_t)APP_SIM_GUARD_ICCID_MAX; }
-        (void)memcpy(oldIccid, &config.reserved[APP_SIM_GUARD_OFS_ICCID], oldLen);
+        (void)memcpy(oldIccid, &config.simGuard.simIccid, oldLen);
         oldIccid[oldLen] = '\0';
-
-        APP_LOGN("SIMG", "[[SimGuard]] USIM changed: old=%s new=%s -> purge EEPROM", oldIccid, iccid);
-    }
-
-    preservedLogLevel = config.logLevel;
-    preservedLinkType = config.linkType;
-
-    /* 1) 검침 옵션(일련번호/주기/ACK) */
-    if (App_MeterServerOptionsClear() != APP_STATUS_OK)
-    {
-        APP_LOGW("SIMG", "[[SimGuard]] meter options clear FAILED");
     }
     /* 2) 검침 이력 72슬롯 */
     if (App_MeterStorageClearAll() != APP_STATUS_OK)
     {
         APP_LOGW("SIMG", "[[SimGuard]] meter storage clear FAILED");
     }
-    /* 3) 디바이스 설정 - bootCount 리셋, logLevel/linkType 은 보존 후 새 지문 기록 */
+    /* 3) 디바이스 설정 - 유심 지문만 새로 기록 */
     (void)App_DeviceConfigClear();
     (void)memset(&config, 0, sizeof(config));
-    config.bootCountValid = 1u;
-    config.bootCount      = 0u;
-    config.logLevel       = preservedLogLevel;
-    config.linkType       = preservedLinkType;
     App_SimGuardWriteFingerprint(&config, iccid);
     if (App_DeviceConfigSave(&config) != APP_STATUS_OK)
     {
@@ -1141,8 +1120,6 @@ AppStatus_t App_SimIdentityGuardCheck(void)
      * 를 다시 채우게 한다. */
     App_NBIoTInvalidateIdentityCache();
 
-    APP_LOGN("SIMG", "[[SimGuard]] purge done (kept logLevel=%u linkType=%u)",
-             (unsigned)preservedLogLevel, (unsigned)preservedLinkType);
     return APP_STATUS_NOT_INITIALIZED;
 }
 
@@ -1199,13 +1176,13 @@ AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits)
         App_DeviceConfigSetDefaults(&dev);
     }
 
-    if (memcmp(&dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX], bcd,
+    if (memcmp(&dev.app.devSerial20, bcd,
                APP_DEVCFG_DEVSERIAL20_LEN) == 0)
     {
         return APP_STATUS_OK;
     }
 
-    (void)memcpy(&dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX], bcd,
+    (void)memcpy(&dev.app.devSerial20, bcd,
                  APP_DEVCFG_DEVSERIAL20_LEN);
     APP_LOGN("STOR", "[[DevSerial20]] cached %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
              (unsigned)bcd[0], (unsigned)bcd[1], (unsigned)bcd[2], (unsigned)bcd[3], (unsigned)bcd[4],
@@ -1234,8 +1211,8 @@ AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize)
         uint8_t nib[2];
         uint8_t k;
 
-        nib[0] = (uint8_t)(dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX + i] >> 4);
-        nib[1] = (uint8_t)(dev.reserved[APP_DEVCFG_DEVSERIAL20_IDX + i] & 0x0Fu);
+        nib[0] = (uint8_t)(dev.app.devSerial20[i] >> 4);
+        nib[1] = (uint8_t)(dev.app.devSerial20[i] & 0x0Fu);
 
         for (k = 0u; k < 2u; k++)
         {
@@ -1274,14 +1251,14 @@ AppStatus_t App_DeviceConfigSetCachedRsrp(int16_t rsrpDbm, uint32_t dayKey)
         App_DeviceConfigSetDefaults(&dev);
     }
 
-    if ((dev.reserved[APP_DEVCFG_RSRP_DBM_IDX] == enc) &&
-        (dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX] == (uint8_t)(dayKey & 0xFFu)))
+    if ((dev.app.rsrpDbm == enc) &&
+        (dev.app.rsrpDayKey == (uint8_t)(dayKey & 0xFFu)))
     {
         return APP_STATUS_OK;
     }
 
-    dev.reserved[APP_DEVCFG_RSRP_DBM_IDX] = enc;
-    dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX] = (uint8_t)(dayKey & 0xFFu);
+    dev.app.rsrpDbm = enc;
+    dev.app.rsrpDayKey = (uint8_t)(dayKey & 0xFFu);
     APP_LOGN("STOR", "[[RsrpCache]] %d dBm (dayKey=0x%02X) stored",
              (int)rsrpDbm, (unsigned)(dayKey & 0xFFu));
     return App_DeviceConfigSave(&dev);
@@ -1300,7 +1277,7 @@ AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey
         return APP_STATUS_NOT_INITIALIZED;
     }
 
-    enc = dev.reserved[APP_DEVCFG_RSRP_DBM_IDX];
+    enc = dev.app.rsrpDbm;
     if (enc == 0xFFu)
     {
         return APP_STATUS_NOT_INITIALIZED;
@@ -1309,7 +1286,7 @@ AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey
     *p_rsrpDbm = (int16_t)((int16_t)enc - 128);
     if (p_dayKey != NULL)
     {
-        *p_dayKey = (uint32_t)dev.reserved[APP_DEVCFG_RSRP_DAY_KEY_IDX];
+        *p_dayKey = (uint32_t)dev.app.rsrpDayKey;
     }
     return APP_STATUS_OK;
 }
@@ -1325,21 +1302,14 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
     }
 
     APP_LOGI("CFG", "===== Device Config =====");
-    APP_LOGI("CFG", "  bootCountValid : %u", (unsigned)p_config->bootCountValid);
-    APP_LOGI("CFG", "  bootCount      : %lu", (uint32_t)p_config->bootCount);
-    APP_LOGI("CFG", "  logLevel       : %u", (unsigned)p_config->logLevel);
-    APP_LOGI("CFG", "  linkType       : %u (%s)",
-             (unsigned)p_config->linkType,
-             (p_config->linkType == 0u) ? "LoRa" :
-             (p_config->linkType == 1u) ? "NB-IoT" : "unknown");
 
     /* reserved 영역 중 0이 아닌 바이트만 표시 (디버깅용) */
     #ifdef DEBUG
-    for (i = 0u; i < sizeof(p_config->reserved); i++)
+    for (i = 0u; i < (uint32_t)sizeof(p_config->raw); i++)
     {
-        if (p_config->reserved[i] != 0u)
+        if (p_config->raw[i] != 0u)
         {
-            APP_LOGD("CFG", "  reserved[%lu]   : 0x%02X", i, p_config->reserved[i]);
+            APP_LOGD("CFG", "  devcfg[%lu]    : 0x%02X", (unsigned long)i, p_config->raw[i]);
         }
     }
     #endif

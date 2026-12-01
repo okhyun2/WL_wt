@@ -14,17 +14,16 @@
 #define NFC_APP_CTRL_DEVICE_RESERVED_DIAG_PROFILE_IDX       0U
 #define NFC_APP_CTRL_DEVICE_RESERVED_RESET_ENABLE_IDX       1U
 #define NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_VALID_IDX  2U
-#define NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_BOOT_IDX   3U
-#define NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_REASON_IDX 4U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_MARKER_IDX        5U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_REPORT_IDX 6U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_REPORT_IDX   7U
+#define NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_REASON_IDX 3U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_MARKER_IDX        4U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_REPORT_IDX 5U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_REPORT_IDX   6U
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_TXMIN_IDX  8U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_TXMIN_IDX    9U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_MMIN_IDX   10U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_MMIN_IDX     11U
-#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_FLAGS_IDX         12U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_TXMIN_IDX  7U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_TXMIN_IDX    8U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_MMIN_IDX   9U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_MMIN_IDX     10U
+#define NFC_APP_CTRL_DEVICE_RESERVED_COMM_FLAGS_IDX         11U
 #endif
 
 #define NFC_APP_CTRL_RESET_TRACK_VALID_MARKER               0xA5U
@@ -45,7 +44,6 @@
 #define NFC_APP_CTRL_APPLY_ADAPTIVE_METER_MIN_BIT           (1U << 6)
 #define NFC_APP_CTRL_APPLY_ADAPTIVE_FLAGS_BIT               (1U << 7)
 #endif
-#define NFC_APP_CTRL_APPLY_LOG_LEVEL_BIT                    (1U << 0)
 #define NFC_APP_CTRL_APPLY_LINK_TYPE_BIT                    (1U << 1)
 #define NFC_APP_CTRL_APPLY_DIAG_PROFILE_BIT                 (1U << 2)
 #define NFC_APP_CTRL_APPLY_RESET_ENABLE_BIT                 (1U << 3)
@@ -60,7 +58,6 @@
 #define NFC_APP_CTRL_RUNTIME_INFO_FLAG_SERIAL_VALID         (1U << 2)
 #define NFC_APP_CTRL_RUNTIME_INFO_FLAG_SCHEDULE_VALID       (1U << 3)
 
-#define NFC_APP_CTRL_MAX_LOG_LEVEL                          5U
 #define NFC_APP_CTRL_MAX_DIAG_PROFILE                       3U
 #define NFC_APP_CTRL_LINK_TYPE_LORA                         0U
 #define NFC_APP_CTRL_LINK_TYPE_NBIOT                        1U
@@ -113,7 +110,7 @@ static uint8_t nfc_app_ctrl_map_status(AppStatus_t status)
 
 static uint8_t nfc_app_ctrl_get_device_diag_profile(const AppDeviceConfig_t *p_device)
 {
-    return (p_device == NULL) ? 0U : p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_DIAG_PROFILE_IDX];
+    return (p_device == NULL) ? 0U : p_device->nfc.diagProfile;
 }
 
 static uint8_t nfc_app_ctrl_get_device_reset_enable(const AppDeviceConfig_t *p_device)
@@ -122,14 +119,14 @@ static uint8_t nfc_app_ctrl_get_device_reset_enable(const AppDeviceConfig_t *p_d
     {
         return 1U;
     }
-    return (uint8_t)(p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_RESET_ENABLE_IDX] != 0U ? 1U : 0U);
+    return (uint8_t)(p_device->app.resetEnable != 0U ? 1U : 0U);
 }
 
 static void nfc_app_ctrl_set_device_diag_profile(AppDeviceConfig_t *p_device, uint8_t value)
 {
     if (p_device != NULL)
     {
-        p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_DIAG_PROFILE_IDX] = value;
+        p_device->nfc.diagProfile = value;
     }
 }
 
@@ -137,20 +134,19 @@ static void nfc_app_ctrl_set_device_reset_enable(AppDeviceConfig_t *p_device, ui
 {
     if (p_device != NULL)
     {
-        p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_RESET_ENABLE_IDX] = (uint8_t)(value != 0U ? 1U : 0U);
+        p_device->app.resetEnable = (uint8_t)(value != 0U ? 1U : 0U);
     }
 }
 
-static void nfc_app_ctrl_set_reset_tracking(AppDeviceConfig_t *p_device, uint8_t bootCount, uint8_t reason)
+static void nfc_app_ctrl_set_reset_tracking(AppDeviceConfig_t *p_device, uint8_t reason)
 {
     if (p_device == NULL)
     {
         return;
     }
 
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_VALID_IDX] = NFC_APP_CTRL_RESET_TRACK_VALID_MARKER;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_BOOT_IDX] = bootCount;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_RESET_TRACK_REASON_IDX] = reason;
+    p_device->nfc.resetTrackValid = NFC_APP_CTRL_RESET_TRACK_VALID_MARKER;
+    p_device->nfc.resetTrackReason = reason;
 }
 
 static uint8_t nfc_app_ctrl_get_last_reset_reason(void)
@@ -248,11 +244,9 @@ static uint8_t nfc_app_ctrl_validate_schedule_values(uint8_t metering, uint8_t r
 
 static uint8_t nfc_app_ctrl_validate_policy_values(uint8_t ackWaitEnabled,
                                                    uint8_t ackTimeout100ms,
-                                                   uint8_t ackPoll100ms,
-                                                   uint8_t deleteAfterSend)
+                                                   uint8_t ackPoll100ms)
 {
-    if ((nfc_app_ctrl_is_binary_flag(ackWaitEnabled) == 0U) ||
-        (nfc_app_ctrl_is_binary_flag(deleteAfterSend) == 0U))
+    if (nfc_app_ctrl_is_binary_flag(ackWaitEnabled) == 0U)
     {
         return 0U;
     }
@@ -278,19 +272,19 @@ static void nfc_app_ctrl_get_device_comm_policy(const AppDeviceConfig_t *p_devic
 {
     App_CommAdaptivePolicySetDefaults(p_policy);
     if ((p_device == NULL) || (p_policy == NULL)) { return; }
-    if (p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_MARKER_IDX] != NFC_APP_CTRL_COMM_POLICY_VALID_MARKER)
+    if (p_device->nfc.commMarker != NFC_APP_CTRL_COMM_POLICY_VALID_MARKER)
     {
         return;
     }
 
-    p_policy->strongReportingHours = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_REPORT_IDX];
-    p_policy->weakReportingHours   = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_REPORT_IDX];
+    p_policy->strongReportingHours = p_device->nfc.commStrongReport;
+    p_policy->weakReportingHours   = p_device->nfc.commWeakReport;
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
-    p_policy->strongTxPeriodMin    = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_TXMIN_IDX];
-    p_policy->weakTxPeriodMin      = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_TXMIN_IDX];
-    p_policy->strongMeterPeriodMin = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_MMIN_IDX];
-    p_policy->weakMeterPeriodMin   = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_MMIN_IDX];
-    p_policy->flags                = p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_FLAGS_IDX];
+    p_policy->strongTxPeriodMin    = p_device->nfc.commStrongTxMin;
+    p_policy->weakTxPeriodMin      = p_device->nfc.commWeakTxMin;
+    p_policy->strongMeterPeriodMin = p_device->nfc.commStrongMMin;
+    p_policy->weakMeterPeriodMin   = p_device->nfc.commWeakMMin;
+    p_policy->flags                = p_device->nfc.commFlags;
 #endif
 }
 
@@ -299,31 +293,21 @@ static void nfc_app_ctrl_set_device_comm_policy(AppDeviceConfig_t *p_device,
 {
     if ((p_device == NULL) || (p_policy == NULL)) { return; }
 
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_MARKER_IDX]        = NFC_APP_CTRL_COMM_POLICY_VALID_MARKER;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_REPORT_IDX] = p_policy->strongReportingHours;
+    p_device->nfc.commMarker        = NFC_APP_CTRL_COMM_POLICY_VALID_MARKER;
+    p_device->nfc.commStrongReport = p_policy->strongReportingHours;
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_REPORT_IDX]   = p_policy->weakReportingHours;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_TXMIN_IDX]  = p_policy->strongTxPeriodMin;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_TXMIN_IDX]    = p_policy->weakTxPeriodMin;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_STRONG_MMIN_IDX]   = p_policy->strongMeterPeriodMin;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_WEAK_MMIN_IDX]     = p_policy->weakMeterPeriodMin;
-    p_device->reserved[NFC_APP_CTRL_DEVICE_RESERVED_COMM_FLAGS_IDX]         = p_policy->flags;
+    p_device->nfc.commWeakReport   = p_policy->weakReportingHours;
+    p_device->nfc.commStrongTxMin  = p_policy->strongTxPeriodMin;
+    p_device->nfc.commWeakTxMin    = p_policy->weakTxPeriodMin;
+    p_device->nfc.commStrongMMin   = p_policy->strongMeterPeriodMin;
+    p_device->nfc.commWeakMMin     = p_policy->weakMeterPeriodMin;
+    p_device->nfc.commFlags         = p_policy->flags;
 #endif
 }
 
-static uint8_t nfc_app_ctrl_validate_device_values(uint8_t logLevel,
-                                                   uint8_t linkType,
-                                                   uint8_t diagProfile,
+static uint8_t nfc_app_ctrl_validate_device_values(uint8_t diagProfile,
                                                    uint8_t resetEnable)
 {
-    if (logLevel > NFC_APP_CTRL_MAX_LOG_LEVEL)
-    {
-        return 0U;
-    }
-    if ((linkType != NFC_APP_CTRL_LINK_TYPE_LORA) && (linkType != NFC_APP_CTRL_LINK_TYPE_NBIOT))
-    {
-        return 0U;
-    }
     if (diagProfile > NFC_APP_CTRL_MAX_DIAG_PROFILE)
     {
         return 0U;
@@ -385,7 +369,6 @@ static uint8_t nfc_app_ctrl_compare_policy(const AppMeterServerFormatOptions_t *
     mismatch += (uint8_t)(lhs->ackWaitEnabled != rhs->ackWaitEnabled);
     mismatch += (uint8_t)(lhs->ackTimeoutSec != rhs->ackTimeoutSec);
     mismatch += (uint8_t)(lhs->ackPoll100Ms != rhs->ackPoll100Ms);
-    mismatch += (uint8_t)(lhs->deleteAfterSend != rhs->deleteAfterSend);
     return mismatch;
 }
 
@@ -394,8 +377,6 @@ static uint8_t nfc_app_ctrl_compare_device(const AppDeviceConfig_t *lhs,
 {
     uint8_t mismatch = 0U;
 
-    mismatch += (uint8_t)(lhs->logLevel != rhs->logLevel);
-    mismatch += (uint8_t)(lhs->linkType != rhs->linkType);
     mismatch += (uint8_t)(nfc_app_ctrl_get_device_diag_profile(lhs) != nfc_app_ctrl_get_device_diag_profile(rhs));
     mismatch += (uint8_t)(nfc_app_ctrl_get_device_reset_enable(lhs) != nfc_app_ctrl_get_device_reset_enable(rhs));
     return mismatch;
@@ -476,7 +457,6 @@ static uint8_t nfc_app_ctrl_handle_nb(const NfcAppCtrlCmd_t *p_cmd,
                 return (uint8_t)NFC_CMD_RESULT_OK;
             }
             nfc_app_ctrl_set_reset_tracking(&device,
-                                            (uint8_t)(device.bootCount & 0xFFU),
                                             nfc_app_ctrl_get_last_reset_reason());
             status = App_DeviceConfigSave(&device);
             *p_op_status = nfc_app_ctrl_map_status(status);
@@ -977,7 +957,6 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                 p_rsp->paramPolicyGet.ackWaitEnabled = options.ackWaitEnabled;
                 p_rsp->paramPolicyGet.ackTimeout100ms = timeout100ms;
                 p_rsp->paramPolicyGet.ackPoll100ms = options.ackPoll100Ms;
-                p_rsp->paramPolicyGet.deleteAfterSend = options.deleteAfterSend;
                 p_rsp->paramPolicyGet.flags = 0U;
                 p_rsp->paramPolicyGet.strongReportingHours = adaptivePolicy.strongReportingHours;
                 p_rsp->paramPolicyGet.weakReportingHours = adaptivePolicy.weakReportingHours;
@@ -987,9 +966,9 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                 p_rsp->paramPolicyGet.strongMeterPeriodMin = adaptivePolicy.strongMeterPeriodMin;
                 p_rsp->paramPolicyGet.weakMeterPeriodMin = adaptivePolicy.weakMeterPeriodMin;
                 p_rsp->paramPolicyGet.adaptiveFlags = adaptivePolicy.flags;
-                *p_rsp_len = 12U;
+                *p_rsp_len = 11U;
 #else
-                *p_rsp_len = 7U;
+                *p_rsp_len = 6U;
 #endif
             }
             else
@@ -1024,7 +1003,6 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             if ((applyMask & NFC_APP_CTRL_APPLY_ACK_WAIT_BIT) != 0U) { options.ackWaitEnabled = p_req->paramPolicySet.ackWaitEnabled; }
             if ((applyMask & NFC_APP_CTRL_APPLY_ACK_TIMEOUT_BIT) != 0U) { options.ackTimeoutSec = nfc_app_ctrl_ack_timeout_100ms_to_sec(p_req->paramPolicySet.ackTimeout100ms); }
             if ((applyMask & NFC_APP_CTRL_APPLY_ACK_POLL_BIT) != 0U) { options.ackPoll100Ms = p_req->paramPolicySet.ackPoll100ms; }
-            if ((applyMask & NFC_APP_CTRL_APPLY_DELETE_AFTER_SEND_BIT) != 0U) { options.deleteAfterSend = p_req->paramPolicySet.deleteAfterSend; }
             if ((applyMask & NFC_APP_CTRL_APPLY_ADAPTIVE_REPORTING_BIT) != 0U)
             {
                 adaptivePolicy.strongReportingHours = p_req->paramPolicySet.strongReportingHours;
@@ -1048,8 +1026,7 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
 #endif
             if (nfc_app_ctrl_validate_policy_values(options.ackWaitEnabled,
                                                     nfc_app_ctrl_ack_timeout_sec_to_100ms(options.ackTimeoutSec),
-                                                    options.ackPoll100Ms,
-                                                    options.deleteAfterSend) == 0U)
+                                                    options.ackPoll100Ms) == 0U)
             {
                 return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
             }
@@ -1082,7 +1059,6 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             p_rsp->paramPolicySet.ackWaitEnabled = options.ackWaitEnabled;
             p_rsp->paramPolicySet.ackTimeout100ms = nfc_app_ctrl_ack_timeout_sec_to_100ms(options.ackTimeoutSec);
             p_rsp->paramPolicySet.ackPoll100ms = options.ackPoll100Ms;
-            p_rsp->paramPolicySet.deleteAfterSend = options.deleteAfterSend;
             p_rsp->paramPolicySet.verifyResult = verifyResult;
 
             p_rsp->paramPolicySet.strongReportingHours = adaptivePolicy.strongReportingHours;
@@ -1093,9 +1069,9 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             p_rsp->paramPolicySet.strongMeterPeriodMin = adaptivePolicy.strongMeterPeriodMin;
             p_rsp->paramPolicySet.weakMeterPeriodMin = adaptivePolicy.weakMeterPeriodMin;
             p_rsp->paramPolicySet.adaptiveFlags = adaptivePolicy.flags;
-            *p_rsp_len = 12U;
+            *p_rsp_len = 11U;
 #else
-            *p_rsp_len = 7U;
+            *p_rsp_len = 6U;
 #endif
             *p_op_status = (verifyResult == 0U) ? (uint8_t)NFC_APP_CTRL_OP_OK : nfc_app_ctrl_map_status(status);
             if ((verifyResult != 0U) && (status == APP_STATUS_OK) && (deviceStatus == APP_STATUS_OK))
@@ -1108,12 +1084,11 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             status = nfc_app_ctrl_load_device(&device);
             if (status == APP_STATUS_OK)
             {
-                p_rsp->paramDeviceGet.logLevel = device.logLevel;
-                p_rsp->paramDeviceGet.linkType = device.linkType;
+                p_rsp->paramDeviceGet.linkType = NFC_APP_CTRL_LINK_TYPE_NBIOT;
                 p_rsp->paramDeviceGet.diagProfile = nfc_app_ctrl_get_device_diag_profile(&device);
                 p_rsp->paramDeviceGet.resetEnable = nfc_app_ctrl_get_device_reset_enable(&device);
                 p_rsp->paramDeviceGet.flags = 0U;
-                *p_rsp_len = 5U;
+                *p_rsp_len = 4U;
             }
             else
             {
@@ -1131,12 +1106,10 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                 return (uint8_t)NFC_CMD_RESULT_OK;
             }
             applyMask = p_req->paramDeviceSet.applyMask;
-            if ((applyMask & NFC_APP_CTRL_APPLY_LOG_LEVEL_BIT) != 0U) { device.logLevel = p_req->paramDeviceSet.logLevel; }
-            if ((applyMask & NFC_APP_CTRL_APPLY_LINK_TYPE_BIT) != 0U) { device.linkType = p_req->paramDeviceSet.linkType; }
+            if ((applyMask & NFC_APP_CTRL_APPLY_LINK_TYPE_BIT) != 0U) { /* [PROD-SLIM] linkType NB-IoT 고정 */ }
             if ((applyMask & NFC_APP_CTRL_APPLY_DIAG_PROFILE_BIT) != 0U) { nfc_app_ctrl_set_device_diag_profile(&device, p_req->paramDeviceSet.diagProfile); }
             if ((applyMask & NFC_APP_CTRL_APPLY_RESET_ENABLE_BIT) != 0U) { nfc_app_ctrl_set_device_reset_enable(&device, p_req->paramDeviceSet.resetEnable); }
-            if (nfc_app_ctrl_validate_device_values(device.logLevel,
-                                                    device.linkType,
+            if (nfc_app_ctrl_validate_device_values(
                                                     nfc_app_ctrl_get_device_diag_profile(&device),
                                                     nfc_app_ctrl_get_device_reset_enable(&device)) == 0U)
             {
@@ -1153,12 +1126,11 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                     nfc_app_ctrl_store_shadow_device(&device);
                 }
             }
-            p_rsp->paramDeviceSet.logLevel = device.logLevel;
-            p_rsp->paramDeviceSet.linkType = device.linkType;
+            p_rsp->paramDeviceSet.linkType = NFC_APP_CTRL_LINK_TYPE_NBIOT;
             p_rsp->paramDeviceSet.diagProfile = nfc_app_ctrl_get_device_diag_profile(&device);
             p_rsp->paramDeviceSet.resetEnable = nfc_app_ctrl_get_device_reset_enable(&device);
             p_rsp->paramDeviceSet.verifyResult = verifyResult;
-            *p_rsp_len = 5U;
+            *p_rsp_len = 4U;
             *p_op_status = (verifyResult == 0U) ? (uint8_t)NFC_APP_CTRL_OP_OK : nfc_app_ctrl_map_status(status);
             if ((verifyResult != 0U) && (status == APP_STATUS_OK))
             {
@@ -1193,7 +1165,6 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                         options.ackWaitEnabled = defaults.ackWaitEnabled;
                         options.ackTimeoutSec = defaults.ackTimeoutSec;
                         options.ackPoll100Ms = defaults.ackPoll100Ms;
-                        options.deleteAfterSend = defaults.deleteAfterSend;
                     }
                     status = App_MeterServerOptionsSave(&options);
                     if (status == APP_STATUS_OK)

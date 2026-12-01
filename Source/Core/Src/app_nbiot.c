@@ -302,8 +302,8 @@ static uint8_t  g_appQualityReportLastValid = APP_FALSE;
 static uint32_t g_appQualityReportLastDays  = 0u;
 /* [[QREP-WAKE-DEDUPE 2026-11-27]] 같은 AlarmB wake 안에서 QREP 이 두 번 나가는 것을 막는다.
  * MaybeSend 는 service 트랙과 mgmt 트랙 양쪽에서 호출되고(부팅 live 경로 포함 3곳),
- * 정상 빌드에서는 elapsedDays 조기 반환이 중복을 막아 준다. 그러나 벤치 강제 due
- * (APP_BENCH_QREP_ALWAYS_DUE) 나 같은 날 두 번째 세션에서는 그 방어가 사라져
+ * 정상 빌드에서는 elapsedDays 조기 반환이 중복을 막아 준다. 그러나 같은 날
+ * 두 번째 세션에서는 그 방어가 사라져
  * 실측 11-08 wake 에서 QREP 이 seq=8, seq=9 로 2발 나갔다. 전송 성공 시각을 기억해
  * 이 창(ms) 안의 재호출은 조용히 스킵한다. 리셋으로 초기화되는 RAM 전용. */
 #define APP_QUALITY_REPORT_WAKE_DEDUPE_MS   (120000u)
@@ -1726,7 +1726,7 @@ static uint8_t App_NbiotResolveDeleteAfterSend(uint8_t requestedDeleteStorage,
 {
     APP_RETURN_IF_FALSE(p_options != NULL, requestedDeleteStorage);
     return (uint8_t)((requestedDeleteStorage == APP_TRUE) ||
-                     (p_options->deleteAfterSend == APP_TRUE));
+                     (APP_FALSE == APP_TRUE)  /* [PROD-SLIM] 옵션 삭제 */);
 }
 
 static AppStatus_t App_NbiotBuildMeterPacket(const char *p_logTag,
@@ -1852,6 +1852,49 @@ static uint8_t App_NbiotResolveWaitServerAck(const AppMeterServerFormatOptions_t
 }
 
 /* [ACK 분리 2026-11-04] service 경로용 런타임 스위치 — service 전용 필드 사용 */
+/* [SVC-ACK-AUTOOFF 2026-12-01] service app ACK(+NNMI) 무응답이 연속 4회면
+ * svc_ack_wait 를 EEPROM 에서 1회 끈다. 서버가 app ACK 를 보내지 않는 환경
+ * (현장 실측 appAck=0)에서 매 세션 대기시간만 소모하는 것을 막는다.
+ * mgmt(ackWaitEnabled)는 재전송 판정에 필요하므로 건드리지 않는다. */
+#define APP_NBIOT_SVC_ACK_DISABLE_AFTER  (4u)
+
+static uint8_t s_appNbiotSvcAckMissStreak = 0u;
+
+static void App_NbiotSvcAckLearn(uint8_t ackReceived)
+{
+    AppMeterServerFormatOptions_t opt;
+
+    if (ackReceived == APP_TRUE)
+    {
+        s_appNbiotSvcAckMissStreak = 0u;
+        return;
+    }
+
+    if (s_appNbiotSvcAckMissStreak < 0xFFu)
+    {
+        s_appNbiotSvcAckMissStreak++;
+    }
+    if (s_appNbiotSvcAckMissStreak < (uint8_t)APP_NBIOT_SVC_ACK_DISABLE_AFTER)
+    {
+        return;
+    }
+    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+    {
+        return;
+    }
+    if (opt.svcAckWaitEnabled == APP_FALSE)
+    {
+        return;
+    }
+
+    opt.svcAckWaitEnabled = APP_FALSE;
+    if (App_MeterServerOptionsUpdate(&opt) == APP_STATUS_OK)
+    {
+        APP_LOGW("NBIOT", "[[SvcAck]] auto-off svc_ack_wait (consecutive miss=%u)",
+                 (unsigned)s_appNbiotSvcAckMissStreak);
+    }
+}
+
 static uint8_t App_NbiotResolveWaitServiceAck(const AppMeterServerFormatOptions_t *p_options)
 {
     APP_RETURN_IF_FALSE(p_options != NULL, (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);
@@ -3809,6 +3852,7 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
                     APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=1",
                              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
                              (unsigned)seqNum);
+                    App_NbiotSvcAckLearn(APP_TRUE);
                 }
             }
             return APP_STATUS_OK;
@@ -3827,6 +3871,7 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
     APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=0",
              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
              (unsigned)seqNum);
+    App_NbiotSvcAckLearn(APP_FALSE);
     return APP_STATUS_OK;
 #endif
 }
@@ -12397,13 +12442,6 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     bootReport = (g_appQualityReportLastValid == APP_FALSE) ? APP_TRUE : APP_FALSE;
 
     due = bootReport;
-#if (APP_BENCH_QREP_ALWAYS_DUE == APP_TRUE)
-    /* [[BENCH-SCHED-FIX 2026-11-27]] 강제 due 는 반드시 elapsedDays 조기 반환 "앞"에 있어야 한다.
-     * 종전에는 due 판정 이후(아래 if(due==APP_FALSE) 직전)에 넣어, 같은 날 두 번째 이후
-     * 세션은 그 전에 return 되어 강제가 도달하지 못했다(실측 10:47~10:54: 스케줄 웨이크
-     * 3회 중 QREP 0회, 부팅 boot=1 1회뿐). */
-    due = APP_TRUE;
-#endif
     if (due == APP_FALSE)
     {
         elapsedDays = nowDays - g_appQualityReportLastDays;

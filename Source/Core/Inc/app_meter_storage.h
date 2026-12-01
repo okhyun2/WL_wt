@@ -48,79 +48,50 @@ typedef enum
     APP_METER_STORAGE_SRC_SC1XXX = 1u,
 } AppMeterStorageSource_t;
 
-typedef struct APP_METER_STORAGE_PACKED
+/* [PROD-EXPLICIT 2026-12-01] 39B reserved 를 이름 있는 필드로 전개.
+ * 크기(39B)는 유지한다. 같은 바이트를 여러 주체가 각자의 이름으로 쓰고 있어
+ * (상호 배타 아님) 뷰로 분리했다.
+ *   app      : 리셋 허용 / 단말 20자리 / RSRP 캐시
+ *   simGuard : 유심 교체 지문 (marker, len, ICCID ASCII)
+ *   nfc      : NFC 진단/리셋 추적 + 적응 통신 정책 캐시
+ * 주의: app / simGuard / nfc 는 같은 바이트를 겹쳐 쓴다. */
+typedef union APP_METER_STORAGE_PACKED
 {
-    uint16_t seq;               // 저장 순번
-    uint8_t srcType;            // 0:digital_uart, 1:SC1000/1200
-    uint8_t flags;              // bit0:valid, bit1:sent, bit2:time_valid, bit3:reading_valid
-    uint8_t ts[6];              // YY/MM/DD/hh/mm/ss
-    uint32_t meterId;           // 정규화된 기물번호
-    uint32_t readingScaled;     // 공통 스케일 정수값(예: 0.001 단위)
-    uint8_t meterStatus;        // 정규화된 공통 상태비트
-    uint8_t meterBattery;       // 계량기 배터리 상태/정규화값
-    uint8_t meterType;          // 서버 5.4용
-    uint8_t caliberDecimal;     // 서버 5.4용 (구경/소수점)
-    uint8_t crc8;
-    uint8_t reserved;
-} AppMeterStorageRecord_t;
+    uint8_t raw[39];
 
-typedef struct
-{
-    uint8_t initialized;
-    uint8_t head;
-    uint8_t count;
-    uint16_t nextSeq;
-} AppMeterStorageInfo_t;
+    struct
+    {
+        uint8_t  resetEnable;      /* [0]  NFC 원격 리셋 허용 */
+        uint8_t  devSerial20[10];  /* [1..10] 단말 식별자 20자리 BCD */
+        uint8_t  rsrpDbm;          /* [11] QREP 시점 RSRP+128 (0xFF=없음) */
+        uint8_t  rsrpDayKey;       /* [12] 저장 날짜 코드 하위 8bit */
+        uint8_t  unused[26];       /* [13..38] */
+    } app;
 
-AppStatus_t App_StorageDataEepromRead(uint32_t offset, void *p_data, uint32_t sizeBytes);
-AppStatus_t App_StorageDataEepromWrite(uint32_t offset, const void *p_data, uint32_t sizeBytes);
-void App_MeterStorageInfo(void);
-AppStatus_t App_MeterStorageInit(void);
-uint8_t App_MeterStorageIsInitialized(void);
-AppStatus_t App_MeterStoragePush(const AppMeterStorageRecord_t *p_record);
-AppStatus_t App_MeterStoragePeekOldest(AppMeterStorageRecord_t *p_record);
-AppStatus_t App_MeterStorageReadAt(uint8_t logicalIndex, AppMeterStorageRecord_t *p_record);
-AppStatus_t App_MeterStorageDeleteOldest(uint8_t deleteCount);
-AppStatus_t App_MeterStorageMarkOldestSent(uint8_t sentCount);
-AppStatus_t App_MeterStorageMarkOldestUnsentSent(uint8_t sentCount);
-AppStatus_t App_MeterStorageDeleteOldestSent(uint8_t *p_deletedCount);
-/* [MGMT-DELETE-SENT-ONLY 2026-11-27] SENT(전송 완료) 플래그가 붙은 선두 레코드만, 최대
- * maxCount 개까지 삭제한다. service 가 아직 전송하지 않은(unsent) 레코드는 남겨 두어
- * 다음 service wake 가 이어서 보낼 수 있게 한다. 한 패킷에 실린 개수(recordCount)로
- * 상한을 걸어, 스토리지가 패킷 용량보다 많을 때 보내지 않은 레코드까지 지우는 것을 막는다. */
-AppStatus_t App_MeterStorageDeleteOldestSentMax(uint8_t maxCount, uint8_t *p_deletedCount);
-uint8_t App_MeterStorageCount(void);
-AppStatus_t App_MeterStorageClearAll(void);
-AppStatus_t App_MeterStorageGetInfo(AppMeterStorageInfo_t *p_info);
-void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
+    struct
+    {
+        uint8_t  simMarker;        /* [0]  APP_SIM_GUARD_MARKER */
+        uint8_t  simIccidLen;      /* [1]  ICCID 길이 */
+        uint8_t  simIccid[20];     /* [2..21] ICCID ASCII */
+        uint8_t  unused[17];       /* [22..38] */
+    } simGuard;
 
-
-/* ================================================================
- *  Device Config (Bank1)
- * ================================================================ */
-#define APP_DEVICE_CONFIG_MAGIC         (0x44434647u)   /* 'DCFG' */
-#define APP_DEVICE_CONFIG_VERSION       (0x01u)
-
-/* [DEVCFG-FIELDS 2026-11-30] reserved[32] 배치. 구조체 크기(39B)와 슬롯 레이아웃을
- * 바꾸지 않고 필드를 추가하기 위해 reserved 를 이름 붙여 쓴다(마이그레이션 불필요).
- *   1     reset_enable (기존, app_maint_cli.c)
- *   2..11 dev_serial20 : 단말 식별자 20자리 BCD (10B). ICCID 기반.
- *   12    rsrp_dbm     : QREP 전송 시점 RSRP + 128 (0xFF = 없음)
- *   13    rsrp_day_key : 저장한 날짜 코드 하위 8bit */
-#define APP_DEVCFG_RESET_ENABLE_IDX    (1u)
-#define APP_DEVCFG_DEVSERIAL20_IDX     (2u)
-#define APP_DEVCFG_DEVSERIAL20_LEN     (10u)
-#define APP_DEVCFG_RSRP_DBM_IDX        (12u)
-#define APP_DEVCFG_RSRP_DAY_KEY_IDX    (13u)
-
-//If APP_STORAGE_CONFIG_SLOT_COUNT:4 -> Max 1KByte/4 = 256Byte
-typedef struct APP_METER_STORAGE_PACKED
-{
-    uint8_t  bootCountValid;
-    uint32_t bootCount;
-    uint8_t  logLevel;
-    uint8_t  linkType;          /* 0:LoRa, 1:NB-IoT */
-    uint8_t  reserved[32];      /* 향후 확장용 */
+    struct
+    {
+        uint8_t  diagProfile;      /* [0]  */
+        uint8_t  aliasResetEnable; /* [1]  app.resetEnable 별칭 — 직접 쓰지 말 것 */
+        uint8_t  resetTrackValid;  /* [2]  */
+        uint8_t  resetTrackReason; /* [3]  */
+        uint8_t  commMarker;       /* [4]  */
+        uint8_t  commStrongReport; /* [5]  */
+        uint8_t  commWeakReport;   /* [6]  */
+        uint8_t  commStrongTxMin;  /* [7]  */
+        uint8_t  commWeakTxMin;    /* [8]  */
+        uint8_t  commStrongMMin;   /* [9]  */
+        uint8_t  commWeakMMin;     /* [10] */
+        uint8_t  commFlags;        /* [11] */
+        uint8_t  unused[27];       /* [12..38] */
+    } nfc;
 } AppDeviceConfig_t;
 
 /* Bank1 low-level EEPROM I/O */

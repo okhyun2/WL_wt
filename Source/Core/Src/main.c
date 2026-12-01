@@ -371,21 +371,18 @@ int main(void)
       chkOk = APP_FALSE;
     }
 
-    cfg.bootCount++;
-    cfg.bootCountValid = 1u;
-
     saveStatus = App_DeviceConfigSave(&cfg);
 
     if (saveStatus != APP_STATUS_OK)
     {
       /* 저장 자체가 실패 -> 이번 사이클은 "미증가"로 남는다 */
       EPC_LOGI("test=%s,COUNTER=%05lu,CHK=SAVE_FAIL",
-               APP_EPC_TEST_ID_STRING, (unsigned long)cfg.bootCount);
+               APP_EPC_TEST_ID_STRING, (unsigned long)0u);
     }
     else
     {
       EPC_LOGI("test=%s,COUNTER=%05lu,CHK=%s",
-               APP_EPC_TEST_ID_STRING, (unsigned long)cfg.bootCount,
+               APP_EPC_TEST_ID_STRING, (unsigned long)0u,
                (chkOk == APP_TRUE) ? "OK" : "RECOVERED");
     }
 

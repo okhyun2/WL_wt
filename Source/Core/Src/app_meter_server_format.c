@@ -57,7 +57,6 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
     uint8_t originalAckWait;
     uint8_t originalAckTimeoutSec;
     uint8_t originalAckPoll100Ms;
-    uint8_t originalDeleteAfterSend;
 
     APP_RETURN_IF_FALSE(p_options != NULL, APP_STATUS_INVALID_PARAM);
 
@@ -67,7 +66,6 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
     originalAckWait = p_options->ackWaitEnabled;
     originalAckTimeoutSec = p_options->ackTimeoutSec;
     originalAckPoll100Ms = p_options->ackPoll100Ms;
-    originalDeleteAfterSend = p_options->deleteAfterSend;
 
     p_options->meteringPeriodHours =
         (App_MeterServerOptionsIsPeriodSupported(originalMetering) == APP_TRUE)
@@ -125,16 +123,13 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
             p_options->ackPoll100Ms = 1u;
         }
     }
-    p_options->deleteAfterSend = App_MeterServerOptionsNormalizeBinaryFlag(originalDeleteAfterSend,
-                                                                            (uint8_t)APP_POLICY_DELETE_AFTER_UDP_SEND_SUCCESS);
 
     if ((originalMetering != p_options->meteringPeriodHours) ||
         (originalReporting != p_options->reportingPeriodHours) ||
         (originalSpread != p_options->reportingSpreadHours) ||
         (originalAckWait != p_options->ackWaitEnabled) ||
         (originalAckTimeoutSec != p_options->ackTimeoutSec) ||
-        (originalAckPoll100Ms != p_options->ackPoll100Ms) ||
-        (originalDeleteAfterSend != p_options->deleteAfterSend))
+        (originalAckPoll100Ms != p_options->ackPoll100Ms))
     {
         APP_LOGD("OPT", "opt fix m=%u>%u r=%u>%u s=%u>%u aw=%u>%u at=%u>%u ap=%u>%u d=%u>%u",
                  (unsigned)originalMetering,
@@ -148,10 +143,14 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
                  (unsigned)originalAckTimeoutSec,
                  (unsigned)p_options->ackTimeoutSec,
                  (unsigned)originalAckPoll100Ms,
-                 (unsigned)p_options->ackPoll100Ms,
-                 (unsigned)originalDeleteAfterSend,
-                 (unsigned)p_options->deleteAfterSend);
+                 (unsigned)p_options->ackPoll100Ms);
     }
+
+    /* [PROD-FIXED 2026-12-01] 야간전용은 0/0/0 고정.
+     * 학습(사다리)/NFC/CLI 어느 경로로 들어온 값도 여기서 되돌린다. */
+    p_options->nightOnly      = APP_FALSE;
+    p_options->nightStartHour = 0u;
+    p_options->nightEndHour   = 0u;
 
     return APP_STATUS_OK;
 }
@@ -208,6 +207,11 @@ static uint8_t App_MeterServerFormatCalcChecksum(const uint8_t *p_packet, uint16
 
     return (uint8_t)(sum & 0xFFu);
 }
+
+static const uint8_t g_appMeterServerFwRevision[2] = {
+    (uint8_t)APP_FW_VERSION_MAJOR,
+    (uint8_t)APP_FW_VERSION_MINOR
+};
 
 static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
                                                     uint16_t packetCapacity,
@@ -391,9 +395,6 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
      * 고정 매크로(APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD)는 더 이상 쓰지 않는다. */
     App_MeterServerBuildDeviceSerialBcd(p_options->deviceSerialBcd);
 
-    p_options->firmwareVersion[0] = (uint8_t)APP_FW_VERSION_MAJOR;
-    p_options->firmwareVersion[1] = (uint8_t)APP_FW_VERSION_MINOR;
-
     p_options->terminalBattery.b.alarm = 0;
     /* [BATT-MEAS] 고정 36 대신 ADC 실측값(0.1V). 실패 시 36 폴백. */
     p_options->terminalBattery.b.volt = App_MeterServerReadBatteryVoltX10();
@@ -407,7 +408,6 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->svcAckWaitEnabled = (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE;
     p_options->svcAckTimeoutSec = (uint8_t)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u);
     p_options->svcAckPoll100Ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
-    p_options->deleteAfterSend = (uint8_t)APP_POLICY_DELETE_AFTER_UDP_SEND_SUCCESS;
     p_options->nightOnly      = APP_FALSE;
     p_options->nightStartHour = (uint8_t)APP_COMM_NIGHT_START_HOUR;
     p_options->nightEndHour   = (uint8_t)APP_COMM_NIGHT_END_HOUR;
@@ -537,8 +537,8 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
     status = App_MeterServerFormatAppendBytes(p_packet,
                                               packetCapacity,
                                               &cursor,
-                                              p_options->firmwareVersion,
-                                              sizeof(p_options->firmwareVersion));
+                                              g_appMeterServerFwRevision,
+                                              sizeof(g_appMeterServerFwRevision));
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     p_packet[cursor++] = p_options->terminalBattery.value;
 
@@ -743,7 +743,7 @@ AppStatus_t App_MeterServerFormatBuildFromRecord(const AppMeterServerFormatOptio
                                               p_options->deviceSerialBcd, sizeof(p_options->deviceSerialBcd));
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
-                                              p_options->firmwareVersion, sizeof(p_options->firmwareVersion));
+                                              g_appMeterServerFwRevision, sizeof(g_appMeterServerFwRevision));
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     p_packet[cursor++] = p_options->terminalBattery.value;
 
@@ -1016,8 +1016,8 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
 #endif //(APP_LOG_LEVEL == APP_LOG_LEVEL_E_DEBUG)
 
     APP_LOGD("OPT", "  fw : %u.%u",
-             (unsigned)p_options->firmwareVersion[0],
-             (unsigned)p_options->firmwareVersion[1]);
+             (unsigned)APP_FW_VERSION_MAJOR,
+             (unsigned)APP_FW_VERSION_MINOR);
 
     APP_LOGD("OPT", "  batt : raw=0x%02X volt=%u(x0.1V) alarm=%u",
              p_options->terminalBattery.value,
@@ -1032,7 +1032,6 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
     APP_LOGD("OPT", "  ack_en : %u", (unsigned)p_options->ackWaitEnabled);
     APP_LOGD("OPT", "  ack_to : %u", (unsigned)p_options->ackTimeoutSec);
     APP_LOGD("OPT", "  ack_p  : %u", (unsigned)p_options->ackPoll100Ms);
-    APP_LOGD("OPT", "  del_tx : %u", (unsigned)p_options->deleteAfterSend);
 
     APP_LOGD("OPT", "  slot(i=%u s=%u)",
              (unsigned)g_appMeterServerOptionsRegion.latestSlotIndex,
@@ -1102,8 +1101,8 @@ void App_MeterServerOptionsSetDeviceInfo(AppMeterServerFormatOptions_t *p_option
         (void)memcpy(p_options->deviceSerialBcd, p_serialBcd5,
                      sizeof(p_options->deviceSerialBcd));
     }
-    p_options->firmwareVersion[0] = fwMajor;
-    p_options->firmwareVersion[1] = fwMinor;
+    (void)fwMajor;   /* F/W 는 빌드 상수 고정 */
+    (void)fwMinor;
 }
 
 void App_MeterServerOptionsSetBattery(AppMeterServerFormatOptions_t *p_options,
@@ -1148,14 +1147,12 @@ void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
 void App_MeterServerOptionsSetPolicy(AppMeterServerFormatOptions_t *p_options,
                                      uint8_t ackWaitEnabled,
                                      uint8_t ackTimeoutSec,
-                                     uint8_t ackPoll100Ms,
-                                     uint8_t deleteAfterSend)
+                                     uint8_t ackPoll100Ms)
 {
     if (p_options == NULL) { return; }
     p_options->ackWaitEnabled = ackWaitEnabled;
     p_options->ackTimeoutSec = ackTimeoutSec;
     p_options->ackPoll100Ms = ackPoll100Ms;
-    p_options->deleteAfterSend = deleteAfterSend;
     (void)App_MeterServerOptionsValidate(p_options);
 }
 

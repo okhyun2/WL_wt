@@ -3227,15 +3227,40 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
     AppMeterServerFormatOptions_t opt;
     AppDateTime_t now;
     AppStatus_t status;
+    uint32_t startSec;
+    uint32_t endSec;
+    uint32_t windowSec;
+    uint32_t offsetSec;
+    uint32_t targetSec;
 
     APP_RETURN_IF_FALSE((p_dateKey != NULL) && (p_msOfDay != NULL), APP_STATUS_INVALID_PARAM);
 
     status = App_MeterServerOptionsLoad(&opt);
     APP_RETURN_IF_FALSE(status != APP_STATUS_INVALID_PARAM, APP_STATUS_FATAL);
 
+    if (opt.nightOnly != APP_TRUE)
+    {
+        return APP_STATUS_INVALID_PARAM;   /* 야간전용 꺼짐 -> 창 없음 */
+    }
+
     status = RTC_GetTime(&now);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
+    /* [NIGHT-SPREAD 2026-12-01] 창 시작 정각 고정 -> 창 내부 결정적 분산.
+     * 같은 단말/같은 날짜는 항상 같은 시각, 단말끼리는 UID 해시로 갈린다. */
+    offsetSec = (App_ClockGetDeviceUidHash() ^
+                 (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) % windowSec;
+    targetSec = startSec + offsetSec;
+    if (targetSec >= 86400u)
+    {
+        targetSec -= 86400u;
+        App_FsmMeterScheduleAddOneDay(&now);
+    }
+
+    now.hour   = (uint8_t)(targetSec / 3600u);
+    now.minute = (uint8_t)((targetSec % 3600u) / 60u);
+    now.second = (uint8_t)((targetSec % 3600u) % 60u);
+ 
     /* 오늘의 야간 윈도우가 이미 끝났다면 다음날로 롤오버,
        아직 시작 전이라면 오늘 날짜를 그대로 사용 */
     if (now.hour >= opt.nightEndHour)
@@ -3243,10 +3268,21 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
         App_FsmMeterScheduleAddOneDay(&now);
     }
 
-    now.hour   = opt.nightStartHour;
-    now.minute = 0u;
-    now.second = 0u;
+    /* [NIGHT-SPREAD 2026-12-01] 창 시작 정각 고정 -> 창 내부 결정적 분산.
+     * 같은 단말/같은 날짜는 항상 같은 시각, 단말끼리는 UID 해시로 갈린다. */
+    offsetSec = (App_ClockGetDeviceUidHash() ^
+                 (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) % windowSec;
+    targetSec = startSec + offsetSec;
+    if (targetSec >= 86400u)
+    {
+        targetSec -= 86400u;
+        App_FsmMeterScheduleAddOneDay(&now);
+    }
 
+    now.hour   = (uint8_t)(targetSec / 3600u);
+    now.minute = (uint8_t)((targetSec % 3600u) / 60u);
+    now.second = (uint8_t)((targetSec % 3600u) % 60u);
+ 
     *p_dateKey = App_FsmMeterScheduleDateKey(&now);
     *p_msOfDay = App_FsmMeterScheduleMsOfDay(&now);
 
@@ -4752,10 +4788,8 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
 
             if (App_DeviceConfigLoad(&cfg) == APP_STATUS_NOT_INITIALIZED)
             {
-                App_DeviceConfigSave(&cfg);
+                App_DeviceConfigSave(&cfg);   /* [PROD-SLIM] 최초 1회만 기록(부팅 카운터 삭제) */
             }
-            cfg.bootCount++;
-            App_DeviceConfigSave(&cfg);
             App_DeviceConfigDump(&cfg);
 
             if (App_MeterServerOptionsLoad(&opt) == APP_STATUS_NOT_INITIALIZED)

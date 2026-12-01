@@ -35,7 +35,6 @@ typedef struct
     uint8_t wirelessQuality[10];/* 무선품질 정보 (LoRa 2B / NB-IoT 10B) */
     uint8_t mobileIdBcd[16];    /* 이동통신 ID (NB-IoT만, 16B = IMEI 8(BCD) + IMSI 8(BCD)) */
     uint8_t deviceSerialBcd[5]; /* 단말기 정보 (8B): 일련번호(5(BCD)) */
-    uint8_t firmwareVersion[2]; /*                  + F/W(2(float)) Major(1) + Minor(1)*/
     _unBattery terminalBattery; /*                  + 배터리(1(bit)) */
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
@@ -50,8 +49,7 @@ typedef struct
     uint8_t svcAckWaitEnabled;              /* service 전용: 0:disable, 1:enable */
     uint8_t svcAckTimeoutSec;               /* service 전용: 1..255 sec */
     uint8_t svcAckPoll100Ms;                /* service 전용: 100ms unit, 1..255 */
-    uint8_t deleteAfterSend;                /* 0:mark sent only, 1:delete after success */
-    uint8_t nightOnly;        /* 0=상시, 1=야간전용 전송 */
+    uint8_t nightOnly;        /* [PROD-FIXED] 항상 0 (0/0/0 고정) */
     uint8_t nightStartHour;   /* 0~23 */
     uint8_t nightEndHour;     /* 0~23, exclusive */
 } AppMeterServerFormatOptions_t;
@@ -135,8 +133,7 @@ void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
 void App_MeterServerOptionsSetPolicy(AppMeterServerFormatOptions_t *p_options,
                                      uint8_t ackWaitEnabled,
                                      uint8_t ackTimeoutSec,
-                                     uint8_t ackPoll100Ms,
-                                     uint8_t deleteAfterSend);
+                                     uint8_t ackPoll100Ms);
 void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options,
                                         uint8_t nightOnly,
                                         uint8_t nightStartHour,

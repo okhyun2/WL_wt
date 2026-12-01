@@ -17,12 +17,6 @@
 #include "app_meter.h"
 #include "app_nbiot.h"
 
-/* NFC device config 의 resetEnable 과 같은 reserved 인덱스.
- * 원본 정의: nfc_app_control_command.c 의 NFC_APP_CTRL_DEVICE_RESERVED_RESET_ENABLE_IDX (1U).
- * 해당 매크로가 헤더에 노출되어 있지 않아 같은 값을 로컬 상수로 둔다.
- * 원본 인덱스가 바뀌면 이 값도 반드시 함께 바꿔야 한다. */
-#define MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX   (1U)
-
 #define MCLI_TAG            "MCLI"
 
 /* ---- static buffers (스택 1KB 제약) ---- */
@@ -74,21 +68,16 @@ typedef enum
     MCLI_F_ACK_WAIT,
     MCLI_F_ACK_TIMEOUT_S,
     MCLI_F_ACK_POLL,
-    MCLI_F_DELETE_AFTER_SEND,
     MCLI_F_NIGHT_ONLY,
     MCLI_F_NIGHT_START,
     MCLI_F_NIGHT_END,
-    MCLI_F_LOG_LEVEL,
     MCLI_F_SVC_ACK_WAIT,        /* [MCLI-SEMANTIC 2026-11-27] service 전용 ACK 3종 */
     MCLI_F_SVC_ACK_TIMEOUT_S,
     MCLI_F_SVC_ACK_POLL,
-    MCLI_F_LINK_TYPE,           /* device config: 0=LoRa, 1=NB-IoT */
-    MCLI_F_BOOT_COUNT,          /* device config: 읽기 전용 */
     MCLI_F_DEV_SERIAL20,        /* [DEVCFG-DEVSERIAL20] EEPROM 캐시, 읽기 전용 */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
-    MCLI_F_REC_COUNT,
-    MCLI_F_RESET_ENABLE
+    MCLI_F_REC_COUNT
 } McliField_t;
 
 typedef struct
@@ -113,20 +102,15 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "svc_ack_wait",     1u, MCLI_F_SVC_ACK_WAIT     },
     { "svc_ack_timeout_s",1u, MCLI_F_SVC_ACK_TIMEOUT_S},
     { "svc_ack_poll_100ms",1u,MCLI_F_SVC_ACK_POLL     },
-    { "link_type",        1u, MCLI_F_LINK_TYPE        },
-    { "boot_count",       0u, MCLI_F_BOOT_COUNT       },
     { "dev_serial20",     0u, MCLI_F_DEV_SERIAL20     },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
-    { "delete_after_send",1u, MCLI_F_DELETE_AFTER_SEND},
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
     { "night_end",        1u, MCLI_F_NIGHT_END        },
-    { "log_level",        1u, MCLI_F_LOG_LEVEL        },
     { "batt_mv",          0u, MCLI_F_BATT_MV          },
     { "rec_count",        0u, MCLI_F_REC_COUNT        },
     { "iccid",            0u, MCLI_F_ICCID            },
-    { "rsrp",             0u, MCLI_F_RSRP             },
-    { "reset_enable",     1u, MCLI_F_RESET_ENABLE     }
+    { "rsrp",             0u, MCLI_F_RSRP             }
 };
 
 /* ============================================================
@@ -344,12 +328,6 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_SVC_ACK_POLL:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckPoll100Ms);
             break;
-        case MCLI_F_LINK_TYPE:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)dev.linkType);
-            break;
-        case MCLI_F_BOOT_COUNT:
-            (void)snprintf(buf, sizeof(buf), "OK %lu\r\n", (unsigned long)dev.bootCount);
-            break;
         case MCLI_F_DEV_SERIAL20:
             if (App_DeviceConfigGetDevSerial20Ascii(num, sizeof(num)) == APP_STATUS_OK)
             {
@@ -375,9 +353,6 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             }
             break;
         }
-        case MCLI_F_DELETE_AFTER_SEND:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.deleteAfterSend);
-            break;
         case MCLI_F_NIGHT_ONLY:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightOnly);
             break;
@@ -386,15 +361,6 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
         case MCLI_F_NIGHT_END:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightEndHour);
-            break;
-
-        case MCLI_F_LOG_LEVEL:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)dev.logLevel);
-            break;
-
-        case MCLI_F_RESET_ENABLE:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n",
-                           (unsigned)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
             break;
 
         case MCLI_F_BATT_MV:
@@ -493,13 +459,9 @@ static void McliEmitConfig(void)
     McliWriteU32("svc_ack_wait",      opt.svcAckWaitEnabled);
     McliWriteU32("svc_ack_timeout_s", opt.svcAckTimeoutSec);
     McliWriteU32("svc_ack_poll_100ms",opt.svcAckPoll100Ms);
-    McliWriteU32("delete_after_send", opt.deleteAfterSend);
     McliWriteU32("night_only",        opt.nightOnly);
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
-    McliWriteU32("log_level",         dev.logLevel);
-    McliWriteU32("link_type",         dev.linkType);
-    McliWriteU32("boot_count",        dev.bootCount);
 
     /* [DEVCFG-DEVSERIAL20 / DEVCFG-RSRP] EEPROM 캐시 - 모뎀 없이 조회 가능 */
     {
@@ -529,9 +491,6 @@ static void McliEmitConfig(void)
         }
         McliWrite(buf);
     }
-
-    McliWriteU32("reset_enable",
-                 (uint32_t)((dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] != 0u) ? 1u : 0u));
 
     if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
     {
@@ -587,7 +546,6 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
         case MCLI_F_SVC_ACK_WAIT:      p_opt->svcAckWaitEnabled    = (uint8_t)v; break;
         case MCLI_F_SVC_ACK_TIMEOUT_S: p_opt->svcAckTimeoutSec     = (uint8_t)v; break;
         case MCLI_F_SVC_ACK_POLL:      p_opt->svcAckPoll100Ms      = (uint8_t)v; break;
-        case MCLI_F_DELETE_AFTER_SEND: p_opt->deleteAfterSend      = (uint8_t)v; break;
         case MCLI_F_NIGHT_ONLY:        p_opt->nightOnly            = (uint8_t)v; break;
         case MCLI_F_NIGHT_START:       p_opt->nightStartHour       = (uint8_t)v; break;
         case MCLI_F_NIGHT_END:         p_opt->nightEndHour         = (uint8_t)v; break;
@@ -612,38 +570,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
 
     field = kMcliKeys[(uint8_t)keyIdx].field;
 
-    /* log_level / reset_enable / link_type 은 device config 쪽 */
-    if ((field == MCLI_F_LOG_LEVEL) || (field == MCLI_F_RESET_ENABLE) ||
-        (field == MCLI_F_LINK_TYPE))
-    {
-        if (((field == MCLI_F_RESET_ENABLE) || (field == MCLI_F_LINK_TYPE)) && (v > 1u))
-        {
-            McliWrite("ERR 3 bad_value\r\n"); return;
-        }
-        (void)memset(&dev, 0, sizeof(dev));
-        if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
-        {
-            McliWrite("ERR 5 load\r\n"); return;
-        }
-        if (field == MCLI_F_LOG_LEVEL)
-        {
-            dev.logLevel = (uint8_t)v;
-        }
-        else if (field == MCLI_F_LINK_TYPE)
-        {
-            dev.linkType = (uint8_t)v;
-        }
-        else
-        {
-            dev.reserved[MCLI_DEVCFG_RESERVED_RESET_ENABLE_IDX] = (uint8_t)(v != 0u ? 1u : 0u);
-        }
-        if (App_DeviceConfigSave(&dev) != APP_STATUS_OK)
-        {
-            McliWrite("ERR 6 save\r\n"); return;
-        }
-        McliWrite("OK\r\n");
-        return;
-    }
+    (void)dev;   /* [PROD-SLIM] MCLI device config 항목 없음 */
 
     if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
     {
