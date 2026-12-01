@@ -64,6 +64,7 @@ typedef enum
     MCLI_F_RSRP,
     MCLI_F_METERING_H,
     MCLI_F_REPORTING_H,
+    MCLI_F_SPREAD_H,
     MCLI_F_ACK_WAIT,
     MCLI_F_ACK_TIMEOUT_S,
     MCLI_F_ACK_POLL,
@@ -94,6 +95,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "dev_serial",       0u, MCLI_F_DEV_SERIAL       },
     { "metering_h",       1u, MCLI_F_METERING_H       },
     { "reporting_h",      1u, MCLI_F_REPORTING_H      },
+    { "spread_h",         1u, MCLI_F_SPREAD_H         },
     { "ack_wait",         1u, MCLI_F_ACK_WAIT         },
     { "ack_timeout_s",    1u, MCLI_F_ACK_TIMEOUT_S    },
     { "ack_poll_100ms",   1u, MCLI_F_ACK_POLL         },
@@ -305,6 +307,9 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_REPORTING_H:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingPeriodHours);
             break;
+        case MCLI_F_SPREAD_H:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingSpreadHours);
+            break;
         case MCLI_F_ACK_WAIT:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackWaitEnabled);
             break;
@@ -447,6 +452,7 @@ static void McliEmitConfig(void)
 
     McliWriteU32("metering_h",        opt.meteringPeriodHours);
     McliWriteU32("reporting_h",       opt.reportingPeriodHours);
+    McliWriteU32("spread_h",          opt.reportingSpreadHours);
     McliWriteU32("ack_wait",          opt.ackWaitEnabled);
     McliWriteU32("ack_timeout_s",     opt.ackTimeoutSec);
     McliWriteU32("ack_poll_100ms",    opt.ackPoll100Ms);
@@ -533,6 +539,7 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
     {
         case MCLI_F_METERING_H:        p_opt->meteringPeriodHours  = (uint8_t)v; break;
         case MCLI_F_REPORTING_H:       p_opt->reportingPeriodHours = (uint8_t)v; break;
+        case MCLI_F_SPREAD_H:          p_opt->reportingSpreadHours = (uint8_t)v; break;
         case MCLI_F_ACK_WAIT:          p_opt->ackWaitEnabled       = (uint8_t)v; break;
         case MCLI_F_ACK_TIMEOUT_S:     p_opt->ackTimeoutSec        = (uint8_t)v; break;
         case MCLI_F_ACK_POLL:          p_opt->ackPoll100Ms         = (uint8_t)v; break;

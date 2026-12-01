@@ -252,6 +252,7 @@ static uint8_t g_appNbiotLastCeerValid = APP_FALSE;
 #define APP_DL_CMD_ACK                        (0x10u)
 #define APP_DL_CMD_RESET                      (0x50u)
 #define APP_DL_CMD_PERIOD                     (0x51u)
+#define APP_DL_CMD_SPREAD                     (0x52u)
 /* [FW-UPD 6.9] 앱 업데이트 시작: [ver(2)][size(4)][crc32(4)][ip(4)][port(2)] 수신 ->
  * DlMeta(META page2) 기록 후 소프트 리셋. 부트가 BOOT UDP 다운로드를 수행한다. */
 #define APP_DL_CMD_FW_BEGIN                    (0x54u)
@@ -3687,8 +3688,9 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             (void)App_MeterServerOptionsValidate(&opt);
             if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh (saved)",
-                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
+                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh spread=%uh (saved)",
+                         (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours,
+                         (unsigned)opt.reportingSpreadHours);
             }
             else
             {
@@ -3697,6 +3699,64 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             }
             break;
         }
+
+        case APP_DL_CMD_SPREAD:
+            /* [SPREAD-REJECT 2026-12-01] 6.6(period) 과 동일한 규칙으로 통일한다.
+             *   - 0        : legacy(고정 600초 폴백) — 유효한 설정이므로 적용
+             *   - 미지원 값 : 거부하고 기존 값 유지 (종전에는 Save 내부 정규화로
+             *                 기본값 0 으로 조용히 소실됐다)
+             *   - 보고주기 초과 : 거부하고 기존 값 유지 (종전에는 보고주기로 클램프했으나
+             *                 서버가 요청한 값과 다른 값이 저장되는 문제가 있었다)
+             *   - 변경 없음 : EEPROM 쓰기 생략
+             * 로그는 항상 정규화 후 실제 저장값을 찍어, 요청값과 저장값이 다르면
+             * 둘을 함께 남긴다. */
+            if (len < 5u)
+            {
+                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) payload short (len=%u) -> ignore", (unsigned)len);
+                break;
+            }
+            optStatus = App_MeterServerOptionsLoad(&opt);
+            if ((optStatus != APP_STATUS_OK) && (optStatus != APP_STATUS_NOT_INITIALIZED))
+            {
+                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) options load fail (%d) -> ignore", (int)optStatus);
+                break;
+            }
+            if (p_frame[3] != 0u)
+            {
+                if (App_MeterServerOptionsIsPeriodSupported(p_frame[3]) != APP_TRUE)
+                {
+                    APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) %uh unsupported -> keep %uh",
+                             (unsigned)p_frame[3], (unsigned)opt.reportingSpreadHours);
+                    break;
+                }
+                if (p_frame[3] > opt.reportingPeriodHours)
+                {
+                    APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) %uh over report period %uh -> keep %uh",
+                             (unsigned)p_frame[3], (unsigned)opt.reportingPeriodHours,
+                             (unsigned)opt.reportingSpreadHours);
+                    break;
+                }
+            }
+            if (p_frame[3] == opt.reportingSpreadHours)
+            {
+                APP_LOGN("NBIOT", "[[DlCmd]] spread(6.7) no change (req=%uh, cur=%uh) -> skip save",
+                         (unsigned)p_frame[3], (unsigned)opt.reportingSpreadHours);
+                break;
+            }
+            opt.reportingSpreadHours = p_frame[3];
+            (void)App_MeterServerOptionsValidate(&opt);
+
+            if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
+            {
+                APP_LOGN("NBIOT", "[[DlCmd]] spread(6.7) applied spread=%uh (saved)",
+                         (unsigned)opt.reportingSpreadHours);
+            }
+            else
+            {
+                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) save FAILED (spread=%uh)",
+                         (unsigned)opt.reportingSpreadHours);
+            }
+            break;
 
 #if (defined(APP_NBIOT_FW_UPD_ENABLE) && (APP_NBIOT_FW_UPD_ENABLE == 1))
         case APP_DL_CMD_FW_BEGIN:
@@ -12250,11 +12310,24 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
                     size_t revLen = strlen(p_comma + 1);
                     (void)memmove(modFw, p_comma + 1, revLen + 1u);
                 }
-                if (strlen(modFw) > APP_QUALITY_REPORT_MODULE_FW_MAX)
+
+                /* [QREP-FW-REV 2026-12-01] 예산은 규격 필드(20B)에서 단말 F/W 접두어를
+                 * 뺀 나머지로 유도한다. 종전 하드코딩 11 은 접두어 길이가 바뀌면 어긋났다.
+                 * 모듈 리비전이 예산을 넘는 것은 규격상 정상 상황이므로 WARN 을 쓰지 않는다
+                 * (실측 12-01 15:51: "SEBoot,V100R001C00..." -> 11B 예산). */
                 {
-                    modFw[APP_QUALITY_REPORT_MODULE_FW_MAX] = '\0';
-                    APP_LOGW("NBIOT", "[[QREP]] module FW rev over %uB, cut: %s",
-                             (unsigned)APP_QUALITY_REPORT_MODULE_FW_MAX, modFw);
+                    size_t prefixLen = strlen(APP_FW_VERSION_STRING) + 1u;   /* '/' 포함 */
+                    size_t modFwMax  = (prefixLen < (size_t)APP_QUALITY_REPORT_FW_FIELD_MAX)
+                                     ? ((size_t)APP_QUALITY_REPORT_FW_FIELD_MAX - prefixLen)
+                                     : 1u;
+
+                    if (modFwMax > (sizeof(modFw) - 1u)) { modFwMax = sizeof(modFw) - 1u; }
+                    if (strlen(modFw) > modFwMax)
+                    {
+                        modFw[modFwMax] = '\0';
+                        APP_LOGI("NBIOT", "[[QREP]] module FW rev clamped to %uB (field 20B - dev fw %uB): %s",
+                                 (unsigned)modFwMax, (unsigned)prefixLen, modFw);
+                    }
                 }
                 APP_LOGD("NBIOT", "[[QREP]] module FW rev=%s", modFw);
             }

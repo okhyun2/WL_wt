@@ -33,6 +33,7 @@
 
 #define NFC_APP_CTRL_APPLY_METERING_BIT                     (1U << 0)
 #define NFC_APP_CTRL_APPLY_REPORTING_BIT                    (1U << 1)
+#define NFC_APP_CTRL_APPLY_SPREAD_BIT                       (1U << 3)
 #define NFC_APP_CTRL_APPLY_ACK_WAIT_BIT                     (1U << 0)
 #define NFC_APP_CTRL_APPLY_ACK_TIMEOUT_BIT                  (1U << 1)
 #define NFC_APP_CTRL_APPLY_ACK_POLL_BIT                     (1U << 2)
@@ -118,6 +119,8 @@ static uint8_t nfc_app_ctrl_get_device_reset_enable(const AppDeviceConfig_t *p_d
     {
         return 1U;
     }
+    /* [PROD-SPLIT 2026-12-01] 단일 소스 = nfc.resetEnable (종전 app.resetEnable 은
+     * simMarker 와 같은 바이트여서 항상 0xA5 != 0 -> 허용으로 오독됐다) */
     return (uint8_t)(p_device->nfc.resetEnable != 0U ? 1U : 0U);
 }
 
@@ -356,6 +359,7 @@ static uint8_t nfc_app_ctrl_compare_schedule(const AppMeterServerFormatOptions_t
 
     mismatch += (uint8_t)(lhs->meteringPeriodHours != rhs->meteringPeriodHours);
     mismatch += (uint8_t)(lhs->reportingPeriodHours != rhs->reportingPeriodHours);
+    mismatch += (uint8_t)(lhs->reportingSpreadHours != rhs->reportingSpreadHours);
     return mismatch;
 }
 
@@ -482,7 +486,7 @@ static uint8_t nfc_app_ctrl_handle_nb(const NfcAppCtrlCmd_t *p_cmd,
             }
             if (nfc_app_ctrl_validate_schedule_values(p_req->nbPeriodSet.meteringPeriodHours,
                                                       p_req->nbPeriodSet.reportingPeriodHours,
-                                                      0U) == 0U)
+                                                      options.reportingSpreadHours) == 0U)
             {
                 return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
             }
@@ -511,6 +515,52 @@ static uint8_t nfc_app_ctrl_handle_nb(const NfcAppCtrlCmd_t *p_cmd,
             {
                 p_rsp->nbPeriodGet.meteringPeriodHours = options.meteringPeriodHours;
                 p_rsp->nbPeriodGet.reportingPeriodHours = options.reportingPeriodHours;
+                *p_rsp_len = 2U;
+            }
+            else
+            {
+                *p_rsp_len = 0U;
+            }
+            *p_op_status = nfc_app_ctrl_map_status(status);
+            return (uint8_t)NFC_CMD_RESULT_OK;
+
+        case NFC_APP_CTRL_NB_SPREAD_SET:
+            status = nfc_app_ctrl_load_options(&options);
+            if (status != APP_STATUS_OK)
+            {
+                *p_op_status = nfc_app_ctrl_map_status(status);
+                *p_rsp_len = 0U;
+                return (uint8_t)NFC_CMD_RESULT_OK;
+            }
+            if ((nfc_app_ctrl_is_supported_period(p_req->nbSpreadSet.reportingSpreadHours) == 0U) ||
+                ((p_req->nbSpreadSet.reportingSpreadHours != 0U) &&
+                 (p_req->nbSpreadSet.reportingSpreadHours > options.reportingPeriodHours)))
+            {
+                return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
+            }
+            options.reportingSpreadHours = p_req->nbSpreadSet.reportingSpreadHours;
+            status = App_MeterServerOptionsValidate(&options);
+            if (status == APP_STATUS_OK)
+            {
+                status = App_MeterServerOptionsSave(&options);
+            }
+            verifyResult = (uint8_t)(status == APP_STATUS_OK ? 0U : 1U);
+            if (status == APP_STATUS_OK)
+            {
+                nfc_app_ctrl_store_shadow_options(&options);
+            }
+            p_rsp->nbSpreadSet.reportingSpreadHours = options.reportingSpreadHours;
+            p_rsp->nbSpreadSet.verifyResult = verifyResult;
+            *p_rsp_len = 2U;
+            *p_op_status = nfc_app_ctrl_map_status(status);
+            return (uint8_t)NFC_CMD_RESULT_OK;
+
+        case NFC_APP_CTRL_NB_SPREAD_GET:
+            status = nfc_app_ctrl_load_options(&options);
+            if (status == APP_STATUS_OK)
+            {
+                p_rsp->nbSpreadGet.reportingSpreadHours = options.reportingSpreadHours;
+                p_rsp->nbSpreadGet.reportingPeriodHours = options.reportingPeriodHours;
                 *p_rsp_len = 2U;
             }
             else
@@ -776,6 +826,7 @@ static uint8_t nfc_app_ctrl_handle_param_runtime_info_get(NfcAppCtrlRspPayload_u
 
         p_rsp->paramRuntimeInfoGet.meteringPeriodHours = options.meteringPeriodHours;
         p_rsp->paramRuntimeInfoGet.reportingPeriodHours = options.reportingPeriodHours;
+        p_rsp->paramRuntimeInfoGet.reportingSpreadHours = options.reportingSpreadHours;
 
         flags |= NFC_APP_CTRL_RUNTIME_INFO_FLAG_SCHEDULE_VALID;
         if (App_UtilIsAllZero(options.deviceSerialBcd, sizeof(options.deviceSerialBcd)) == 0U)
@@ -812,7 +863,7 @@ static uint8_t nfc_app_ctrl_handle_param_runtime_info_get(NfcAppCtrlRspPayload_u
     }
 
     p_rsp->paramRuntimeInfoGet.flags = flags;
-    *p_rsp_len = 21U;
+    *p_rsp_len = 22U;
     *p_op_status = (uint8_t)NFC_APP_CTRL_OP_OK;
     return (uint8_t)NFC_CMD_RESULT_OK;
 }
@@ -842,8 +893,9 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             {
                 p_rsp->paramScheduleGet.meteringPeriodHours = options.meteringPeriodHours;
                 p_rsp->paramScheduleGet.reportingPeriodHours = options.reportingPeriodHours;
+                p_rsp->paramScheduleGet.reportingSpreadHours = options.reportingSpreadHours;
                 p_rsp->paramScheduleGet.flags = 0U;
-                *p_rsp_len = 4U;
+                *p_rsp_len = 5U;
             }
             else
             {
@@ -863,9 +915,10 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             applyMask = p_req->paramScheduleSet.applyMask;
             if ((applyMask & NFC_APP_CTRL_APPLY_METERING_BIT) != 0U) { options.meteringPeriodHours = p_req->paramScheduleSet.meteringPeriodHours; }
             if ((applyMask & NFC_APP_CTRL_APPLY_REPORTING_BIT) != 0U) { options.reportingPeriodHours = p_req->paramScheduleSet.reportingPeriodHours; }
+            if ((applyMask & NFC_APP_CTRL_APPLY_SPREAD_BIT) != 0U) { options.reportingSpreadHours = p_req->paramScheduleSet.reportingSpreadHours; }
             if (nfc_app_ctrl_validate_schedule_values(options.meteringPeriodHours,
                                                       options.reportingPeriodHours,
-                                                      0U) == 0U)
+                                                      options.reportingSpreadHours) == 0U)
             {
                 return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
             }
@@ -886,8 +939,9 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             }
             p_rsp->paramScheduleSet.meteringPeriodHours = options.meteringPeriodHours;
             p_rsp->paramScheduleSet.reportingPeriodHours = options.reportingPeriodHours;
+            p_rsp->paramScheduleSet.reportingSpreadHours = options.reportingSpreadHours;
             p_rsp->paramScheduleSet.verifyResult = verifyResult;
-            *p_rsp_len = 4U;
+            *p_rsp_len = 5U;
             *p_op_status = (verifyResult == 0U) ? (uint8_t)NFC_APP_CTRL_OP_OK : nfc_app_ctrl_map_status(status);
             if ((verifyResult != 0U) && (status == APP_STATUS_OK))
             {
@@ -1105,6 +1159,7 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                     {
                         options.meteringPeriodHours = defaults.meteringPeriodHours;
                         options.reportingPeriodHours = defaults.reportingPeriodHours;
+                        options.reportingSpreadHours = defaults.reportingSpreadHours;
                     }
                     if ((p_req->paramRestoreDefault.targetGroup == NFC_APP_CTRL_READBACK_GROUP_ALL) ||
                         (p_req->paramRestoreDefault.targetGroup == NFC_APP_CTRL_READBACK_GROUP_POLICY))

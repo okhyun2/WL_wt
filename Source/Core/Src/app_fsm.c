@@ -209,6 +209,7 @@ static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag);
 static AppStatus_t App_FsmMeterScheduleConsumeDueNow(void);
 static AppStatus_t App_FsmTxScheduleConsumeDueNow(uint8_t *p_consumed);
 static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due);
+static AppStatus_t App_FsmTxScheduleLoadSpreadMaxMs(uint32_t *p_spreadMaxMs);
 static uint8_t App_FsmScheduleIsEarlierOrEqual(uint32_t lhsDateKey,
                                                uint32_t lhsMsOfDay,
                                                uint32_t rhsDateKey,
@@ -2594,6 +2595,23 @@ static AppStatus_t App_FsmTxScheduleLoadPeriod(uint8_t *p_periodHours)
     return APP_STATUS_OK;
 }
 
+static AppStatus_t App_FsmTxScheduleLoadSpreadMaxMs(uint32_t *p_spreadMaxMs)
+{
+    AppMeterServerFormatOptions_t options;
+    AppStatus_t status;
+
+    APP_RETURN_IF_FALSE(p_spreadMaxMs != NULL, APP_STATUS_INVALID_PARAM);
+
+    status = App_MeterServerOptionsLoad(&options);
+    if ((status != APP_STATUS_OK) && (status != APP_STATUS_NOT_INITIALIZED))
+    {
+        return status;
+    }
+
+    *p_spreadMaxMs = App_MeterServerOptionsGetReportingSpreadMs(&options);
+    return APP_STATUS_OK;
+}
+ 
 /* [MGMT-SCHEDULE] dateKey(YYYYMMDD)에 하루를 더한다(월/연도 경계 처리). */
 /* [MGMT-WINDOW] 마지막 전송(due 소비)일 기록 - QREP lastDays와 동일 역할. */
 
@@ -3095,19 +3113,33 @@ static AppStatus_t App_FsmTxScheduleEnsureInitialized(void)
 
     status = App_FsmTxScheduleLoadPeriod(&periodHours);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    status = App_FsmTxScheduleEnsureInitializedCommon(&g_appFsmTxSchedule,
-                                                      periodHours,
-                                                      APP_FSM_TX_DEVICE_SPREAD_MAX_MS,
-                                                      0x53525643u,
-                                                      APP_FSM_TX_SERVICE_SLOT_OFFSET_MS,
-                                                      "[[ServiceTxSchedule]]",
-                                                      "service tx schedule disabled",
+    /* [SPREAD-DL 2026-12-01] 서버 하향 0x52(6.7 분산 간격)로 설정된 값을 실제 스케줄에 반영한다.
+     * 종전에는 옵션에서 이 값을 읽는 로더(App_FsmTxScheduleLoadSpreadMaxMs)가 어디서도
+     * 호출되지 않아, 0x52 로 저장해도 전송 시각이 상수 600s 로 고정돼 있었다.
+     * 옵션값 0(legacy)이면 App_MeterServerOptionsGetReportingSpreadMs 가 600s 폴백을
+     * 돌려주므로 기본 동작은 종전과 동일하다. */
+    {
+        uint32_t spreadMaxMs = APP_FSM_TX_DEVICE_SPREAD_MAX_MS;
+
+        if (App_FsmTxScheduleLoadSpreadMaxMs(&spreadMaxMs) != APP_STATUS_OK)
+        {
+            spreadMaxMs = APP_FSM_TX_DEVICE_SPREAD_MAX_MS;
+        }
+
+        status = App_FsmTxScheduleEnsureInitializedCommon(&g_appFsmTxSchedule,
+                                                          periodHours,
+                                                          spreadMaxMs,
+                                                          0x53525643u,
+                                                          APP_FSM_TX_SERVICE_SLOT_OFFSET_MS,
+                                                          "[[ServiceTxSchedule]]",
+                                                          "service tx schedule disabled",
 #ifdef APP_DEBUG_TX_PERIOD_MS
-                                                    APP_DEBUG_TX_PERIOD_MS
+                                                          APP_DEBUG_TX_PERIOD_MS
 #else
-                                                    App_FsmGetRuntimeServiceTxPeriodMs()
+                                                          App_FsmGetRuntimeServiceTxPeriodMs()
 #endif
-                                                    );
+        );
+    }
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     return APP_STATUS_OK;

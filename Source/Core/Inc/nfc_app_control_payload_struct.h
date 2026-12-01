@@ -24,6 +24,10 @@ typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint
 typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t verifyResult; uint8_t reserved[29]; } NfcRspNbPeriodSet_t;
 typedef struct { uint8_t reserved[32]; } NfcReqNbPeriodGet_t;
 typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved[30]; } NfcRspNbPeriodGet_t;
+typedef struct { uint8_t reportingSpreadHours; uint8_t reserved[31]; } NfcReqNbSpreadSet_t;
+typedef struct { uint8_t reportingSpreadHours; uint8_t verifyResult; uint8_t reserved[30]; } NfcRspNbSpreadSet_t;
+typedef struct { uint8_t reserved[32]; } NfcReqNbSpreadGet_t;
+typedef struct { uint8_t reportingSpreadHours; uint8_t reportingPeriodHours; uint8_t reserved[30]; } NfcRspNbSpreadGet_t;
 typedef struct { uint8_t reserved[32]; } NfcReqNbAckStatusGet_t;
 typedef struct { uint8_t ackWaitEnabled; uint8_t lastAckState; uint8_t pendingTx; uint8_t reserved0; uint8_t reserved[28]; } NfcRspNbAckStatusGet_t;
 
@@ -43,9 +47,9 @@ typedef struct { uint8_t itemId; uint8_t executed; uint8_t passed; uint8_t statu
 
 /* PARAMETER group */
 typedef struct { uint8_t reserved[32]; } NfcReqParamScheduleGet_t;
-typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t flags; uint8_t reserved[28]; } NfcRspParamScheduleGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved (프레임 오프셋 유지) */
-typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t applyMask; uint8_t reserved[28]; } NfcReqParamScheduleSet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
-typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t verifyResult; uint8_t reserved[28]; } NfcRspParamScheduleSet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
+typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t flags; uint8_t reserved[27]; } NfcRspParamScheduleGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved (프레임 오프셋 유지) */
+typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t applyMask; uint8_t reserved[27]; } NfcReqParamScheduleSet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
+typedef struct { uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t verifyResult; uint8_t reserved[27]; } NfcRspParamScheduleSet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
 typedef struct { uint8_t reserved[32]; } NfcReqParamPolicyGet_t;
 typedef struct
 {
@@ -109,7 +113,7 @@ typedef struct { uint8_t targetGroup; uint8_t verifyResult; uint8_t reserved[30]
 typedef struct { uint8_t targetGroup; uint8_t reserved[31]; } NfcReqParamReadbackGet_t;
 typedef struct { uint8_t mismatchCount; uint8_t lastError; uint8_t reserved0; uint8_t reserved1; uint8_t reserved[28]; } NfcRspParamReadbackGet_t;
 typedef struct { uint8_t reserved[32]; } NfcReqParamRuntimeInfoGet_t;
-typedef struct { uint8_t imeiBcd[8]; uint8_t rssiDbmLe[2]; uint8_t rsrpDbmLe[2]; uint8_t deviceSerialBcd[5]; uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t flags; uint8_t reserved[11]; } NfcRspParamRuntimeInfoGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
+typedef struct { uint8_t imeiBcd[8]; uint8_t rssiDbmLe[2]; uint8_t rsrpDbmLe[2]; uint8_t deviceSerialBcd[5]; uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t flags; uint8_t reserved[10]; } NfcRspParamRuntimeInfoGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
 #pragma pack(pop)
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -120,6 +124,8 @@ typedef union
     NfcReqNbResetExecute_t      nbResetExecute;
     NfcReqNbPeriodSet_t         nbPeriodSet;
     NfcReqNbPeriodGet_t         nbPeriodGet;
+    NfcReqNbSpreadSet_t         nbSpreadSet;
+    NfcReqNbSpreadGet_t         nbSpreadGet;
     NfcReqNbAckStatusGet_t      nbAckStatusGet;
     //NfcReqDiagnosisRunQuick_t   diagnosisRunQuick;
     //NfcReqDiagnosisRunFull_t    diagnosisRunFull;
@@ -144,6 +150,8 @@ typedef union
     NfcRspNbResetExecute_t      nbResetExecute;
     NfcRspNbPeriodSet_t         nbPeriodSet;
     NfcRspNbPeriodGet_t         nbPeriodGet;
+    NfcRspNbSpreadSet_t         nbSpreadSet;
+    NfcRspNbSpreadGet_t         nbSpreadGet;
     NfcRspNbAckStatusGet_t      nbAckStatusGet;
     //NfcRspDiagnosisRunQuick_t   diagnosisRunQuick;
     //NfcRspDiagnosisRunFull_t    diagnosisRunFull;
