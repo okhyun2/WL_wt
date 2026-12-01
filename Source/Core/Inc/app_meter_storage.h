@@ -101,54 +101,63 @@ AppStatus_t App_MeterStorageClearAll(void);
 AppStatus_t App_MeterStorageGetInfo(AppMeterStorageInfo_t *p_info);
 void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
 
-/* [PROD-EXPLICIT 2026-12-01] 39B reserved 를 이름 있는 필드로 전개.
- * 크기(39B)는 유지한다. 같은 바이트를 여러 주체가 각자의 이름으로 쓰고 있어
- * (상호 배타 아님) 뷰로 분리했다.
- *   app      : 리셋 허용 / 단말 20자리 / RSRP 캐시
- *   simGuard : 유심 교체 지문 (marker, len, ICCID ASCII)
- *   nfc      : NFC 진단/리셋 추적 + 적응 통신 정책 캐시
- * 주의: app / simGuard / nfc 는 같은 바이트를 겹쳐 쓴다. */
+/* [PROD-SPLIT 2026-12-01] 종전 39B union 은 app / simGuard / nfc 세 뷰가 같은 바이트를
+ * 겹쳐 써서 서로를 덮어썼다. 실측(12-01 15:51 로그): [[SimGuard]] baseline 이 ICCID ASCII
+ * 를 offset 1.. 에 기록하는 순간 0.4초 전에 저장한 dev_serial20(BCD)이 소실되어
+ * "13383938323036383038" 으로 읽혔다. 또한 simMarker(0xA5)가 app.resetEnable 자리에
+ * 겹쳐 원격 리셋이 항상 허용으로 보이는 상태였다.
+ *
+ * 세 그룹을 서로 다른 오프셋에 배치해 겹침을 없앤다. 그룹 내부만 이름 있는 필드로 두고
+ * raw[] 는 덤프/와이어 호환용으로 유지한다.
+ *   app      :  0..12  (13B)
+ *   simGuard : 13..34  (22B)
+ *   nfc      : 35..46  (12B)
+ *   reserved : 47      ( 1B)  -> 총 48B
+ * 양산 전이므로 payloadSize 변경(39->48)은 허용. 기존 슬롯은 크기 불일치로 무효 처리되고
+ * App_DeviceConfigSetDefaults() 로 재시작한다. */
 typedef union
 {
-    uint8_t raw[39];
+    uint8_t raw[48];
 
     struct
     {
-        uint8_t  resetEnable;      /* [0]  NFC 원격 리셋 허용 */
-        uint8_t  devSerial20[10];  /* [1..10] 단말 식별자 20자리 BCD */
-        uint8_t  rsrpDbm;          /* [11] QREP 시점 RSRP+128 (0xFF=없음) */
-        uint8_t  rsrpDayKey;       /* [12] 저장 날짜 코드 하위 8bit */
-        uint8_t  unused[26];       /* [13..38] */
-    } app;
+        struct
+        {
+            uint8_t  devSerial20[10];  /* [0..9]  단말 식별자 20자리 BCD */
+            uint8_t  rsrpDbm;          /* [10] QREP 시점 RSRP+128 (0xFF=없음) */
+            uint8_t  rsrpDayKey;       /* [11] 저장 날짜 코드 하위 8bit */
+            uint8_t  pad;              /* [12] 정렬 패딩 */
+        } app;
 
-    struct
-    {
-        uint8_t  simMarker;        /* [0]  APP_SIM_GUARD_MARKER */
-        uint8_t  simIccidLen;      /* [1]  ICCID 길이 */
-        uint8_t  simIccid[20];     /* [2..21] ICCID ASCII */
-        uint8_t  unused[17];       /* [22..38] */
-    } simGuard;
+        struct
+        {
+            uint8_t  simMarker;        /* [13] APP_SIM_GUARD_MARKER */
+            uint8_t  simIccidLen;      /* [14] ICCID 길이 */
+            uint8_t  simIccid[20];     /* [15..34] ICCID ASCII */
+        } simGuard;
 
-    struct
-    {
-        uint8_t  diagProfile;      /* [0]  */
-        uint8_t  aliasResetEnable; /* [1]  app.resetEnable 별칭 — 직접 쓰지 말 것 */
-        uint8_t  resetTrackValid;  /* [2]  */
-        uint8_t  resetTrackReason; /* [3]  */
-        uint8_t  commMarker;       /* [4]  */
-        uint8_t  commStrongReport; /* [5]  */
-        uint8_t  commWeakReport;   /* [6]  */
-        uint8_t  commStrongTxMin;  /* [7]  */
-        uint8_t  commWeakTxMin;    /* [8]  */
-        uint8_t  commStrongMMin;   /* [9]  */
-        uint8_t  commWeakMMin;     /* [10] */
-        uint8_t  commFlags;        /* [11] */
-        uint8_t  unused[27];       /* [12..38] */
-    } nfc;
+        struct
+        {
+            uint8_t  resetEnable;      /* [35] NFC 원격 리셋 허용 — 단일 소스 */
+            uint8_t  diagProfile;      /* [36] */
+            uint8_t  resetTrackValid;  /* [37] */
+            uint8_t  resetTrackReason; /* [38] */
+            uint8_t  commMarker;       /* [39] 적응 통신 정책 캐시 유효 마커 */
+            uint8_t  commStrongReport; /* [40] */
+            uint8_t  commWeakReport;   /* [41] */
+            uint8_t  commStrongTxMin;  /* [42] */
+            uint8_t  commWeakTxMin;    /* [43] */
+            uint8_t  commStrongMMin;   /* [44] */
+            uint8_t  commWeakMMin;    /* [45] */
+            uint8_t  commFlags;        /* [46] */
+        } nfc;
+
+        uint8_t reserved[1];           /* [47] 정렬 패딩 -> 총 48B */
+    };
 } AppDeviceConfig_t;
 
-/* 모든 멤버가 uint8_t 이므로 패딩 없이 39B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 39u) ? 1 : -1];
+/* 모든 멤버가 uint8_t 이므로 패딩 없이 48B 여야 한다. */
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 48u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);

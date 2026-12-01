@@ -119,7 +119,9 @@ static uint8_t nfc_app_ctrl_get_device_reset_enable(const AppDeviceConfig_t *p_d
     {
         return 1U;
     }
-    return (uint8_t)(p_device->app.resetEnable != 0U ? 1U : 0U);
+    /* [PROD-SPLIT 2026-12-01] 단일 소스 = nfc.resetEnable (종전 app.resetEnable 은
+     * simMarker 와 같은 바이트여서 항상 0xA5 != 0 -> 허용으로 오독됐다) */
+    return (uint8_t)(p_device->nfc.resetEnable != 0U ? 1U : 0U);
 }
 
 static void nfc_app_ctrl_set_device_diag_profile(AppDeviceConfig_t *p_device, uint8_t value)
@@ -134,7 +136,7 @@ static void nfc_app_ctrl_set_device_reset_enable(AppDeviceConfig_t *p_device, ui
 {
     if (p_device != NULL)
     {
-        p_device->app.resetEnable = (uint8_t)(value != 0U ? 1U : 0U);
+        p_device->nfc.resetEnable = (uint8_t)(value != 0U ? 1U : 0U);
     }
 }
 

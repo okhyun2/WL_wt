@@ -922,6 +922,11 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
     if (p_config == NULL) { return; }
 
     (void)memset(p_config, 0, sizeof(*p_config));
+
+    /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
+     * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
+     * 바뀌지 않도록 같은 기본값(허용)으로 둔다. 원격 리셋을 막으려면 0u. */
+    p_config->nfc.resetEnable = 1u;
 }
 
 AppStatus_t App_DeviceConfigInit(void)
@@ -1291,7 +1296,6 @@ AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey
 
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
 {
-
     if (p_config == NULL)
     {
         APP_LOGW("CFG", "dump: null");

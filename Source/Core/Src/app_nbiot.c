@@ -12281,11 +12281,23 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
                     size_t revLen = strlen(p_comma + 1);
                     (void)memmove(modFw, p_comma + 1, revLen + 1u);
                 }
-                if (strlen(modFw) > APP_QUALITY_REPORT_MODULE_FW_MAX)
+                /* [QREP-FW-REV 2026-12-01] 예산은 규격 필드(20B)에서 단말 F/W 접두어를
+                 * 뺀 나머지로 유도한다. 종전 하드코딩 11 은 접두어 길이가 바뀌면 어긋났다.
+                 * 모듈 리비전이 예산을 넘는 것은 규격상 정상 상황이므로 WARN 을 쓰지 않는다
+                 * (실측 12-01 15:51: "SEBoot,V100R001C00..." -> 11B 예산). */
                 {
-                    modFw[APP_QUALITY_REPORT_MODULE_FW_MAX] = '\0';
-                    APP_LOGW("NBIOT", "[[QREP]] module FW rev over %uB, cut: %s",
-                             (unsigned)APP_QUALITY_REPORT_MODULE_FW_MAX, modFw);
+                    size_t prefixLen = strlen(APP_FW_VERSION_STRING) + 1u;   /* '/' 포함 */
+                    size_t modFwMax  = (prefixLen < (size_t)APP_QUALITY_REPORT_FW_FIELD_MAX)
+                                     ? ((size_t)APP_QUALITY_REPORT_FW_FIELD_MAX - prefixLen)
+                                     : 1u;
+
+                    if (modFwMax > (sizeof(modFw) - 1u)) { modFwMax = sizeof(modFw) - 1u; }
+                    if (strlen(modFw) > modFwMax)
+                    {
+                        modFw[modFwMax] = '\0';
+                        APP_LOGI("NBIOT", "[[QREP]] module FW rev clamped to %uB (field 20B - dev fw %uB): %s",
+                                 (unsigned)modFwMax, (unsigned)prefixLen, modFw);
+                    }
                 }
                 APP_LOGD("NBIOT", "[[QREP]] module FW rev=%s", modFw);
             }
