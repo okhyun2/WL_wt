@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.4.0"
+APP_VERSION = "3.5.0"
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -145,7 +145,6 @@ CONFIG_KEYS: List[Tuple[str, str, str, bool, Optional[List[str]]]] = [
     ("iccid",       "ICCID",              "",       False, None),
     ("metering_h",  "검침 주기",          "시간",   True,  ["0","1","2","3","4","6","12"]),
     ("reporting_h", "보고 주기",          "시간",   True,  ["0","1","2","3","4","6","12"]),
-    ("spread_h",    "분산 간격",          "시간",   True,  ["0","1","2","3","4","6"]),
     ("ack_wait",    "ACK 대기",           "",       True,  ["0","1"]),
     ("ack_timeout_s", "ACK 타임아웃",     "초",     True,  None),
     ("ack_poll_100ms", "ACK 폴링",        "x100ms", True,  None),
