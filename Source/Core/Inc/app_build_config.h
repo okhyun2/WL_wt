@@ -254,8 +254,8 @@ extern "C" {
 #define APP_LOG_BUFFER_SIZE                         (192u)
 #define APP_LOG_HEXDUMP_BYTES_PER_LINE              (16u)
 
-#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
-//#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+//#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 
 #if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
@@ -278,6 +278,7 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
+//#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
 
@@ -416,6 +417,13 @@ extern "C" {
 #define APP_QUALITY_REPORT_WINDOW_END_HOUR          (6u)   /* ~ 06시 (04시 포함) */
 #define APP_QUALITY_REPORT_CATCHUP_EXTRA_DAYS       (1u)   /* 만료 후 1일 경과 시 윈도우 무시 즉시 전송 */
 #define APP_QUALITY_REPORT_MODEL_STRING             APP_BC95_PLATFORM_LGU_MODEL_STRING
+/* [QREP-FW-REV 2026-12-01] FW 필드 규격 한도 (LGU+ 품질리포트)
+ *  - 필드 전체: 단말FW '/' 모듈FW, 최대 20B
+ *  - 단말FW "0x71.5.1/" 이 9B 이므로 모듈 리비전은 11B 까지 들어간다.
+ *  - 모듈 AT+CGMR 은 "SEBoot,V100R001C00" 처럼 접두어가 붙어 20B 이므로,
+ *    응답을 받을 버퍼는 그보다 커야 접두어를 뗀 뒤 리비전을 온전히 남길 수 있다. */
+#define APP_QUALITY_REPORT_FW_FIELD_MAX             (20u)
+#define APP_QUALITY_REPORT_MODULE_FW_MAX            (11u)
 
 #define APP_FSM_USE_WFI_IDLE                        (APP_TRUE)
 #define APP_FSM_IDLE_DELAY_MS                       (1u)

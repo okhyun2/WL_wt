@@ -12109,8 +12109,8 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
     uint16_t cursor = 0u;
     char imsiStr[APP_BC95_SIM_INFO_IMSI_DIGITS + 1u];
     char mdnStr[APP_BC95_SIM_INFO_MDN_BUF_SIZE];
-    char fwStr[24];
-    char modFw[16];
+    char fwStr[48];
+    char modFw[32];
     uint16_t rsrpAbs;
     int32_t  snrVal;
     uint16_t snrAbs;
@@ -12219,18 +12219,30 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
             if ((k < 3u) || (strncmp(modFw, "OK", 2u) == 0)) { modFw[0] = '\0'; }
             else
             {
-                /* [QREP-FW-20B 2026-12-01] 규격 FW 필드는 최대 20B 이고 앞에
-                 * 단말FW("0x71.5.1/", 9B)가 붙으므로 모듈FW 는 11B 만 남는다.
-                 * LGU+ 모듈의 CGMR 은 "SEBoot,V100R00" 처럼 고정 접두어가 앞에
-                 * 붙어 실제 리비전이 잘려 나갔다(실측 12-01: 서버 표시가
-                 * "0x71.5.1/SEBoot,V100" — "R00" 소실).
-                 * 쉼표 뒤 리비전만 남기면 "0x71.5.1/V100R00"(18B) 으로 전체 보존된다. */
-                char *p_comma = strchr(modFw, ',');
+                /* [QREP-FW-REV 2026-12-01] FW 필드는 규격상 최대 20B 이고 앞에
+                 * 단말FW("0x71.5.1/", 9B)가 붙으므로 모듈 리비전은 11B 이내여야 한다.
+                 * LGU+ 모듈의 AT+CGMR 은 "SEBoot,V100R001C00" 처럼 고정 접두어가
+                 * 붙는다. 종전에는 modFw[16] 으로 먼저 15자에서 잘려
+                 * "SEBoot,V100R001" 이 되고, 그 뒤에 접두어를 떼면 "V100R001" 만
+                 * 남아 리비전 꼬리(C00)가 사라졌다(실측 12-01 10:32:39
+                 * "0x71.5.1/V100R001"). 같은 장치가 10:09:38 에는
+                 * "0x71.5.1/V100R001C00" 을 보냈으므로, AT 응답 캡처 길이에 따라
+                 * 서버 표시가 달라지는 비결정 상태였다.
+                 * 버퍼를 32B 로 늘려 응답 전체를 받은 뒤 접두어를 떼고,
+                 * 마지막에 규격 한도(11B)에 맞춰 자른다. */
+                char *p_comma = strrchr(modFw, ',');
                 if ((p_comma != NULL) && (p_comma[1] != '\0'))
                 {
                     size_t revLen = strlen(p_comma + 1);
                     (void)memmove(modFw, p_comma + 1, revLen + 1u);
                 }
+                if (strlen(modFw) > APP_QUALITY_REPORT_MODULE_FW_MAX)
+                {
+                    modFw[APP_QUALITY_REPORT_MODULE_FW_MAX] = '\0';
+                    APP_LOGW("NBIOT", "[[QREP]] module FW rev over %uB, cut: %s",
+                             (unsigned)APP_QUALITY_REPORT_MODULE_FW_MAX, modFw);
+                }
+                APP_LOGD("NBIOT", "[[QREP]] module FW rev=%s", modFw);
             }
         }
         if (modFw[0] != '\0')
@@ -12240,13 +12252,13 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
         }
     }
     fwLen = strlen(fwStr);
-    if (fwLen > 20u)
+    if (fwLen > APP_QUALITY_REPORT_FW_FIELD_MAX)
     {
         /* 규격: size 최대 20B(초과 시 축약). 축약이 일어나면 서버 화면에서 버전 일부가
          * 사라지므로(실측 "SEBoot,V100") 조용히 자르지 말고 남긴다. */
-        APP_LOGW("NBIOT", "[[QREP]] FW string truncated to 20B (len=%u): %s",
-                 (unsigned)fwLen, fwStr);
-        fwLen = 20u;
+        APP_LOGW("NBIOT", "[[QREP]] FW string truncated to %uB (len=%u): %s",
+                 (unsigned)APP_QUALITY_REPORT_FW_FIELD_MAX, (unsigned)fwLen, fwStr);
+        fwLen = APP_QUALITY_REPORT_FW_FIELD_MAX;
     }
 
     p_pkt[cursor++] = (uint8_t)fwLen;
