@@ -465,20 +465,6 @@ static void McliEmitConfig(void)
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
 
-    /* [DEV-SERIAL 2026-12-02] 외부 주입 일련번호 6자리 (dev_serial20 은 삭제됨) */
-    {
-        char s6[APP_DEVCFG_SERIAL6_LEN + 2u];
-
-        if (App_DeviceConfigGetSerial6Ascii(s6, sizeof(s6)) == APP_STATUS_OK)
-        {
-            (void)snprintf(buf, sizeof(buf), "serial_no=%s\r\n", s6);
-        }
-        else
-        {
-            (void)snprintf(buf, sizeof(buf), "serial_no=n/a\r\n");
-        }
-        McliWrite(buf);
-    }
     {
         int16_t cachedRsrp = 0;
         uint32_t cachedDay = 0u;
