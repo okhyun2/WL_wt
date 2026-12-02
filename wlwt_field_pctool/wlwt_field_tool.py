@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.6.0"
+APP_VERSION = "3.9.0"
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -157,7 +157,6 @@ CONFIG_KEYS: List[Tuple[str, str, str, bool, Optional[List[str]]]] = [
     ("night_only",  "야간 전용 전송",     "",       False, ["0","1"]),
     ("night_start", "야간 시작",          "시",     False, [str(i) for i in range(24)]),
     ("night_end",   "야간 종료",          "시",     False, [str(i) for i in range(24)]),
-    ("dev_serial20", "단말 일련번호(20)", "",       False, None),
     ("rsrp",        "RSRP",               "dBm",    False, None),
     ("rsrp_cached", "RSRP 캐시",          "dBm",    False, None),
     ("batt_mv",     "배터리 전압",        "mV",     False, None),
