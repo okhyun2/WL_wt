@@ -242,6 +242,7 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
  * 예: "26" + "A" + "U" + "000001" = "26AU000001" (표시 26-AU-000001).
  * 일련번호는 외부(현장툴·MCLI)에서 device config 에 주입한다.
  * 미주입 상태에서는 APP_DEVICE_SERIAL_SN_DEFAULT 로 채우고 부팅당 1회 경고한다. */
+static uint8_t s_appOptionsSeededLogged = APP_FALSE;   /* [SLOT-SEED] 기본값 기록 로그 1회 */
 static uint8_t s_appDevSerialLoggedValid = APP_FALSE;
 static uint8_t s_appDevSerialLogged[APP_DEVICE_SERIAL_LEN];
 static uint8_t s_appDevSerialNotReadyLogged = APP_FALSE;
@@ -816,7 +817,28 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
 
     if (found == APP_FALSE)
     {
+        /* [SLOT-SEED 2026-12-02] 옵션 슬롯 4개가 모두 무효(빈 EEPROM 또는 구조체 크기 변경)면
+         * 기본값을 1회 기록하고 OK 를 돌려준다.
+         *
+         * 종전에는 SetDefaults 후 NOT_INITIALIZED 를 반환했는데, 패킷 빌드 경로만 이를
+         * 허용했고 MCLI(GET/SET)는 곧바로 "ERR 5 load" 로 실패했다. 실측 2026-12-02 13:15:
+         * deviceSerialBcd[5] -> deviceSerial[10] 로 옵션 구조체가 5B 커지자 payloadSize
+         * 불일치로 전 슬롯이 무효가 되어 현장툴 "설정 읽기"와 serial_no 주입이 모두 막혔다.
+         *
+         * Save() 는 Validate 만 하고 Load 를 부르지 않으므로 재귀가 없다. 기록에 성공하면
+         * 슬롯이 유효해져 다음 Load 부터는 이 분기를 타지 않는다(부팅당 최대 1회 write). */
         App_MeterServerOptionsSetDefaults(p_options);
+
+        if (App_MeterServerOptionsSave(p_options) == APP_STATUS_OK)
+        {
+            if (s_appOptionsSeededLogged == APP_FALSE)
+            {
+                s_appOptionsSeededLogged = APP_TRUE;
+                APP_LOGW("OPT", "[[OptionsSeed]] no valid slot (new/size-changed) -> defaults saved (%luB)",
+                         (unsigned long)sizeof(AppMeterServerFormatOptions_t));
+            }
+            return APP_STATUS_OK;
+        }
         return APP_STATUS_NOT_INITIALIZED;
     }
 

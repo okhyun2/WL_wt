@@ -11957,18 +11957,9 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
         (void)App_MeterServerOptionsUpdate(&opt); /* 변경 시에만 EEPROM write */
         s_appBc95IdentitySavedToOptions = APP_TRUE;   /* [IMEI-CACHE-FIX] options 반영 완료 */
 
-        /* [DEVCFG-DEVSERIAL20 2026-11-30] ICCID(19~20자리)를 20자리 BCD 로 device config
-         * reserved[2..11] 에 예약 저장한다. options.deviceSerialBcd(5B)는 서버 패킷 규격
-         * (장치코드+USIM serial)이라 별개다 - 이 필드는 모뎀 없이 EEPROM 만으로 단말
-         * 식별자를 보여주기 위한 캐시이고, 부팅 초반 MCLI 진입에서 바로 조회된다. */
-        {
-            char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
-
-            if (App_NBIoTGetSimIccid(iccidBuf, sizeof(iccidBuf)) == APP_TRUE)
-            {
-                (void)App_DeviceConfigSetDevSerial20FromAscii(iccidBuf);
-            }
-        }
+        /* [DEV-SERIAL 2026-12-02] dev_serial20(ICCID BCD 캐시)은 삭제됐다.
+         * 단말기번호는 define + 외부 주입 일련번호(serial_no)로 조립하므로
+         * 이 경로에서 ICCID 를 별도 저장하지 않는다. */
     }
 
     return APP_STATUS_OK;
