@@ -244,21 +244,6 @@ static uint8_t nfc_app_ctrl_validate_schedule_values(uint8_t metering, uint8_t r
     return 1U;
 }
 
-static uint8_t nfc_app_ctrl_validate_policy_values(uint8_t ackWaitEnabled,
-                                                   uint8_t ackTimeout100ms,
-                                                   uint8_t ackPoll100ms)
-{
-    if (nfc_app_ctrl_is_binary_flag(ackWaitEnabled) == 0U)
-    {
-        return 0U;
-    }
-    if ((ackTimeout100ms == 0U) || (ackPoll100ms == 0U) || (ackPoll100ms > ackTimeout100ms))
-    {
-        return 0U;
-    }
-    return 1U;
-}
-
 static uint8_t nfc_app_ctrl_validate_adaptive_policy(const AppCommAdaptivePolicy_t *p_policy)
 {
     if (p_policy == NULL) { return 0U; }
@@ -321,37 +306,6 @@ static uint8_t nfc_app_ctrl_validate_device_values(uint8_t diagProfile,
     return 1U;
 }
 
-static uint8_t nfc_app_ctrl_ack_timeout_sec_to_100ms(uint8_t ackTimeoutSec)
-{
-    uint16_t value = (uint16_t)ackTimeoutSec * 10U;
-    if (value > 255U)
-    {
-        value = 255U;
-    }
-    return (uint8_t)value;
-}
-
-static uint8_t nfc_app_ctrl_ack_timeout_100ms_to_sec(uint8_t ackTimeout100ms)
-{
-    uint16_t rounded;
-
-    if (ackTimeout100ms == 0U)
-    {
-        return 0U;
-    }
-    rounded = (uint16_t)ackTimeout100ms + 9U;
-    rounded /= 10U;
-    if (rounded == 0U)
-    {
-        rounded = 1U;
-    }
-    if (rounded > 255U)
-    {
-        rounded = 255U;
-    }
-    return (uint8_t)rounded;
-}
-
 static uint8_t nfc_app_ctrl_compare_schedule(const AppMeterServerFormatOptions_t *lhs,
                                              const AppMeterServerFormatOptions_t *rhs)
 {
@@ -360,17 +314,6 @@ static uint8_t nfc_app_ctrl_compare_schedule(const AppMeterServerFormatOptions_t
     mismatch += (uint8_t)(lhs->meteringPeriodHours != rhs->meteringPeriodHours);
     mismatch += (uint8_t)(lhs->reportingPeriodHours != rhs->reportingPeriodHours);
     mismatch += (uint8_t)(lhs->reportingSpreadHours != rhs->reportingSpreadHours);
-    return mismatch;
-}
-
-static uint8_t nfc_app_ctrl_compare_policy(const AppMeterServerFormatOptions_t *lhs,
-                                           const AppMeterServerFormatOptions_t *rhs)
-{
-    uint8_t mismatch = 0U;
-
-    mismatch += (uint8_t)(lhs->ackWaitEnabled != rhs->ackWaitEnabled);
-    mismatch += (uint8_t)(lhs->ackTimeoutSec != rhs->ackTimeoutSec);
-    mismatch += (uint8_t)(lhs->ackPoll100Ms != rhs->ackPoll100Ms);
     return mismatch;
 }
 
@@ -574,7 +517,7 @@ static uint8_t nfc_app_ctrl_handle_nb(const NfcAppCtrlCmd_t *p_cmd,
             status = nfc_app_ctrl_load_options(&options);
             if (status == APP_STATUS_OK)
             {
-                p_rsp->nbAckStatusGet.ackWaitEnabled = options.ackWaitEnabled;
+                p_rsp->nbAckStatusGet.ackWaitEnabled = (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
                 p_rsp->nbAckStatusGet.lastAckState = 0U;
                 p_rsp->nbAckStatusGet.pendingTx = 0U;
                 p_rsp->nbAckStatusGet.reserved0 = 0U;
@@ -771,7 +714,7 @@ static uint8_t nfc_app_ctrl_handle_param_readback(const NfcReqParamReadbackGet_t
             if ((targetGroup == NFC_APP_CTRL_READBACK_GROUP_ALL) ||
                 (targetGroup == NFC_APP_CTRL_READBACK_GROUP_POLICY))
             {
-                mismatchCount = (uint8_t)(mismatchCount + nfc_app_ctrl_compare_policy(&options, &s_lastSavedOptions));
+                /* [ACK-FIXED] 정책(ACK) 비교 대상 없음 - 스케줄/디바이스만 비교한다. */
             }
         }
     }
@@ -955,10 +898,11 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             {
                 AppCommAdaptivePolicy_t adaptivePolicy;
                 App_CommAdaptivePolicyGet(&adaptivePolicy);
-                timeout100ms = nfc_app_ctrl_ack_timeout_sec_to_100ms(options.ackTimeoutSec);
-                p_rsp->paramPolicyGet.ackWaitEnabled = options.ackWaitEnabled;
+                /* [ACK-FIXED 2026-12-02] 정의값을 그대로 보고한다(EEPROM 무관). */
+                timeout100ms = (uint8_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 100u);
+                p_rsp->paramPolicyGet.ackWaitEnabled = (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
                 p_rsp->paramPolicyGet.ackTimeout100ms = timeout100ms;
-                p_rsp->paramPolicyGet.ackPoll100ms = options.ackPoll100Ms;
+                p_rsp->paramPolicyGet.ackPoll100ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
                 p_rsp->paramPolicyGet.flags = 0U;
                 p_rsp->paramPolicyGet.strongReportingHours = adaptivePolicy.strongReportingHours;
                 p_rsp->paramPolicyGet.weakReportingHours = adaptivePolicy.weakReportingHours;
@@ -1002,9 +946,9 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
             }
             nfc_app_ctrl_get_device_comm_policy(&device, &adaptivePolicy);
             applyMask = p_req->paramPolicySet.applyMask;
-            if ((applyMask & NFC_APP_CTRL_APPLY_ACK_WAIT_BIT) != 0U) { options.ackWaitEnabled = p_req->paramPolicySet.ackWaitEnabled; }
-            if ((applyMask & NFC_APP_CTRL_APPLY_ACK_TIMEOUT_BIT) != 0U) { options.ackTimeoutSec = nfc_app_ctrl_ack_timeout_100ms_to_sec(p_req->paramPolicySet.ackTimeout100ms); }
-            if ((applyMask & NFC_APP_CTRL_APPLY_ACK_POLL_BIT) != 0U) { options.ackPoll100Ms = p_req->paramPolicySet.ackPoll100ms; }
+            /* [ACK-FIXED 2026-12-02] ACK 3종은 define 고정값이므로 NFC SET 의 해당 비트를
+             * 무시한다(규격 바이트는 그대로 두되 적용하지 않음). 응답은 NFC_CMD_RESULT_OK. */
+            (void)applyMask;
             if ((applyMask & NFC_APP_CTRL_APPLY_ADAPTIVE_REPORTING_BIT) != 0U)
             {
                 adaptivePolicy.strongReportingHours = p_req->paramPolicySet.strongReportingHours;
@@ -1026,12 +970,6 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                 adaptivePolicy.flags = p_req->paramPolicySet.adaptiveFlags;
             }
 #endif
-            if (nfc_app_ctrl_validate_policy_values(options.ackWaitEnabled,
-                                                    nfc_app_ctrl_ack_timeout_sec_to_100ms(options.ackTimeoutSec),
-                                                    options.ackPoll100Ms) == 0U)
-            {
-                return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
-            }
             if (nfc_app_ctrl_validate_adaptive_policy(&adaptivePolicy) == 0U)
             {
                 return (uint8_t)NFC_CMD_RESULT_INVALID_PARAM;
@@ -1047,7 +985,7 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                 if ((status == APP_STATUS_OK) && (deviceStatus == APP_STATUS_OK))
                 {
                     nfc_app_ctrl_get_device_comm_policy(&verifyDevice, &verifyAdaptivePolicy);
-                    verifyResult = (uint8_t)(((nfc_app_ctrl_compare_policy(&verifyOptions, &options) == 0U) &&
+                    verifyResult = (uint8_t)(((1U) &&
                                               (memcmp(&adaptivePolicy, &verifyAdaptivePolicy, sizeof(adaptivePolicy)) == 0)) ? 0U : 1U);
                     if (verifyResult == 0U)
                     {
@@ -1058,9 +996,10 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                     }
                 }
             }
-            p_rsp->paramPolicySet.ackWaitEnabled = options.ackWaitEnabled;
-            p_rsp->paramPolicySet.ackTimeout100ms = nfc_app_ctrl_ack_timeout_sec_to_100ms(options.ackTimeoutSec);
-            p_rsp->paramPolicySet.ackPoll100ms = options.ackPoll100Ms;
+            /* [ACK-FIXED 2026-12-02] 요청값과 무관하게 define 값을 되돌려준다. */
+            p_rsp->paramPolicySet.ackWaitEnabled = (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
+            p_rsp->paramPolicySet.ackTimeout100ms = (uint8_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 100u);
+            p_rsp->paramPolicySet.ackPoll100ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
             p_rsp->paramPolicySet.verifyResult = verifyResult;
 
             p_rsp->paramPolicySet.strongReportingHours = adaptivePolicy.strongReportingHours;
@@ -1164,9 +1103,7 @@ static uint8_t nfc_app_ctrl_handle_param(const NfcAppCtrlCmd_t *p_cmd,
                     if ((p_req->paramRestoreDefault.targetGroup == NFC_APP_CTRL_READBACK_GROUP_ALL) ||
                         (p_req->paramRestoreDefault.targetGroup == NFC_APP_CTRL_READBACK_GROUP_POLICY))
                     {
-                        options.ackWaitEnabled = defaults.ackWaitEnabled;
-                        options.ackTimeoutSec = defaults.ackTimeoutSec;
-                        options.ackPoll100Ms = defaults.ackPoll100Ms;
+                        /* [ACK-FIXED] ACK 3종은 define 상수라 복원 대상이 아니다. */
                     }
                     status = App_MeterServerOptionsSave(&options);
                     if (status == APP_STATUS_OK)

@@ -1845,19 +1845,18 @@ static AppStatus_t App_NbiotBuildMeterPacket(const char *p_logTag,
 
 static uint8_t App_NbiotResolveWaitServerAck(const AppMeterServerFormatOptions_t *p_options)
 {
-    APP_RETURN_IF_FALSE(p_options != NULL, (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE);
-    return App_MeterServerOptionsValidate((AppMeterServerFormatOptions_t *)p_options) == APP_STATUS_OK
-           ? p_options->ackWaitEnabled
-           : (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
+    /* [ACK-FIXED 2026-12-02] ACK 대기 여부는 EEPROM 옵션이 아니라 define 상수다.
+     * (종전에는 ackWaitEnabled 필드를 읽었고, 그 기본값을 FALSE 로 적은 주석이
+     *  app_nbiot.c 에 남아 define(TRUE) 과 어긋나 있었다 - 주석도 함께 정정.) */
+    (void)p_options;
+    return (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
 }
 
 /* [ACK 분리 2026-11-04] service 경로용 런타임 스위치 — service 전용 필드 사용 */
 static uint8_t App_NbiotResolveWaitServiceAck(const AppMeterServerFormatOptions_t *p_options)
 {
-    APP_RETURN_IF_FALSE(p_options != NULL, (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);
-    return App_MeterServerOptionsValidate((AppMeterServerFormatOptions_t *)p_options) == APP_STATUS_OK
-           ? p_options->svcAckWaitEnabled
-           : (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE;
+    (void)p_options;
+    return (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE;
 }
 
 static void App_HwNbiotPowerCycle(void)
@@ -9033,14 +9032,11 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
                     uint32_t svcTimeoutMs = (uint32_t)APP_POLICY_SERVICE_ACK_TIMEOUT_MS;
                     uint32_t svcPollMs = (uint32_t)APP_POLICY_SERVICE_ACK_POLL_MS;
                     uint8_t svcEn = APP_TRUE;
+                    /* [ACK-FIXED 2026-12-02] svcAckTimeout/Poll 은 define 상수라
+                     * 위 초기값이 곧 실효값이다(옵션 구조체에 필드 없음). */
                     if ((ackStatus == APP_STATUS_OK) || (ackStatus == APP_STATUS_NOT_INITIALIZED))
                     {
-                        if (App_NbiotResolveWaitServiceAck(&ackOpt) == APP_TRUE)
-                        {
-                            svcTimeoutMs = (uint32_t)ackOpt.svcAckTimeoutSec * 1000u;
-                            svcPollMs = (uint32_t)ackOpt.svcAckPoll100Ms * 100u;
-                        }
-                        else
+                        if (App_NbiotResolveWaitServiceAck(&ackOpt) != APP_TRUE)
                         {
                             svcEn = APP_FALSE;
                         }
@@ -10870,10 +10866,10 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     {
         waitServerAck = 0u;    /* [QUALITY-REPORT] 품질서버는 ACK 프로토콜 없음 */
     }
-    ackTimeoutMs = ((isMgmtPath != APP_FALSE) ? App_MeterServerOptionsGetAckTimeoutMs(&opt)
-                                              : ((uint32_t)opt.svcAckTimeoutSec * 1000u));
-    ackPollMs = ((isMgmtPath != APP_FALSE) ? App_MeterServerOptionsGetAckPollMs(&opt)
-                                           : ((uint32_t)opt.svcAckPoll100Ms * 100u));
+    ackTimeoutMs = ((isMgmtPath != APP_FALSE) ? (uint32_t)APP_POLICY_MGMT_ACK_TIMEOUT_MS
+                                              : (uint32_t)APP_POLICY_SERVICE_ACK_TIMEOUT_MS);
+    ackPollMs = ((isMgmtPath != APP_FALSE) ? (uint32_t)APP_POLICY_MGMT_ACK_POLL_MS
+                                           : (uint32_t)APP_POLICY_SERVICE_ACK_POLL_MS);
 
     /* 1) DNS */
     result.lastStage = APP_BC95_UDP_STAGE_RESOLVE;
@@ -10990,7 +10986,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     {
         /* [ACK 독립 제어 2026-11-04] 컴파일 타임 스위치로 이 경로의 ACK 대기가
          * 꺼진 경우를 명시적으로 스킵한다. MGMT=FALSE/SERVICE=TRUE 설정에서
-         * mgmt raw 경로는 ackWaitEnabled 기본값(FALSE)이라 여기로 진입해
+         * mgmt raw 경로는 ackWaitEnabled 가 define(TRUE) 상수라 여기로 진입해
          * "wait mgmt ACK" 대기 없이 즉시 통과된다(로그 한 줄로 증거 남김). */
         APP_LOGD("NBIOT", "%s policy: skip %s ACK wait (compile-time path disabled)",
                  p_logTag, (isMgmtPath != APP_FALSE) ? "mgmt" : "service");

@@ -44,28 +44,17 @@ static uint8_t App_MeterServerOptionsIsBinaryFlag(uint8_t value)
     return (uint8_t)((value == 0u) || (value == 1u));
 }
 
-static uint8_t App_MeterServerOptionsNormalizeBinaryFlag(uint8_t value, uint8_t defaultValue)
-{
-    return (App_MeterServerOptionsIsBinaryFlag(value) == APP_TRUE) ? value : defaultValue;
-}
-
 AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_options)
 {
     uint8_t originalMetering;
     uint8_t originalReporting;
     uint8_t originalSpread;
-    uint8_t originalAckWait;
-    uint8_t originalAckTimeoutSec;
-    uint8_t originalAckPoll100Ms;
 
     APP_RETURN_IF_FALSE(p_options != NULL, APP_STATUS_INVALID_PARAM);
 
     originalMetering = p_options->meteringPeriodHours;
     originalReporting = p_options->reportingPeriodHours;
     originalSpread = p_options->reportingSpreadHours;
-    originalAckWait = p_options->ackWaitEnabled;
-    originalAckTimeoutSec = p_options->ackTimeoutSec;
-    originalAckPoll100Ms = p_options->ackPoll100Ms;
 
     p_options->meteringPeriodHours =
         (App_MeterServerOptionsIsPeriodSupported(originalMetering) == APP_TRUE)
@@ -93,57 +82,17 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
         }
     }
 
-    p_options->ackWaitEnabled = App_MeterServerOptionsNormalizeBinaryFlag(originalAckWait,
-                                                                          (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE);
-    p_options->ackTimeoutSec = (originalAckTimeoutSec != 0u)
-                               ? originalAckTimeoutSec
-                               : (uint8_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u);
-    p_options->ackPoll100Ms = (originalAckPoll100Ms != 0u)
-                              ? originalAckPoll100Ms
-                              : (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
-    /* service 쌍 정규화: mgmt와 동일 규칙 (service 값이 0이면 기본값 폴백) */
-    if (p_options->svcAckTimeoutSec == 0u)
-    {
-        p_options->svcAckTimeoutSec = (uint8_t)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u);
-    }
-    if (p_options->svcAckPoll100Ms == 0u)
-    {
-        p_options->svcAckPoll100Ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
-    }
-    if (((uint32_t)p_options->svcAckPoll100Ms * 100u) > ((uint32_t)p_options->svcAckTimeoutSec * 1000u))
-    {
-        p_options->svcAckPoll100Ms = (uint8_t)(p_options->svcAckTimeoutSec * 10u);
-        if (p_options->svcAckPoll100Ms == 0u) { p_options->svcAckPoll100Ms = 1u; }
-    }
-    if (((uint32_t)p_options->ackPoll100Ms * 100u) > ((uint32_t)p_options->ackTimeoutSec * 1000u))
-    {
-        p_options->ackPoll100Ms = (uint8_t)(p_options->ackTimeoutSec * 10u);
-        if (p_options->ackPoll100Ms == 0u)
-        {
-            p_options->ackPoll100Ms = 1u;
-        }
-    }
-
     if ((originalMetering != p_options->meteringPeriodHours) ||
         (originalReporting != p_options->reportingPeriodHours) ||
-        (originalSpread != p_options->reportingSpreadHours) ||
-        (originalAckWait != p_options->ackWaitEnabled) ||
-        (originalAckTimeoutSec != p_options->ackTimeoutSec) ||
-        (originalAckPoll100Ms != p_options->ackPoll100Ms))
+        (originalSpread != p_options->reportingSpreadHours))
     {
-        APP_LOGD("OPT", "opt fix m=%u>%u r=%u>%u sp=%u>%u aw=%u>%u at=%u>%u ap=%u>%u d=%u>%u",
+        APP_LOGD("OPT", "opt fix m=%u>%u r=%u>%u sp=%u>%u",
                  (unsigned)originalMetering,
                  (unsigned)p_options->meteringPeriodHours,
                  (unsigned)originalReporting,
                  (unsigned)p_options->reportingPeriodHours,
                  (unsigned)originalSpread,
-                 (unsigned)p_options->reportingSpreadHours,
-                 (unsigned)originalAckWait,
-                 (unsigned)p_options->ackWaitEnabled,
-                 (unsigned)originalAckTimeoutSec,
-                 (unsigned)p_options->ackTimeoutSec,
-                 (unsigned)originalAckPoll100Ms,
-                 (unsigned)p_options->ackPoll100Ms);
+                 (unsigned)p_options->reportingSpreadHours);
     }
 
     /* [PROD-FIXED 2026-12-01] 야간전용(nightOnly)은 FALSE 고정.
@@ -384,12 +333,6 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->meteringPeriodHours = (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
     p_options->reportingPeriodHours = (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
     p_options->reportingSpreadHours = (uint8_t)APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS;
-    p_options->ackWaitEnabled = (uint8_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE;
-    p_options->ackTimeoutSec = (uint8_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u);
-    p_options->ackPoll100Ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
-    p_options->svcAckWaitEnabled = (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE;
-    p_options->svcAckTimeoutSec = (uint8_t)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u);
-    p_options->svcAckPoll100Ms = (uint8_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u);
     p_options->nightOnly      = APP_FALSE;
     p_options->nightStartHour = (uint8_t)APP_COMM_NIGHT_START_HOUR;
     p_options->nightEndHour   = (uint8_t)APP_COMM_NIGHT_END_HOUR;
@@ -1006,10 +949,6 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
     APP_LOGD("OPT", "  spread_h: %u (%s)",
              (unsigned)p_options->reportingSpreadHours,
              (p_options->reportingSpreadHours == 0u) ? "legacy/default" : "configured");
-    APP_LOGD("OPT", "  ack_en : %u", (unsigned)p_options->ackWaitEnabled);
-    APP_LOGD("OPT", "  ack_to : %u", (unsigned)p_options->ackTimeoutSec);
-    APP_LOGD("OPT", "  ack_p  : %u", (unsigned)p_options->ackPoll100Ms);
-
     APP_LOGD("OPT", "  slot(i=%u s=%u)",
              (unsigned)g_appMeterServerOptionsRegion.latestSlotIndex,
              (unsigned)g_appMeterServerOptionsRegion.latestSeq);
@@ -1121,18 +1060,6 @@ void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
     (void)App_MeterServerOptionsValidate(p_options);
 }
 
-void App_MeterServerOptionsSetPolicy(AppMeterServerFormatOptions_t *p_options,
-                                     uint8_t ackWaitEnabled,
-                                     uint8_t ackTimeoutSec,
-                                     uint8_t ackPoll100Ms)
-{
-    if (p_options == NULL) { return; }
-    p_options->ackWaitEnabled = ackWaitEnabled;
-    p_options->ackTimeoutSec = ackTimeoutSec;
-    p_options->ackPoll100Ms = ackPoll100Ms;
-    (void)App_MeterServerOptionsValidate(p_options);
-}
-
 void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options,
                                         uint8_t nightOnly, uint8_t nightStartHour, uint8_t nightEndHour)
 {
@@ -1161,24 +1088,15 @@ uint32_t App_MeterServerOptionsGetReportingSpreadMs(const AppMeterServerFormatOp
  
 uint32_t App_MeterServerOptionsGetAckTimeoutMs(const AppMeterServerFormatOptions_t *p_options)
 {
-    if (p_options == NULL)
-    {
-        App_ErrorRecord(APP_STATUS_INVALID_PARAM, __FILE__, __LINE__);
-        return APP_POLICY_MGMT_ACK_TIMEOUT_MS;
-    }
-
-    return ((uint32_t)p_options->ackTimeoutSec * 1000u);
+    /* [ACK-FIXED 2026-12-02] 옵션 구조체가 아니라 컴파일 상수를 쓴다. */
+    (void)p_options;
+    return APP_POLICY_MGMT_ACK_TIMEOUT_MS;
 }
 
 uint32_t App_MeterServerOptionsGetAckPollMs(const AppMeterServerFormatOptions_t *p_options)
 {
-    if (p_options == NULL)
-    {
-        App_ErrorRecord(APP_STATUS_INVALID_PARAM, __FILE__, __LINE__);
-        return APP_POLICY_MGMT_ACK_POLL_MS;
-    }
-
-    return ((uint32_t)p_options->ackPoll100Ms * 100u);
+    (void)p_options;
+    return APP_POLICY_MGMT_ACK_POLL_MS;
 }
 
 /* ----------------------------------------------------------------

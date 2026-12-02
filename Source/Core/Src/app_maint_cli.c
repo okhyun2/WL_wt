@@ -96,12 +96,12 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "metering_h",       1u, MCLI_F_METERING_H       },
     { "reporting_h",      1u, MCLI_F_REPORTING_H      },
     { "spread_h",         1u, MCLI_F_SPREAD_H         },
-    { "ack_wait",         1u, MCLI_F_ACK_WAIT         },
-    { "ack_timeout_s",    1u, MCLI_F_ACK_TIMEOUT_S    },
-    { "ack_poll_100ms",   1u, MCLI_F_ACK_POLL         },
-    { "svc_ack_wait",     1u, MCLI_F_SVC_ACK_WAIT     },
-    { "svc_ack_timeout_s",1u, MCLI_F_SVC_ACK_TIMEOUT_S},
-    { "svc_ack_poll_100ms",1u,MCLI_F_SVC_ACK_POLL     },
+    { "ack_wait",         0u, MCLI_F_ACK_WAIT         },
+    { "ack_timeout_s",    0u, MCLI_F_ACK_TIMEOUT_S    },
+    { "ack_poll_100ms",   0u, MCLI_F_ACK_POLL         },
+    { "svc_ack_wait",     0u, MCLI_F_SVC_ACK_WAIT     },
+    { "svc_ack_timeout_s",0u, MCLI_F_SVC_ACK_TIMEOUT_S},
+    { "svc_ack_poll_100ms",0u,MCLI_F_SVC_ACK_POLL     },
     { "serial_no",        1u, MCLI_F_SERIAL_NO        },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
@@ -310,22 +310,22 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingSpreadHours);
             break;
         case MCLI_F_ACK_WAIT:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackWaitEnabled);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_WAIT_MGMT_ACK_ENABLE);
             break;
         case MCLI_F_ACK_TIMEOUT_S:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackTimeoutSec);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u));
             break;
         case MCLI_F_ACK_POLL:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.ackPoll100Ms);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_MGMT_ACK_POLL_MS / 100u));
             break;
         case MCLI_F_SVC_ACK_WAIT:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckWaitEnabled);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);
             break;
         case MCLI_F_SVC_ACK_TIMEOUT_S:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckTimeoutSec);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u));
             break;
         case MCLI_F_SVC_ACK_POLL:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckPoll100Ms);
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_SERVICE_ACK_POLL_MS);
             break;
         case MCLI_F_SERIAL_NO:
         {
@@ -455,12 +455,12 @@ static void McliEmitConfig(void)
     McliWriteU32("metering_h",        opt.meteringPeriodHours);
     McliWriteU32("reporting_h",       opt.reportingPeriodHours);
     McliWriteU32("spread_h",          opt.reportingSpreadHours);
-    McliWriteU32("ack_wait",          opt.ackWaitEnabled);
-    McliWriteU32("ack_timeout_s",     opt.ackTimeoutSec);
-    McliWriteU32("ack_poll_100ms",    opt.ackPoll100Ms);
-    McliWriteU32("svc_ack_wait",      opt.svcAckWaitEnabled);
-    McliWriteU32("svc_ack_timeout_s", opt.svcAckTimeoutSec);
-    McliWriteU32("svc_ack_poll_100ms",opt.svcAckPoll100Ms);
+    McliWriteU32("ack_wait", (uint32_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE);   /* [ACK-FIXED] 상수 */
+    McliWriteU32("ack_timeout_s", (uint32_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u));   /* [ACK-FIXED] 상수 */
+    McliWriteU32("ack_poll_100ms", (uint32_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u));   /* [ACK-FIXED] 상수 */
+    McliWriteU32("svc_ack_wait", (uint32_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);   /* [ACK-FIXED] 상수 */
+    McliWriteU32("svc_ack_timeout_s", (uint32_t)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u));   /* [ACK-FIXED] 상수 */
+    McliWriteU32("svc_ack_poll_100ms", (uint32_t)APP_POLICY_SERVICE_ACK_POLL_MS);   /* [ACK-FIXED] 상수 */
     McliWriteU32("night_only",        opt.nightOnly);
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
@@ -528,12 +528,6 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
         case MCLI_F_METERING_H:        p_opt->meteringPeriodHours  = (uint8_t)v; break;
         case MCLI_F_REPORTING_H:       p_opt->reportingPeriodHours = (uint8_t)v; break;
         case MCLI_F_SPREAD_H:          p_opt->reportingSpreadHours = (uint8_t)v; break;
-        case MCLI_F_ACK_WAIT:          p_opt->ackWaitEnabled       = (uint8_t)v; break;
-        case MCLI_F_ACK_TIMEOUT_S:     p_opt->ackTimeoutSec        = (uint8_t)v; break;
-        case MCLI_F_ACK_POLL:          p_opt->ackPoll100Ms         = (uint8_t)v; break;
-        case MCLI_F_SVC_ACK_WAIT:      p_opt->svcAckWaitEnabled    = (uint8_t)v; break;
-        case MCLI_F_SVC_ACK_TIMEOUT_S: p_opt->svcAckTimeoutSec     = (uint8_t)v; break;
-        case MCLI_F_SVC_ACK_POLL:      p_opt->svcAckPoll100Ms      = (uint8_t)v; break;
         case MCLI_F_NIGHT_ONLY:        p_opt->nightOnly            = (uint8_t)v; break;
         case MCLI_F_NIGHT_START:       p_opt->nightStartHour       = (uint8_t)v; break;
         case MCLI_F_NIGHT_END:         p_opt->nightEndHour         = (uint8_t)v; break;
