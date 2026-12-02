@@ -1852,49 +1852,6 @@ static uint8_t App_NbiotResolveWaitServerAck(const AppMeterServerFormatOptions_t
 }
 
 /* [ACK 분리 2026-11-04] service 경로용 런타임 스위치 — service 전용 필드 사용 */
-/* [SVC-ACK-AUTOOFF 2026-12-01] service app ACK(+NNMI) 무응답이 연속 4회면
- * svc_ack_wait 를 EEPROM 에서 1회 끈다. 서버가 app ACK 를 보내지 않는 환경
- * (현장 실측 appAck=0)에서 매 세션 대기시간만 소모하는 것을 막는다.
- * mgmt(ackWaitEnabled)는 재전송 판정에 필요하므로 건드리지 않는다. */
-#define APP_NBIOT_SVC_ACK_DISABLE_AFTER  (4u)
-
-static uint8_t s_appNbiotSvcAckMissStreak = 0u;
-
-static void App_NbiotSvcAckLearn(uint8_t ackReceived)
-{
-    AppMeterServerFormatOptions_t opt;
-
-    if (ackReceived == APP_TRUE)
-    {
-        s_appNbiotSvcAckMissStreak = 0u;
-        return;
-    }
-
-    if (s_appNbiotSvcAckMissStreak < 0xFFu)
-    {
-        s_appNbiotSvcAckMissStreak++;
-    }
-    if (s_appNbiotSvcAckMissStreak < (uint8_t)APP_NBIOT_SVC_ACK_DISABLE_AFTER)
-    {
-        return;
-    }
-    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
-    {
-        return;
-    }
-    if (opt.svcAckWaitEnabled == APP_FALSE)
-    {
-        return;
-    }
-
-    opt.svcAckWaitEnabled = APP_FALSE;
-    if (App_MeterServerOptionsUpdate(&opt) == APP_STATUS_OK)
-    {
-        APP_LOGW("NBIOT", "[[SvcAck]] auto-off svc_ack_wait (consecutive miss=%u)",
-                 (unsigned)s_appNbiotSvcAckMissStreak);
-    }
-}
-
 static uint8_t App_NbiotResolveWaitServiceAck(const AppMeterServerFormatOptions_t *p_options)
 {
     APP_RETURN_IF_FALSE(p_options != NULL, (uint8_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);
@@ -3881,7 +3838,6 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
                     APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=1",
                              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
                              (unsigned)seqNum);
-                    App_NbiotSvcAckLearn(APP_TRUE);
                 }
             }
             return APP_STATUS_OK;
@@ -3900,7 +3856,6 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
     APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=0",
              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
              (unsigned)seqNum);
-    App_NbiotSvcAckLearn(APP_FALSE);
     return APP_STATUS_OK;
 #endif
 }

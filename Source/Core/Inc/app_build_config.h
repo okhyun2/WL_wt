@@ -150,10 +150,31 @@ extern "C" {
 /* f/w 버전 체계: "0x71.5.1" (major=0x71, minor, patch).
  * 바이너리 2바이트 필드(NFC 서울/검침 서버 포맷 firmwareVersion)는 major, minor만
  * 전송(0x71, 5) — patch는 문자열(로그/QREP)에서만 표기된다. */
-#define APP_FW_VERSION_MAJOR                        (0x71u)
-#define APP_FW_VERSION_MINOR                        (5u)
-#define APP_FW_VERSION_PATCH                        (1u)
-#define APP_FW_VERSION_STRING                       "0x71.5.1"
+/* [FW-VER-STR 2026-12-02] 버전 문자열을 숫자 정의에서 자동 생성한다.
+ * 종전에는 숫자 3개와 문자열 "0x71.5.1" 을 따로 관리해, 버전을 올릴 때
+ * 한쪽만 고치면 부팅 로그/QREP/MCLI 표시가 서로 어긋났다.
+ *
+ * 주의: 전처리 문자열화(#)는 토큰을 그대로 옮기므로 접미사(u)·괄호가 있으면
+ *       "(0x71)" 처럼 찍힌다. 그래서 숫자 원본(TOKEN)은 접미사와 괄호 없이 두고,
+ *       타입이 필요한 곳에서는 사용처의 (uint8_t)/(unsigned) 캐스트로 처리한다.
+ *       MAJOR 는 "0x71" 처럼 헥스 리터럴로 유지해야 문자열 앞에 "0x" 가 붙는다.
+ *       MINOR/PATCH 는 10진 리터럴이다. */
+#define APP_FW_VERSION_MAJOR_TOKEN                  0x71
+#define APP_FW_VERSION_MINOR_TOKEN                  5
+#define APP_FW_VERSION_PATCH_TOKEN                  1
+
+#define APP_FW_VER_STRINGIFY_(x)                    #x
+#define APP_FW_VER_STRINGIFY(x)                     APP_FW_VER_STRINGIFY_(x)
+
+#define APP_FW_VERSION_MAJOR                        (APP_FW_VERSION_MAJOR_TOKEN)
+#define APP_FW_VERSION_MINOR                        (APP_FW_VERSION_MINOR_TOKEN)
+#define APP_FW_VERSION_PATCH                        (APP_FW_VERSION_PATCH_TOKEN)
+
+/* -> "0x71.5.1" (major 헥스 + minor.patch 10진) */
+#define APP_FW_VERSION_STRING \
+    APP_FW_VER_STRINGIFY(APP_FW_VERSION_MAJOR_TOKEN) \
+    "." APP_FW_VER_STRINGIFY(APP_FW_VERSION_MINOR_TOKEN) \
+    "." APP_FW_VER_STRINGIFY(APP_FW_VERSION_PATCH_TOKEN)
  
 #define NBIOT_SUPPORT_DNS
 #ifdef NBIOT_SUPPORT_DNS
@@ -234,6 +255,8 @@ extern "C" {
 #define APP_LOG_BUFFER_SIZE                         (192u)
 #define APP_LOG_HEXDUMP_BYTES_PER_LINE              (16u)
 
+#undef NBIOT_CERT_SUPPORT     //LGU NBIOT Certification
+
 #define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 //#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 
@@ -247,7 +270,11 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_FALSE)
+#ifdef NBIOT_CERT_SUPPORT
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
+#else
+#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
+#endif // NBIOT_CERT_SUPPORT
 #else
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
 #define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
@@ -258,8 +285,11 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
-//#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
+#ifdef NBIOT_CERT_SUPPORT
+#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
+#else
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
+#endif // NBIOT_CERT_SUPPORT
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
 
 //////////////////////////////////////////////////////////////////////////////////////
