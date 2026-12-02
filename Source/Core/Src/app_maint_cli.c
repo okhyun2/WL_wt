@@ -65,15 +65,9 @@ typedef enum
     MCLI_F_METERING_H,
     MCLI_F_REPORTING_H,
     MCLI_F_SPREAD_H,
-    MCLI_F_ACK_WAIT,
-    MCLI_F_ACK_TIMEOUT_S,
-    MCLI_F_ACK_POLL,
     MCLI_F_NIGHT_ONLY,
     MCLI_F_NIGHT_START,
     MCLI_F_NIGHT_END,
-    MCLI_F_SVC_ACK_WAIT,        /* [MCLI-SEMANTIC 2026-11-27] service 전용 ACK 3종 */
-    MCLI_F_SVC_ACK_TIMEOUT_S,
-    MCLI_F_SVC_ACK_POLL,
     MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
@@ -96,12 +90,6 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "metering_h",       1u, MCLI_F_METERING_H       },
     { "reporting_h",      1u, MCLI_F_REPORTING_H      },
     { "spread_h",         1u, MCLI_F_SPREAD_H         },
-    { "ack_wait",         0u, MCLI_F_ACK_WAIT         },
-    { "ack_timeout_s",    0u, MCLI_F_ACK_TIMEOUT_S    },
-    { "ack_poll_100ms",   0u, MCLI_F_ACK_POLL         },
-    { "svc_ack_wait",     0u, MCLI_F_SVC_ACK_WAIT     },
-    { "svc_ack_timeout_s",0u, MCLI_F_SVC_ACK_TIMEOUT_S},
-    { "svc_ack_poll_100ms",0u,MCLI_F_SVC_ACK_POLL     },
     { "serial_no",        1u, MCLI_F_SERIAL_NO        },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
@@ -309,24 +297,6 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_SPREAD_H:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingSpreadHours);
             break;
-        case MCLI_F_ACK_WAIT:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_WAIT_MGMT_ACK_ENABLE);
-            break;
-        case MCLI_F_ACK_TIMEOUT_S:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u));
-            break;
-        case MCLI_F_ACK_POLL:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_MGMT_ACK_POLL_MS / 100u));
-            break;
-        case MCLI_F_SVC_ACK_WAIT:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);
-            break;
-        case MCLI_F_SVC_ACK_TIMEOUT_S:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u));
-            break;
-        case MCLI_F_SVC_ACK_POLL:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)APP_POLICY_SERVICE_ACK_POLL_MS);
-            break;
         case MCLI_F_SERIAL_NO:
         {
             char sn[APP_DEVCFG_SERIAL_LEN + 2u];
@@ -455,12 +425,6 @@ static void McliEmitConfig(void)
     McliWriteU32("metering_h",        opt.meteringPeriodHours);
     McliWriteU32("reporting_h",       opt.reportingPeriodHours);
     McliWriteU32("spread_h",          opt.reportingSpreadHours);
-    McliWriteU32("ack_wait", (uint32_t)APP_POLICY_WAIT_MGMT_ACK_ENABLE);   /* [ACK-FIXED] 상수 */
-    McliWriteU32("ack_timeout_s", (uint32_t)(APP_POLICY_MGMT_ACK_TIMEOUT_MS / 1000u));   /* [ACK-FIXED] 상수 */
-    McliWriteU32("ack_poll_100ms", (uint32_t)(APP_POLICY_MGMT_ACK_POLL_MS / 100u));   /* [ACK-FIXED] 상수 */
-    McliWriteU32("svc_ack_wait", (uint32_t)APP_POLICY_WAIT_SERVICE_ACK_ENABLE);   /* [ACK-FIXED] 상수 */
-    McliWriteU32("svc_ack_timeout_s", (uint32_t)(APP_POLICY_SERVICE_ACK_TIMEOUT_MS / 1000u));   /* [ACK-FIXED] 상수 */
-    McliWriteU32("svc_ack_poll_100ms", (uint32_t)APP_POLICY_SERVICE_ACK_POLL_MS);   /* [ACK-FIXED] 상수 */
     McliWriteU32("night_only",        opt.nightOnly);
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
