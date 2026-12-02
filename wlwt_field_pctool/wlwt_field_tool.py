@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.9.0"
+APP_VERSION = "3.10.0"
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -1746,6 +1746,10 @@ class FieldToolApp(tk.Tk):
         self.btn_next.configure(text="다음 →" if idx < len(self.STEPS) - 1 else "완료")
         if idx == 5:
             self._check_cli()
+        # [AUTO-READ 2026-12-02] 장치 진입 직후 상태 확인 단계로 자동 전환되면
+        # 설정 읽기를 자동 실행한다(사용자가 [설정 읽기]를 누를 필요 없음).
+        if idx == 2:
+            self.after(300, self._auto_read_after_enter)
 
     def _nav_click(self, idx: int):
         # 앞 단계로는 자유롭게, 뒤로는 한 단계씩만
@@ -2060,6 +2064,7 @@ class FieldToolApp(tk.Tk):
             self.log("앞서 남아 있던 작업 표시를 정리했습니다.")
         self._enter_last_log = -1
         self.state_.entered = False
+        self._auto_read_started = False   # [AUTO-READ] 재진입 시 자동 읽기 재실행
         self._enter_cancel = threading.Event()
         self.btn_enter.configure(text="대기 중지", command=self._cancel_enter)
         self.lbl_enter.configure(
@@ -2105,6 +2110,43 @@ class FieldToolApp(tk.Tk):
         self.btn_enter.configure(text="장치 진입 대기 시작", command=self._do_enter)
 
     # ── STEP3 동작 ───────────────────────────────────────
+    def _auto_read_after_enter(self):
+        """[AUTO-READ 2026-12-02] 장치 진입 성공 → 상태 확인 단계 자동 전환 시 설정을 자동 조회한다.
+
+        수동 [설정 읽기]와 다른 점:
+          - 실패해도 팝업을 띄우지 않고 로그만 남긴다(부팅 직후 UART 준비 지연 대비).
+            사용자는 [설정 읽기] 버튼으로 언제든 재시도할 수 있다.
+          - 진입 1회당 1번만 실행한다(_auto_read_started). 단계 이동을 오가도 반복하지 않는다.
+        """
+        if getattr(self, "_auto_read_started", False):
+            return
+        if not (self.state_.entered and self.link.is_open):
+            return
+        self._auto_read_started = True
+        self.log("장치 진입 확인 — 설정을 자동으로 읽습니다…")
+
+        def job():
+            try:
+                return self.link.get_config()
+            except BaseException as e:          # noqa: BLE001 - 자동 경로는 팝업 없이 로그만
+                return {"__error__": str(e)}
+
+        def done(res):
+            if isinstance(res, dict) and "__error__" in res:
+                self.log(f"자동 설정 읽기 실패: {res['__error__']}")
+                self.log("  → [설정 읽기] 버튼으로 다시 시도하십시오.")
+                return
+            if not res:
+                self.log("자동 설정 읽기: 응답 없음 — [설정 읽기] 버튼으로 다시 시도하십시오.")
+                return
+            self.state_.config = dict(res)
+            self.state_.orig_config = dict(res)
+            self._fill_tree(res)
+            self._fill_editors(res)
+            self.log(f"설정 {len(res)}항목을 읽었습니다. (자동)")
+
+        self._run_async(job, done, label="설정 읽는 중")
+
     def _do_read(self):
         if not self.link.is_open:
             messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 여십시오.")
