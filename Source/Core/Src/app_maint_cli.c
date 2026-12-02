@@ -329,9 +329,9 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
         case MCLI_F_SERIAL_NO:
         {
-            char sn[APP_DEVCFG_SERIAL6_LEN + 2u];
+            char sn[APP_DEVCFG_SERIAL_LEN + 2u];
 
-            if (App_DeviceConfigGetSerial6Ascii(sn, sizeof(sn)) == APP_STATUS_OK)
+            if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK)
             {
                 (void)snprintf(buf, sizeof(buf), "OK %s\r\n", sn);
             }
@@ -554,6 +554,21 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     {
         McliWrite("ERR 2 readonly\r\n"); return;
     }
+    /* [DEV-SERIAL 2026-12-02] serial_no 는 문자열(최대 6자리)이므로 숫자 파싱 전에 처리한다.
+     * 짧은 값은 앞자리를 '0' 으로 채워 저장한다(예: "1" -> 000001). */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERIAL_NO)
+    {
+        if (App_DeviceConfigSetSerialFromAscii(p_val) == APP_STATUS_OK)
+        {
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 3 bad_value\r\n");
+        }
+        return;
+    }
+
     if (McliParseU32(p_val, &v) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
 
     field = kMcliKeys[(uint8_t)keyIdx].field;

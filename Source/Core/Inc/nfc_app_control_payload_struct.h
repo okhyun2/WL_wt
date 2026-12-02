@@ -113,7 +113,7 @@ typedef struct { uint8_t targetGroup; uint8_t verifyResult; uint8_t reserved[30]
 typedef struct { uint8_t targetGroup; uint8_t reserved[31]; } NfcReqParamReadbackGet_t;
 typedef struct { uint8_t mismatchCount; uint8_t lastError; uint8_t reserved0; uint8_t reserved1; uint8_t reserved[28]; } NfcRspParamReadbackGet_t;
 typedef struct { uint8_t reserved[32]; } NfcReqParamRuntimeInfoGet_t;
-typedef struct { uint8_t imeiBcd[8]; uint8_t rssiDbmLe[2]; uint8_t rsrpDbmLe[2]; uint8_t deviceSerial[10]; uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t flags; uint8_t reserved[5]; } NfcRspParamRuntimeInfoGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
+typedef struct { uint8_t imeiBcd[8]; uint8_t rssiDbmLe[2]; uint8_t rsrpDbmLe[2]; uint8_t deviceSerial[20]; uint8_t meteringPeriodHours; uint8_t reportingPeriodHours; uint8_t reserved_mgmt; uint8_t reportingSpreadHours; uint8_t flags; uint8_t reserved[5]; } NfcRspParamRuntimeInfoGet_t;   /* [MGMT-FIXED] mgmt 바이트 -> reserved */
 #pragma pack(pop)
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////

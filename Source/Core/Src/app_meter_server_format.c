@@ -259,7 +259,7 @@ static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEV
     (void)memcpy(s_appDevSerialLogged, serialAscii, (size_t)APP_DEVICE_SERIAL_LEN);
     s_appDevSerialLoggedValid = APP_TRUE;
 
-    APP_LOGN("FMT", "[[DevSerial]] %.10s", (const char *)serialAscii);
+    APP_LOGN("FMT", "[[DevSerial]] %.20s", (const char *)serialAscii);
 }
 
 /* 시리얼 6자리를 ASCII 로 읽어 단말기번호 10자리를 조립한다. */
@@ -268,17 +268,19 @@ void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]
     static const char kPrefix[] = APP_DEVICE_SERIAL_YEAR_STR
                                   APP_DEVICE_SERIAL_COMPANY_STR
                                   APP_DEVICE_SERIAL_CARRIER_STR;
-    char sn[APP_DEVCFG_SERIAL6_LEN + 1u];
+    char body[APP_DEVICE_SERIAL_BODY_LEN];
+    char sn[APP_DEVCFG_SERIAL_LEN + 1u];
+    uint8_t padLen;
 
     if (serialAscii == NULL)
     {
         return;
     }
 
-    if (App_DeviceConfigGetSerial6Ascii(sn, sizeof(sn)) != APP_STATUS_OK)
+    if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) != APP_STATUS_OK)
     {
-        (void)memcpy(sn, APP_DEVICE_SERIAL_SN_DEFAULT, (size_t)APP_DEVCFG_SERIAL6_LEN);
-        sn[APP_DEVCFG_SERIAL6_LEN] = '\0';
+        (void)memcpy(sn, APP_DEVICE_SERIAL_SN_DEFAULT, (size_t)APP_DEVCFG_SERIAL_LEN);
+        sn[APP_DEVCFG_SERIAL_LEN] = '\0';
 
         if (s_appDevSerialNotReadyLogged == APP_FALSE)
         {
@@ -288,10 +290,15 @@ void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]
         }
     }
 
+    /* 본문 10자리 = 년도(2) + 업체(1) + 통신사(1) + 일련번호(6). 하이픈 없음. */
+    (void)memcpy(&body[0], kPrefix, 4u);
+    (void)memcpy(&body[4], sn, (size_t)APP_DEVCFG_SERIAL_LEN);
 
-    /* prefix 4자리 + SN 6자리 = 10자리 (하이픈 없이) */
-    (void)memcpy(&serialAscii[0], kPrefix, 4u);
-    (void)memcpy(&serialAscii[4], sn, (size_t)APP_DEVCFG_SERIAL6_LEN);
+    /* [SERIAL-PAD 2026-12-02] 전체 20자리로 좌측을 '0' 으로 채운다.
+     * 예: "26AU000001" -> "000000000026AU000001" */
+    padLen = (uint8_t)(APP_DEVICE_SERIAL_LEN - APP_DEVICE_SERIAL_BODY_LEN);
+    (void)memset(&serialAscii[0], (int)APP_DEVICE_SERIAL_PAD_CHAR, (size_t)padLen);
+    (void)memcpy(&serialAscii[padLen], body, (size_t)APP_DEVICE_SERIAL_BODY_LEN);
 
     App_MeterServerLogDeviceSerialOnce(serialAscii);
 }
@@ -858,7 +865,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
             if (s_appDevSerialRebuildLogged == APP_FALSE)
             {
                 s_appDevSerialRebuildLogged = APP_TRUE;
-                APP_LOGN("FMT", "[[DevSerial]] rebuild %.10s (eeprom %.10s)",
+                APP_LOGN("FMT", "[[DevSerial]] rebuild %.20s (eeprom %.20s)",
                          (const char *)freshSerial, (const char *)p_options->deviceSerial);
             }
             (void)memcpy(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN);
@@ -895,7 +902,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
     {
         if (App_MeterServerOptionsSave(p_options) == APP_STATUS_OK)
         {
-            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%.10s)",
+            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%.20s)",
                      (const char *)p_options->deviceSerial);
         }
         else

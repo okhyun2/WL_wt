@@ -49,8 +49,9 @@ typedef enum
 } AppMeterStorageSource_t;
 
 /* [DEV-SERIAL 2026-12-02] 외부에서 삽입하는 일련번호 6자리(ASCII 숫자).
- * app.app.serial6[] 배열 크기와 일치해야 한다. dev_serial20(ICCID 캐시)은 삭제됐다. */
-#define APP_DEVCFG_SERIAL6_LEN         (6u)
+ * 짧게 주입하면 앞자리를 '0' 으로 채운다(예: "1" -> 000001).
+ * app.app.serialNo[] 배열 크기와 일치해야 한다. */
+#define APP_DEVCFG_SERIAL_LEN          (6u)
 
 /* [RESTORE 2026-12-01] upstream cd59baf 에서 유실된 레코드/정보 구조체와 API 선언 복구.
  * app_nbiot.h / app_fsm.h / app_meter.h 등이 이 타입을 참조하므로 없으면 빌드 불가. */
@@ -123,36 +124,35 @@ typedef union
     {
         struct
         {
-            uint8_t  serial6[6];       /* [0..5] 외부 삽입 일련번호 6자리(ASCII '0'~'9') */
+            uint8_t  serialNo[6];      /* [0..5] 외부 삽입 일련번호 6자리(ASCII '0'~'9') */
             uint8_t  rsrpDbm;          /* [6]  QREP 시점 RSRP+128 (0xFF=없음) */
             uint8_t  rsrpDayKey;       /* [7]  저장 날짜 코드 하위 8bit */
-            uint8_t  pad[5];           /* [8..12] 정렬 패딩 */
-        } app;
+        } app;                         /* 8B */
 
         struct
         {
-            uint8_t  simMarker;        /* [13] APP_SIM_GUARD_MARKER */
-            uint8_t  simIccidLen;      /* [14] ICCID 길이 */
-            uint8_t  simIccid[20];     /* [15..34] ICCID ASCII */
-        } simGuard;
+            uint8_t  simMarker;        /* [8]  APP_SIM_GUARD_MARKER */
+            uint8_t  simIccidLen;      /* [9]  ICCID 길이 */
+            uint8_t  simIccid[20];     /* [10..29] ICCID ASCII */
+        } simGuard;                    /* 22B */
 
         struct
         {
-            uint8_t  resetEnable;      /* [35] NFC 원격 리셋 허용 — 단일 소스 */
-            uint8_t  diagProfile;      /* [36] */
-            uint8_t  resetTrackValid;  /* [37] */
-            uint8_t  resetTrackReason; /* [38] */
-            uint8_t  commMarker;       /* [39] 적응 통신 정책 캐시 유효 마커 */
-            uint8_t  commStrongReport; /* [40] */
-            uint8_t  commWeakReport;   /* [41] */
-            uint8_t  commStrongTxMin;  /* [42] */
-            uint8_t  commWeakTxMin;    /* [43] */
-            uint8_t  commStrongMMin;   /* [44] */
-            uint8_t  commWeakMMin;    /* [45] */
-            uint8_t  commFlags;        /* [46] */
-        } nfc;
+            uint8_t  resetEnable;      /* [30] NFC 원격 리셋 허용 — 단일 소스 */
+            uint8_t  diagProfile;      /* [31] */
+            uint8_t  resetTrackValid;  /* [32] */
+            uint8_t  resetTrackReason; /* [33] */
+            uint8_t  commMarker;       /* [34] 적응 통신 정책 캐시 유효 마커 */
+            uint8_t  commStrongReport; /* [35] */
+            uint8_t  commWeakReport;   /* [36] */
+            uint8_t  commStrongTxMin;  /* [37] */
+            uint8_t  commWeakTxMin;    /* [38] */
+            uint8_t  commStrongMMin;   /* [39] */
+            uint8_t  commWeakMMin;     /* [40] */
+            uint8_t  commFlags;        /* [41] */
+        } nfc;                         /* 12B */
 
-        uint8_t reserved[1];           /* [47] 정렬 패딩 -> 총 48B */
+        uint8_t reserved[6];           /* [42..47] 정렬 패딩 -> 총 48B */
     };
 } AppDeviceConfig_t;
 
@@ -200,8 +200,8 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config);
  * ICCID(19~20자리) 같은 ASCII 숫자열을 20자리 BCD 10B 로 예약 저장한다.
  * 20자리 미만은 나머지 니블을 0xF 로 채운다. 변경이 없으면 EEPROM write 를 생략한다.
  * options.deviceSerialBcd(5B)는 서버 패킷 규격값(장치코드+USIM serial)이므로 별개다. */
-AppStatus_t App_DeviceConfigSetSerial6FromAscii(const char *p_asciiDigits);
-AppStatus_t App_DeviceConfigGetSerial6Ascii(char *p_out, uint16_t outSize);
+AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits);
+AppStatus_t App_DeviceConfigGetSerialAscii(char *p_out, uint16_t outSize);
 
 /* [DEVCFG-RSRP 2026-11-30] QREP 전송 시점의 RSRP 캐시(1일 1회 갱신).
  * 부팅 초반 MCLI 조회에서 모뎀 없이 "마지막 전송 시점의 무선품질"을 보여주기 위함. */

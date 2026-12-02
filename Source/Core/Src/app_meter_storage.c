@@ -1142,24 +1142,33 @@ void App_DeviceConfigInfo(void)
  *  [DEV-SERIAL 2026-12-02] 외부 삽입 일련번호 6자리 / RSRP 캐시
  *  일련번호는 장비 생산 시 외부(현장툴·MCLI)에서 주입한다.
  * ================================================================ */
-AppStatus_t App_DeviceConfigSetSerial6FromAscii(const char *p_asciiDigits)
+/* [SERIAL-PAD 2026-12-02] 주입값이 6자리보다 짧으면 앞자리를 '0' 으로 채운다. */
+AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits)
 {
     AppDeviceConfig_t dev;
-    uint8_t v[APP_DEVCFG_SERIAL6_LEN];
+    uint8_t v[APP_DEVCFG_SERIAL_LEN];
     uint8_t i;
+    size_t len;
 
     APP_RETURN_IF_FALSE(p_asciiDigits != NULL, APP_STATUS_INVALID_PARAM);
-    APP_RETURN_IF_FALSE(strlen(p_asciiDigits) == (size_t)APP_DEVCFG_SERIAL6_LEN,
+
+    len = strlen(p_asciiDigits);
+    APP_RETURN_IF_FALSE((len >= 1u) && (len <= (size_t)APP_DEVCFG_SERIAL_LEN),
                         APP_STATUS_INVALID_PARAM);
 
-    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL6_LEN; i++)
+    for (i = 0u; i < (uint8_t)len; i++)
     {
         if ((p_asciiDigits[i] < '0') || (p_asciiDigits[i] > '9'))
         {
             return APP_STATUS_INVALID_PARAM;
         }
-        v[i] = (uint8_t)p_asciiDigits[i];
     }
+
+    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL_LEN; i++)
+    {
+        v[i] = (uint8_t)'0';                       /* 좌측 0 패딩 */
+    }
+    (void)memcpy(&v[APP_DEVCFG_SERIAL_LEN - len], p_asciiDigits, len);
 
     (void)memset(&dev, 0, sizeof(dev));
     if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
@@ -1167,23 +1176,22 @@ AppStatus_t App_DeviceConfigSetSerial6FromAscii(const char *p_asciiDigits)
         App_DeviceConfigSetDefaults(&dev);
     }
 
-    if (memcmp(dev.app.serial6, v, (size_t)APP_DEVCFG_SERIAL6_LEN) == 0)
+    if (memcmp(dev.app.serialNo, v, (size_t)APP_DEVCFG_SERIAL_LEN) == 0)
     {
         return APP_STATUS_OK;
     }
 
-    (void)memcpy(dev.app.serial6, v, (size_t)APP_DEVCFG_SERIAL6_LEN);
-    APP_LOGN("STOR", "[[DevSerialSN]] stored %c%c%c%c%c%c",
-             (char)v[0], (char)v[1], (char)v[2], (char)v[3], (char)v[4], (char)v[5]);
+    (void)memcpy(dev.app.serialNo, v, (size_t)APP_DEVCFG_SERIAL_LEN);
+    APP_LOGN("STOR", "[[DevSerialSN]] stored %.6s (input \"%s\")", (const char *)v, p_asciiDigits);
     return App_DeviceConfigSave(&dev);
 }
 
-AppStatus_t App_DeviceConfigGetSerial6Ascii(char *p_out, uint16_t outSize)
+AppStatus_t App_DeviceConfigGetSerialAscii(char *p_out, uint16_t outSize)
 {
     AppDeviceConfig_t dev;
     uint8_t i;
 
-    APP_RETURN_IF_FALSE((p_out != NULL) && (outSize > (uint16_t)APP_DEVCFG_SERIAL6_LEN),
+    APP_RETURN_IF_FALSE((p_out != NULL) && (outSize > (uint16_t)APP_DEVCFG_SERIAL_LEN),
                         APP_STATUS_INVALID_PARAM);
     p_out[0] = '\0';
 
@@ -1193,15 +1201,15 @@ AppStatus_t App_DeviceConfigGetSerial6Ascii(char *p_out, uint16_t outSize)
         return APP_STATUS_NOT_INITIALIZED;
     }
 
-    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL6_LEN; i++)
+    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL_LEN; i++)
     {
-        if ((dev.app.serial6[i] < '0') || (dev.app.serial6[i] > '9'))
+        if ((dev.app.serialNo[i] < '0') || (dev.app.serialNo[i] > '9'))
         {
             return APP_STATUS_NOT_INITIALIZED;   /* 미주입 */
         }
-        p_out[i] = (char)dev.app.serial6[i];
+        p_out[i] = (char)dev.app.serialNo[i];
     }
-    p_out[APP_DEVCFG_SERIAL6_LEN] = '\0';
+    p_out[APP_DEVCFG_SERIAL_LEN] = '\0';
     return APP_STATUS_OK;
 }
 

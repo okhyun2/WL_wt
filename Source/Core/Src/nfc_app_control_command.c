@@ -505,7 +505,7 @@ static uint8_t nfc_app_ctrl_handle_nb(const NfcAppCtrlCmd_t *p_cmd,
             p_rsp->nbPeriodSet.meteringPeriodHours = options.meteringPeriodHours;
             p_rsp->nbPeriodSet.reportingPeriodHours = options.reportingPeriodHours;
             p_rsp->nbPeriodSet.verifyResult = verifyResult;
-            *p_rsp_len = 3U;
+            *p_rsp_len = 37U;
             *p_op_status = nfc_app_ctrl_map_status(status);
             return (uint8_t)NFC_CMD_RESULT_OK;
 

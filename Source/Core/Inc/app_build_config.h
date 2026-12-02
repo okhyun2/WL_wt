@@ -549,7 +549,9 @@ extern "C" {
 #define APP_DEVICE_SERIAL_COMPANY_STR              "A"    /* 업체 이니셜 1자리 */
 #define APP_DEVICE_SERIAL_CARRIER_STR              "U"    /* 통신사 1자리 */
 #define APP_DEVICE_SERIAL_SN_DIGITS                (6u)   /* 일련번호 자리수 */
-#define APP_DEVICE_SERIAL_LEN                      (10u)  /* 총 길이 (하이픈 제외) */
+#define APP_DEVICE_SERIAL_LEN                      (20u)  /* 총 길이 (좌측 0 패딩 포함) */
+#define APP_DEVICE_SERIAL_BODY_LEN                 (10u)  /* 년도2+업체1+통신사1+일련번호6 */
+#define APP_DEVICE_SERIAL_PAD_CHAR                 '0'   /* 좌측 채움 문자 */
 #define APP_DEVICE_SERIAL_SN_DEFAULT               "000000"  /* 미주입 시 기본 일련번호 */
  
 #define APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM (APP_TRUE) //default: TRUE

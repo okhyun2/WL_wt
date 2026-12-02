@@ -360,7 +360,7 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
     {
         p_snapshot->battery = options.terminalBattery.value;
         /* [DEV-SERIAL 2026-12-02] 단말기번호(10 ASCII) 끝 4자리 = 일련번호 하위 4자리 */
-        memcpy(p_snapshot->terminalId, &options.deviceSerial[6], (uint8_t)sizeof(p_snapshot->terminalId));
+        memcpy(p_snapshot->terminalId, &options.deviceSerial[APP_DEVICE_SERIAL_LEN - 4u], (uint8_t)sizeof(p_snapshot->terminalId));
 
         if (App_UtilIsAllZero(options.wirelessQuality, (uint8_t)sizeof(options.wirelessQuality)) != APP_TRUE)
         {

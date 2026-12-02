@@ -34,7 +34,7 @@ typedef struct
     uint8_t command;
     uint8_t wirelessQuality[10];/* 무선품질 정보 (LoRa 2B / NB-IoT 10B) */
     uint8_t mobileIdBcd[16];    /* 이동통신 ID (NB-IoT만, 16B = IMEI 8(BCD) + IMSI 8(BCD)) */
-    uint8_t deviceSerial[10];   /* 단말기번호 10자리 ASCII (26AU000001) */
+    uint8_t deviceSerial[20];   /* 단말기번호 20자리 ASCII (000000000026AU000001) */
     _unBattery terminalBattery; /*                  + 배터리(1(bit)) */
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
