@@ -820,16 +820,16 @@ static uint8_t nfc_app_ctrl_handle_param_runtime_info_get(NfcAppCtrlRspPayload_u
     status = nfc_app_ctrl_load_options(&options);
     if (status == APP_STATUS_OK)
     {
-        (void)memcpy(p_rsp->paramRuntimeInfoGet.deviceSerialBcd,
-                     options.deviceSerialBcd,
-                     sizeof(options.deviceSerialBcd));
+        (void)memcpy(p_rsp->paramRuntimeInfoGet.deviceSerial,
+                     options.deviceSerial,
+                     sizeof(options.deviceSerial));
 
         p_rsp->paramRuntimeInfoGet.meteringPeriodHours = options.meteringPeriodHours;
         p_rsp->paramRuntimeInfoGet.reportingPeriodHours = options.reportingPeriodHours;
         p_rsp->paramRuntimeInfoGet.reportingSpreadHours = options.reportingSpreadHours;
 
         flags |= NFC_APP_CTRL_RUNTIME_INFO_FLAG_SCHEDULE_VALID;
-        if (App_UtilIsAllZero(options.deviceSerialBcd, sizeof(options.deviceSerialBcd)) == 0U)
+        if (App_UtilIsAllZero(options.deviceSerial, sizeof(options.deviceSerial)) == 0U)
         {
             flags |= NFC_APP_CTRL_RUNTIME_INFO_FLAG_SERIAL_VALID;
         }
@@ -863,7 +863,7 @@ static uint8_t nfc_app_ctrl_handle_param_runtime_info_get(NfcAppCtrlRspPayload_u
     }
 
     p_rsp->paramRuntimeInfoGet.flags = flags;
-    *p_rsp_len = 22U;
+    *p_rsp_len = 27U;
     *p_op_status = (uint8_t)NFC_APP_CTRL_OP_OK;
     return (uint8_t)NFC_CMD_RESULT_OK;
 }

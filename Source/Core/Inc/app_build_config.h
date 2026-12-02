@@ -536,18 +536,22 @@ extern "C" {
 #define APP_POLICY_REPORT_SPREAD_MAX_SEC           (600u)
 #define APP_POLICY_REPORT_SPREAD_FALLBACK_MS       (APP_POLICY_REPORT_SPREAD_MAX_SEC * 1000u)
 
-/* [[DEV-SERIAL]] 단말기 일련번호(5B BCD, 10진 10자리)는 더 이상 고정 매크로가 아니라
- *   [장치코드 2자리] + [USIM serial 8자리] 로 런타임 생성한다.
- *   USIM serial = AT+NCCID? 로 읽은 ICCID[10..17] (app_nbiot 이 RAM 캐시).
- *   생성기: App_MeterServerBuildDeviceSerialBcd() (app_meter_server_format.c)
- * 장치코드 1바이트(BCD 2자리). 일련번호 앞자리를 이 값으로 고정한다. */
-#define APP_POLICY_DEFAULT_DEVICE_CODE_BCD       "\x46"
-/* [DEPRECATED 2026-11-23] 고정 일련번호 - 사용하지 않는다.
- * 위 [[DEV-SERIAL]] 런타임 생성으로 대체되었으며 코드에서 참조하지 않는다.
- * 과거 값 보존용으로만 남겨 둔다(서버 대조/이력 확인 목적). */
-//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x46\x10\x00\x00\x05"
-//#define APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD       "\x45\x67\x00\x00\x02"
-
+/* [[DEV-SERIAL 2026-12-02]] 단말기번호 생성 규칙.
+ *   단말기번호 = 납품년도(2) + 업체이니셜(1) + 통신사(1) + 일련번호(6)  = 10자리
+ *   표시 형식   = 26-AU-000001   (하이픈은 표시용, 실제 값은 하이픈 없이 26AU000001)
+ *
+ *   납품년도/업체이니셜/통신사 : 아래 define (펌웨어 고정)
+ *   일련번호(6자리)            : 외부에서 삽입 (device config EEPROM, MCLI `serial_no`)
+ *
+ * 알파벳(A,U)이 포함되므로 종전 5B BCD 표현은 쓸 수 없다. 단말기번호는 ASCII 10바이트로
+ * 다루고, 서버 패킷의 단말기정보 필드도 5B -> 10B 로 확장된다(규격 확인 필요). */
+#define APP_DEVICE_SERIAL_YEAR_STR                 "26"   /* 납품년도 2자리 */
+#define APP_DEVICE_SERIAL_COMPANY_STR              "A"    /* 업체 이니셜 1자리 */
+#define APP_DEVICE_SERIAL_CARRIER_STR              "U"    /* 통신사 1자리 */
+#define APP_DEVICE_SERIAL_SN_DIGITS                (6u)   /* 일련번호 자리수 */
+#define APP_DEVICE_SERIAL_LEN                      (10u)  /* 총 길이 (하이픈 제외) */
+#define APP_DEVICE_SERIAL_SN_DEFAULT               "000000"  /* 미주입 시 기본 일련번호 */
+ 
 #define APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM (APP_TRUE) //default: TRUE
 
 

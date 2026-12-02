@@ -238,94 +238,61 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
     return APP_STATUS_OK;
 }
 
-/* [DEV-SERIAL-LOG-ONCE] 일련번호 NOTICE 로그를 "값이 바뀔 때 1회"로 제한한다.
- * BuildDeviceSerialBcd 는 SetDefaults()/OptionsLoad() 마다 호출되므로 매번 찍으면
- * 한 세션에 40줄 이상이 DevSerial 로 도배되어 다른 로그를 가린다
- * (실측 2026-11-24: code+usim 29회 + rebuild 4회 + keep 4회 + not-ready 반복).
- * 값이 같으면 침묵하므로 정상 부팅에서는 "USIM 확보 전(FF) 1회 + 확보 후(실값) 1회"만 남는다. */
+/* [DEV-SERIAL 2026-12-02] 단말기번호 = 납품년도 + 업체이니셜 + 통신사 + 일련번호6.
+ * 예: "26" + "A" + "U" + "000001" = "26AU000001" (표시 26-AU-000001).
+ * 일련번호는 외부(현장툴·MCLI)에서 device config 에 주입한다.
+ * 미주입 상태에서는 APP_DEVICE_SERIAL_SN_DEFAULT 로 채우고 부팅당 1회 경고한다. */
 static uint8_t s_appDevSerialLoggedValid = APP_FALSE;
-static uint8_t s_appDevSerialLogged[5];
-/* [DEV-SERIAL-ONCE] USIM 미확보 경고 전용 플래그.
- * LogDeviceSerialOnce() 는 USIM 확보 시에만 호출되므로 위 플래그는 not-ready 구간에서
- * 계속 FALSE 로 남는다 -> 0029 의 가드가 무력화되어 같은 경고가 부팅당 5회 반복됐다
- * (실측 2026-11-24 16:22 로그: code-only 3쌍 + 2쌍). 별도 플래그로 1회만 남긴다.
- * static 이므로 전원 사이클마다 자동 초기화된다(= 부팅당 1회). */
+static uint8_t s_appDevSerialLogged[APP_DEVICE_SERIAL_LEN];
 static uint8_t s_appDevSerialNotReadyLogged = APP_FALSE;
-/* [DEV-SERIAL-REBUILD-ONCE] OptionsLoad() 는 부팅 1회에 2회 이상 호출되지만 EEPROM
- * 저장을 하지 않으므로 같은 (eeprom -> fresh) 조합이 매 호출 반복 출력된다(실측 2줄).
- * 값 보정(memcpy)은 그대로 수행하고 로그만 부팅당 1회로 제한한다. */
 static uint8_t s_appDevSerialRebuildLogged = APP_FALSE;
- 
-static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialBcd[5], const char *p_simSerial)
+
+static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
 {
     if ((s_appDevSerialLoggedValid == APP_TRUE) &&
-        (memcmp(s_appDevSerialLogged, serialBcd, 5u) == 0))
+        (memcmp(s_appDevSerialLogged, serialAscii, (size_t)APP_DEVICE_SERIAL_LEN) == 0))
     {
         return;
     }
 
-    (void)memcpy(s_appDevSerialLogged, serialBcd, 5u);
+    (void)memcpy(s_appDevSerialLogged, serialAscii, (size_t)APP_DEVICE_SERIAL_LEN);
     s_appDevSerialLoggedValid = APP_TRUE;
 
-    APP_LOGN("FMT", "[[DevSerial]] %02X %02X %02X %02X %02X (code+usim %s)",
-             (unsigned)serialBcd[0], (unsigned)serialBcd[1], (unsigned)serialBcd[2],
-             (unsigned)serialBcd[3], (unsigned)serialBcd[4],
-             (p_simSerial != NULL) ? p_simSerial : "(not ready)");
+    APP_LOGN("FMT", "[[DevSerial]] %.10s", (const char *)serialAscii);
 }
 
-/* [[DEV-SERIAL]] 단말기 일련번호(5B BCD) 생성.
- *   byte0   = 장치코드 (APP_POLICY_DEFAULT_DEVICE_CODE_BCD, BCD 2자리)
- *   byte1~4 = USIM serial 8자리 → BCD 4바이트 (예: "12345678" -> 0x12 0x34 0x56 0x78)
- * USIM serial 은 AT+NCCID? 로 읽은 ICCID 의 [10..17] 이며 app_nbiot 이 RAM 캐시한다.
- * 아직 확보 전(부팅 초기/모뎀 전원 전)이면 byte1~4 를 0xFF 로 채워 "미확보"를 표시한다
- * - 유효하지 않은 일련번호를 임의 값으로 채워 서버에 다른 단말로 보이는 것보다 안전하다.
- * 옵션은 패킷 빌드 시마다 SetDefaults 로 재구성되므로, ICCID 캐시가 채워진 뒤
- * 다음 빌드부터 자동으로 정상 값이 실린다. */
-void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5])
+/* 시리얼 6자리를 ASCII 로 읽어 단말기번호 10자리를 조립한다. */
+void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
 {
-    static const uint8_t kDeviceCode[1] = APP_POLICY_DEFAULT_DEVICE_CODE_BCD;
-    char simSerial[APP_NBIOT_SIM_SERIAL_BUF_SIZE];
-    uint8_t i;
-    uint8_t hi;
-    uint8_t lo;
+    static const char kPrefix[] = APP_DEVICE_SERIAL_YEAR_STR
+                                  APP_DEVICE_SERIAL_COMPANY_STR
+                                  APP_DEVICE_SERIAL_CARRIER_STR;
+    char sn[APP_DEVCFG_SERIAL6_LEN + 1u];
 
-    if (serialBcd == NULL)
+    if (serialAscii == NULL)
     {
         return;
     }
 
-    serialBcd[0] = kDeviceCode[0];
-    (void)memset(&serialBcd[1], 0xFF, 4u);
-
-    if (App_NBIoTGetSimSerial(simSerial, sizeof(simSerial)) != APP_TRUE)
+    if (App_DeviceConfigGetSerial6Ascii(sn, sizeof(sn)) != APP_STATUS_OK)
     {
+        (void)memcpy(sn, APP_DEVICE_SERIAL_SN_DEFAULT, (size_t)APP_DEVCFG_SERIAL6_LEN);
+        sn[APP_DEVCFG_SERIAL6_LEN] = '\0';
+
         if (s_appDevSerialNotReadyLogged == APP_FALSE)
         {
             s_appDevSerialNotReadyLogged = APP_TRUE;
-            APP_LOGW("FMT", "deviceSerial: USIM serial not ready -> code only (0x%02X FF FF FF FF)",
-                     (unsigned)serialBcd[0]);
+            APP_LOGW("FMT", "[[DevSerial]] serial_no not injected -> default %s (set via MCLI 'serial_no')",
+                     (const char *)sn);
         }
-        return;
     }
 
-    for (i = 0u; i < 4u; i++)
-    {
-        hi = (uint8_t)simSerial[i * 2u];
-        lo = (uint8_t)simSerial[(i * 2u) + 1u];
 
-        if ((hi < (uint8_t)'0') || (hi > (uint8_t)'9') ||
-            (lo < (uint8_t)'0') || (lo > (uint8_t)'9'))
-        {
-            APP_LOGW("FMT", "deviceSerial: USIM serial not numeric -> code only");
-            (void)memset(&serialBcd[1], 0xFF, 4u);
-            return;
-        }
+    /* prefix 4자리 + SN 6자리 = 10자리 (하이픈 없이) */
+    (void)memcpy(&serialAscii[0], kPrefix, 4u);
+    (void)memcpy(&serialAscii[4], sn, (size_t)APP_DEVCFG_SERIAL6_LEN);
 
-        serialBcd[1u + i] = (uint8_t)((((uint8_t)(hi - (uint8_t)'0')) << 4) |
-                                       ((uint8_t)(lo - (uint8_t)'0')));
-    }
-
-    App_MeterServerLogDeviceSerialOnce(serialBcd, simSerial);
+    App_MeterServerLogDeviceSerialOnce(serialAscii);
 }
 
 /* [BATT-MEAS] 단말 배터리 전압(0.1V 단위) 실측.
@@ -400,7 +367,7 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->mobileIdBcd[0] = 0;
     /* [[DEV-SERIAL]] 일련번호 = 장치코드 + USIM serial 로 런타임 생성.
      * 고정 매크로(APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD)는 더 이상 쓰지 않는다. */
-    App_MeterServerBuildDeviceSerialBcd(p_options->deviceSerialBcd);
+    App_MeterServerBuildDeviceSerial(p_options->deviceSerial);
 
     p_options->terminalBattery.b.alarm = 0;
     /* [BATT-MEAS] 고정 36 대신 ADC 실측값(0.1V). 실패 시 36 폴백. */
@@ -538,8 +505,8 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
     status = App_MeterServerFormatAppendBytes(p_packet,
                                               packetCapacity,
                                               &cursor,
-                                              p_options->deviceSerialBcd,
-                                              sizeof(p_options->deviceSerialBcd));
+                                              p_options->deviceSerial,
+                                              sizeof(p_options->deviceSerial));
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     status = App_MeterServerFormatAppendBytes(p_packet,
                                               packetCapacity,
@@ -747,7 +714,7 @@ AppStatus_t App_MeterServerFormatBuildFromRecord(const AppMeterServerFormatOptio
                                               p_options->wirelessQuality, qualityLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
-                                              p_options->deviceSerialBcd, sizeof(p_options->deviceSerialBcd));
+                                              p_options->deviceSerial, sizeof(p_options->deviceSerial));
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
                                               g_appMeterServerFwRevision, sizeof(g_appMeterServerFwRevision));
@@ -855,53 +822,29 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
 
     APP_RETURN_IF_FALSE(App_MeterServerOptionsValidate(p_options) == APP_STATUS_OK, APP_STATUS_INVALID_PARAM);
 
-    /* [DEV-SERIAL] deviceSerialBcd 는 장치코드 + USIM ICCID 파생값이므로 EEPROM 값을 신뢰하지 않는다.
-     * 이 필드는 OptionsSave() 가 옵션 구조체 전체를 저장할 때 함께 기록되므로, USIM serial 확보
-     * 이전 시점(부팅 초기/모뎀 전)에 한 번이라도 저장되면 "46 FF FF FF FF" 가 EEPROM 에 고정되고
-     * found=TRUE 경로에서는 SetDefaults() 가 다시 불리지 않아 영구히 복구되지 않는다.
-     * 실측 2026-11-24: 패킷 빌드 경로(app_nbiot)는 SetDefaults() 없이 Load() 만 호출하므로
-     * 서버에는 계속 장치코드만("46") 실렸고, 로그의 USIM serial(02132125)과 모순됐다.
-     * USIM serial 이 확보된 경우에만 EEPROM 값을 덮어쓴다(미확보 시 기존 값 유지). */
+
+    /* [DEV-SERIAL 2026-12-02] deviceSerial 는 define + 외부 주입 일련번호로 결정되므로
+     * EEPROM 에 굳은 옛 값(구 규칙 46xxxx)을 신뢰하지 않고 매 Load 마다 재조립한다.
+     * 일련번호 미주입 상태에서도 기본값으로 조립하므로 "FF FF FF FF FF" 고정 문제가 없다. */
     {
-        uint8_t freshSerial[5];
-        uint8_t freshValid;
+        uint8_t freshSerial[APP_DEVICE_SERIAL_LEN];
 
-        App_MeterServerBuildDeviceSerialBcd(freshSerial);
-        freshValid = (uint8_t)(((freshSerial[1] != 0xFFu) || (freshSerial[2] != 0xFFu) ||
-                                (freshSerial[3] != 0xFFu) || (freshSerial[4] != 0xFFu)) ? 1u : 0u);
+        App_MeterServerBuildDeviceSerial(freshSerial);
 
-        if (freshValid != 0u)
+        if (memcmp(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN) != 0)
         {
-            if (memcmp(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial)) != 0)
+            if (s_appDevSerialRebuildLogged == APP_FALSE)
             {
-                if (s_appDevSerialRebuildLogged == APP_FALSE)
-                {
-                    s_appDevSerialRebuildLogged = APP_TRUE;
-                    APP_LOGN("FMT", "[[DevSerial]] rebuild %02X %02X %02X %02X %02X (eeprom %02X %02X %02X %02X %02X)",
-                             (unsigned)freshSerial[0], (unsigned)freshSerial[1],
-                             (unsigned)freshSerial[2], (unsigned)freshSerial[3],
-                             (unsigned)freshSerial[4],
-                             (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
-                             (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
-                             (unsigned)p_options->deviceSerialBcd[4]);
-                }
-
-                (void)memcpy(p_options->deviceSerialBcd, freshSerial, sizeof(freshSerial));
-                serialPersistNeeded = APP_TRUE;
+                s_appDevSerialRebuildLogged = APP_TRUE;
+                APP_LOGN("FMT", "[[DevSerial]] rebuild %.10s (eeprom %.10s)",
+                         (const char *)freshSerial, (const char *)p_options->deviceSerial);
             }
-        }
-        else if (s_appDevSerialNotReadyLogged == APP_FALSE)
-        {
-            s_appDevSerialNotReadyLogged = APP_TRUE;
-            /* USIM 확보 전에는 매 Load 마다 같은 경고가 반복되므로 최초 1회만 남긴다. */
-            APP_LOGW("FMT", "[[DevSerial]] USIM serial not ready -> keep eeprom %02X %02X %02X %02X %02X",
-                     (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
-                     (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
-                     (unsigned)p_options->deviceSerialBcd[4]);
+            (void)memcpy(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN);
+            serialPersistNeeded = APP_TRUE;
         }
     }
 
-    /* [BATT-LOAD] terminalBattery.volt 도 deviceSerialBcd 와 같은 문제였다.
+    /* [BATT-LOAD] terminalBattery.volt 도 deviceSerial 과 같은 문제였다.
      * SetDefaults() 에만 실측값을 넣어 두면 found=TRUE 경로에서는 영원히 실행되지 않아,
      * EEPROM 에 굳은 36(3.6V) 이 계속 전송된다 - 실측 2026-11-24 로그에 [[BattMeas]] 가
      * 한 번도 없고 서버 화면도 3.6V 고정이었다(SetDefaults 미호출의 증거).
@@ -913,7 +856,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
         p_options->terminalBattery.b.volt = (uint8_t)(measuredVoltX10 & 0x3Fu);
     }
 
-    /* [DEV-SERIAL-PERSIST] rebuild 한 deviceSerialBcd 를 EEPROM 에 1회 반영한다.
+    /* [DEV-SERIAL-PERSIST] rebuild 한 deviceSerial 을 EEPROM 에 1회 반영한다.
      *
      * 왜 필요한가: rebuild 는 지금까지 RAM 사본만 고쳤으므로(저장 없음) 매 Load 마다
      * EEPROM 의 옛 값("46 FF FF FF FF")을 다시 읽어 같은 보정을 반복했다. 그 결과
@@ -930,10 +873,8 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
     {
         if (App_MeterServerOptionsSave(p_options) == APP_STATUS_OK)
         {
-            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%02X %02X %02X %02X %02X)",
-                     (unsigned)p_options->deviceSerialBcd[0], (unsigned)p_options->deviceSerialBcd[1],
-                     (unsigned)p_options->deviceSerialBcd[2], (unsigned)p_options->deviceSerialBcd[3],
-                     (unsigned)p_options->deviceSerialBcd[4]);
+            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%.10s)",
+                     (const char *)p_options->deviceSerial);
         }
         else
         {
@@ -1017,9 +958,9 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
                                  p_options->mobileIdBcd,
                                  sizeof(p_options->mobileIdBcd));
 
-    App_MeterServerFormatDumpHex("OPT", "deviceSerialBcd",
-                                 p_options->deviceSerialBcd,
-                                 sizeof(p_options->deviceSerialBcd));
+    App_MeterServerFormatDumpHex("OPT", "deviceSerial",
+                                 p_options->deviceSerial,
+                                 sizeof(p_options->deviceSerial));
 #endif //(APP_LOG_LEVEL == APP_LOG_LEVEL_E_DEBUG)
 
     APP_LOGD("OPT", "  fw : %u.%u",
@@ -1105,8 +1046,8 @@ void App_MeterServerOptionsSetDeviceInfo(AppMeterServerFormatOptions_t *p_option
 
     if (p_serialBcd5 != NULL)
     {
-        (void)memcpy(p_options->deviceSerialBcd, p_serialBcd5,
-                     sizeof(p_options->deviceSerialBcd));
+        (void)memcpy(p_options->deviceSerial, p_serialBcd5,
+                     sizeof(p_options->deviceSerial));
     }
     (void)fwMajor;   /* F/W 는 빌드 상수 고정 */
     (void)fwMinor;

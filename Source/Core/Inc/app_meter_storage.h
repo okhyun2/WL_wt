@@ -48,9 +48,9 @@ typedef enum
     APP_METER_STORAGE_SRC_SC1XXX = 1u,
 } AppMeterStorageSource_t;
 
-/* [RESTORE 2026-12-01] upstream cd59baf 에서 유실된 dev_serial20 길이 정의.
- * app.app.devSerial20[] 배열 크기와 일치해야 한다. */
-#define APP_DEVCFG_DEVSERIAL20_LEN     (10u)
+/* [DEV-SERIAL 2026-12-02] 외부에서 삽입하는 일련번호 6자리(ASCII 숫자).
+ * app.app.serial6[] 배열 크기와 일치해야 한다. dev_serial20(ICCID 캐시)은 삭제됐다. */
+#define APP_DEVCFG_SERIAL6_LEN         (6u)
 
 /* [RESTORE 2026-12-01] upstream cd59baf 에서 유실된 레코드/정보 구조체와 API 선언 복구.
  * app_nbiot.h / app_fsm.h / app_meter.h 등이 이 타입을 참조하므로 없으면 빌드 불가. */
@@ -123,10 +123,10 @@ typedef union
     {
         struct
         {
-            uint8_t  devSerial20[10];  /* [0..9]  단말 식별자 20자리 BCD */
-            uint8_t  rsrpDbm;          /* [10] QREP 시점 RSRP+128 (0xFF=없음) */
-            uint8_t  rsrpDayKey;       /* [11] 저장 날짜 코드 하위 8bit */
-            uint8_t  pad;              /* [12] 정렬 패딩 */
+            uint8_t  serial6[6];       /* [0..5] 외부 삽입 일련번호 6자리(ASCII '0'~'9') */
+            uint8_t  rsrpDbm;          /* [6]  QREP 시점 RSRP+128 (0xFF=없음) */
+            uint8_t  rsrpDayKey;       /* [7]  저장 날짜 코드 하위 8bit */
+            uint8_t  pad[5];           /* [8..12] 정렬 패딩 */
         } app;
 
         struct
@@ -200,8 +200,8 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config);
  * ICCID(19~20자리) 같은 ASCII 숫자열을 20자리 BCD 10B 로 예약 저장한다.
  * 20자리 미만은 나머지 니블을 0xF 로 채운다. 변경이 없으면 EEPROM write 를 생략한다.
  * options.deviceSerialBcd(5B)는 서버 패킷 규격값(장치코드+USIM serial)이므로 별개다. */
-AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits);
-AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize);
+AppStatus_t App_DeviceConfigSetSerial6FromAscii(const char *p_asciiDigits);
+AppStatus_t App_DeviceConfigGetSerial6Ascii(char *p_out, uint16_t outSize);
 
 /* [DEVCFG-RSRP 2026-11-30] QREP 전송 시점의 RSRP 캐시(1일 1회 갱신).
  * 부팅 초반 MCLI 조회에서 모뎀 없이 "마지막 전송 시점의 무선품질"을 보여주기 위함. */

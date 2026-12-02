@@ -74,7 +74,7 @@ typedef enum
     MCLI_F_SVC_ACK_WAIT,        /* [MCLI-SEMANTIC 2026-11-27] service 전용 ACK 3종 */
     MCLI_F_SVC_ACK_TIMEOUT_S,
     MCLI_F_SVC_ACK_POLL,
-    MCLI_F_DEV_SERIAL20,        /* [DEVCFG-DEVSERIAL20] EEPROM 캐시, 읽기 전용 */
+    MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
@@ -102,7 +102,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "svc_ack_wait",     1u, MCLI_F_SVC_ACK_WAIT     },
     { "svc_ack_timeout_s",1u, MCLI_F_SVC_ACK_TIMEOUT_S},
     { "svc_ack_poll_100ms",1u,MCLI_F_SVC_ACK_POLL     },
-    { "dev_serial20",     0u, MCLI_F_DEV_SERIAL20     },
+    { "serial_no",        1u, MCLI_F_SERIAL_NO        },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -270,9 +270,8 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
 
         case MCLI_F_DEV_SERIAL:
-            (void)McliBcdToStr(opt.deviceSerialBcd, (uint16_t)sizeof(opt.deviceSerialBcd),
-                               num, sizeof(num));
-            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+            (void)snprintf(buf, sizeof(buf), "OK %.*s\r\n",
+                           (int)APP_DEVICE_SERIAL_LEN, (const char *)opt.deviceSerial);
             break;
 
         case MCLI_F_ICCID:
@@ -328,16 +327,20 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
         case MCLI_F_SVC_ACK_POLL:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.svcAckPoll100Ms);
             break;
-        case MCLI_F_DEV_SERIAL20:
-            if (App_DeviceConfigGetDevSerial20Ascii(num, sizeof(num)) == APP_STATUS_OK)
+        case MCLI_F_SERIAL_NO:
+        {
+            char sn[APP_DEVCFG_SERIAL6_LEN + 2u];
+
+            if (App_DeviceConfigGetSerial6Ascii(sn, sizeof(sn)) == APP_STATUS_OK)
             {
-                (void)snprintf(buf, sizeof(buf), "OK %s\r\n", num);
+                (void)snprintf(buf, sizeof(buf), "OK %s\r\n", sn);
             }
             else
             {
                 (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
             }
             break;
+        }
         case MCLI_F_RSRP_CACHED:
         {
             int16_t cachedRsrp = 0;
@@ -417,9 +420,8 @@ static void McliEmitConfig(void)
     (void)snprintf(buf, sizeof(buf), "imsi=%s\r\n", num);
     McliWrite(buf);
 
-    (void)McliBcdToStr(opt.deviceSerialBcd, (uint16_t)sizeof(opt.deviceSerialBcd),
-                       num, sizeof(num));
-    (void)snprintf(buf, sizeof(buf), "dev_serial=%s\r\n", num);
+    (void)snprintf(buf, sizeof(buf), "dev_serial=%.*s\r\n",
+                   (int)APP_DEVICE_SERIAL_LEN, (const char *)opt.deviceSerial);
     McliWrite(buf);
 
     {
@@ -463,17 +465,17 @@ static void McliEmitConfig(void)
     McliWriteU32("night_start",       opt.nightStartHour);
     McliWriteU32("night_end",         opt.nightEndHour);
 
-    /* [DEVCFG-DEVSERIAL20 / DEVCFG-RSRP] EEPROM 캐시 - 모뎀 없이 조회 가능 */
+    /* [DEV-SERIAL 2026-12-02] 외부 주입 일련번호 6자리 (dev_serial20 은 삭제됨) */
     {
-        char s20[32];
+        char s6[APP_DEVCFG_SERIAL6_LEN + 2u];
 
-        if (App_DeviceConfigGetDevSerial20Ascii(s20, sizeof(s20)) == APP_STATUS_OK)
+        if (App_DeviceConfigGetSerial6Ascii(s6, sizeof(s6)) == APP_STATUS_OK)
         {
-            (void)snprintf(buf, sizeof(buf), "dev_serial20=%s\r\n", s20);
+            (void)snprintf(buf, sizeof(buf), "serial_no=%s\r\n", s6);
         }
         else
         {
-            (void)snprintf(buf, sizeof(buf), "dev_serial20=n/a\r\n");
+            (void)snprintf(buf, sizeof(buf), "serial_no=n/a\r\n");
         }
         McliWrite(buf);
     }

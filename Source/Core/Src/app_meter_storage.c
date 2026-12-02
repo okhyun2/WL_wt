@@ -1109,10 +1109,8 @@ AppStatus_t App_SimIdentityGuardCheck(void)
         }
         else
         {
-            APP_LOGN("SIMG", "[[SimGuard]] options reseeded with defaults (serial %02X %02X %02X %02X %02X)",
-                     (unsigned)seededOpt.deviceSerialBcd[0], (unsigned)seededOpt.deviceSerialBcd[1],
-                     (unsigned)seededOpt.deviceSerialBcd[2], (unsigned)seededOpt.deviceSerialBcd[3],
-                     (unsigned)seededOpt.deviceSerialBcd[4]);
+            APP_LOGN("SIMG", "[[SimGuard]] options reseeded with defaults (serial %.10s)",
+                     (const char *)seededOpt.deviceSerial);
         }
     }
 
@@ -1141,36 +1139,26 @@ void App_DeviceConfigInfo(void)
 }
  
 /* ================================================================
- *  [DEVCFG-DEVSERIAL20 / DEVCFG-RSRP 2026-11-30]
- *  reserved[] 를 이름 붙여 쓰는 캐시 필드. 구조체 크기를 바꾸지 않으므로
- *  EEPROM 슬롯 레이아웃/CRC/magic 이 그대로 유지된다(마이그레이션 불필요).
+ *  [DEV-SERIAL 2026-12-02] 외부 삽입 일련번호 6자리 / RSRP 캐시
+ *  일련번호는 장비 생산 시 외부(현장툴·MCLI)에서 주입한다.
  * ================================================================ */
-AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits)
+AppStatus_t App_DeviceConfigSetSerial6FromAscii(const char *p_asciiDigits)
 {
     AppDeviceConfig_t dev;
-    uint8_t bcd[APP_DEVCFG_DEVSERIAL20_LEN];
-    uint8_t digits[20];
-    uint8_t n = 0u;
+    uint8_t v[APP_DEVCFG_SERIAL6_LEN];
     uint8_t i;
 
     APP_RETURN_IF_FALSE(p_asciiDigits != NULL, APP_STATUS_INVALID_PARAM);
+    APP_RETURN_IF_FALSE(strlen(p_asciiDigits) == (size_t)APP_DEVCFG_SERIAL6_LEN,
+                        APP_STATUS_INVALID_PARAM);
 
-    for (i = 0u; (p_asciiDigits[i] != '\0') && (n < 20u); i++)
+    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL6_LEN; i++)
     {
         if ((p_asciiDigits[i] < '0') || (p_asciiDigits[i] > '9'))
         {
-            continue;
+            return APP_STATUS_INVALID_PARAM;
         }
-        digits[n] = (uint8_t)(p_asciiDigits[i] - '0');
-        n++;
-    }
-    APP_RETURN_IF_FALSE(n >= 10u, APP_STATUS_INVALID_PARAM);
-
-    for (i = 0u; i < APP_DEVCFG_DEVSERIAL20_LEN; i++)
-    {
-        uint8_t hi = ((uint16_t)(2u * i) < n) ? digits[2u * i] : 0x0Fu;
-        uint8_t lo = (((uint16_t)(2u * i) + 1u) < n) ? digits[2u * i + 1u] : 0x0Fu;
-        bcd[i] = (uint8_t)((uint8_t)(hi << 4) | lo);
+        v[i] = (uint8_t)p_asciiDigits[i];
     }
 
     (void)memset(&dev, 0, sizeof(dev));
@@ -1179,28 +1167,24 @@ AppStatus_t App_DeviceConfigSetDevSerial20FromAscii(const char *p_asciiDigits)
         App_DeviceConfigSetDefaults(&dev);
     }
 
-    if (memcmp(&dev.app.devSerial20, bcd,
-               APP_DEVCFG_DEVSERIAL20_LEN) == 0)
+    if (memcmp(dev.app.serial6, v, (size_t)APP_DEVCFG_SERIAL6_LEN) == 0)
     {
         return APP_STATUS_OK;
     }
 
-    (void)memcpy(&dev.app.devSerial20, bcd,
-                 APP_DEVCFG_DEVSERIAL20_LEN);
-    APP_LOGN("STOR", "[[DevSerial20]] cached %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
-             (unsigned)bcd[0], (unsigned)bcd[1], (unsigned)bcd[2], (unsigned)bcd[3], (unsigned)bcd[4],
-             (unsigned)bcd[5], (unsigned)bcd[6], (unsigned)bcd[7], (unsigned)bcd[8], (unsigned)bcd[9]);
+    (void)memcpy(dev.app.serial6, v, (size_t)APP_DEVCFG_SERIAL6_LEN);
+    APP_LOGN("STOR", "[[DevSerialSN]] stored %c%c%c%c%c%c",
+             (char)v[0], (char)v[1], (char)v[2], (char)v[3], (char)v[4], (char)v[5]);
     return App_DeviceConfigSave(&dev);
 }
 
-AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize)
+AppStatus_t App_DeviceConfigGetSerial6Ascii(char *p_out, uint16_t outSize)
 {
     AppDeviceConfig_t dev;
-    uint16_t n = 0u;
     uint8_t i;
-    uint8_t any = 0u;
 
-    APP_RETURN_IF_FALSE((p_out != NULL) && (outSize >= 2u), APP_STATUS_INVALID_PARAM);
+    APP_RETURN_IF_FALSE((p_out != NULL) && (outSize > (uint16_t)APP_DEVCFG_SERIAL6_LEN),
+                        APP_STATUS_INVALID_PARAM);
     p_out[0] = '\0';
 
     (void)memset(&dev, 0, sizeof(dev));
@@ -1209,32 +1193,16 @@ AppStatus_t App_DeviceConfigGetDevSerial20Ascii(char *p_out, uint16_t outSize)
         return APP_STATUS_NOT_INITIALIZED;
     }
 
-    for (i = 0u; (i < APP_DEVCFG_DEVSERIAL20_LEN) && ((n + 1u) < outSize); i++)
+    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL6_LEN; i++)
     {
-        uint8_t nib[2];
-        uint8_t k;
-
-        nib[0] = (uint8_t)(dev.app.devSerial20[i] >> 4);
-        nib[1] = (uint8_t)(dev.app.devSerial20[i] & 0x0Fu);
-
-        for (k = 0u; k < 2u; k++)
+        if ((dev.app.serial6[i] < '0') || (dev.app.serial6[i] > '9'))
         {
-            if (nib[k] > 9u)
-            {
-                i = APP_DEVCFG_DEVSERIAL20_LEN;
-                break;
-            }
-            if ((n + 1u) >= outSize)
-            {
-                break;
-            }
-            p_out[n] = (char)('0' + nib[k]);
-            n++;
-            any = 1u;
+            return APP_STATUS_NOT_INITIALIZED;   /* 미주입 */
         }
+        p_out[i] = (char)dev.app.serial6[i];
     }
-    p_out[n] = '\0';
-    return (any != 0u) ? APP_STATUS_OK : APP_STATUS_NOT_INITIALIZED;
+    p_out[APP_DEVCFG_SERIAL6_LEN] = '\0';
+    return APP_STATUS_OK;
 }
 
 AppStatus_t App_DeviceConfigSetCachedRsrp(int16_t rsrpDbm, uint32_t dayKey)

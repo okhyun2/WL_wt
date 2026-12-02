@@ -34,7 +34,7 @@ typedef struct
     uint8_t command;
     uint8_t wirelessQuality[10];/* 무선품질 정보 (LoRa 2B / NB-IoT 10B) */
     uint8_t mobileIdBcd[16];    /* 이동통신 ID (NB-IoT만, 16B = IMEI 8(BCD) + IMSI 8(BCD)) */
-    uint8_t deviceSerialBcd[5]; /* 단말기 정보 (8B): 일련번호(5(BCD)) */
+    uint8_t deviceSerial[10];   /* 단말기번호 10자리 ASCII (26AU000001) */
     _unBattery terminalBattery; /*                  + 배터리(1(bit)) */
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
@@ -63,8 +63,8 @@ typedef struct
     uint8_t cleared;
 } AppMeterServerFormatResult_t;
 
-/* [[DEV-SERIAL]] 일련번호(5B BCD) = 장치코드 + USIM serial 런타임 생성 */
-void App_MeterServerBuildDeviceSerialBcd(uint8_t serialBcd[5]);
+/* [[DEV-SERIAL]] 단말기번호(10자리 ASCII) = 납품년도 + 업체이니셜 + 통신사 + 일련번호6 */
+void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[10]);
 
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options);
 uint8_t App_MeterServerOptionsIsPeriodSupported(uint8_t hours);
