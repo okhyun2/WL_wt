@@ -76,8 +76,6 @@
 #define APP_BC95_AT_CMD_NCONFIG_AUTOCONNECT_OFF "AT+NCONFIG=AUTOCONNECT,FALSE\r\n"
 #define APP_BC95_AT_CMD_NCONFIG_AUTOCONNECT_ON  "AT+NCONFIG=AUTOCONNECT,TRUE\r\n"
 #define APP_BC95_AT_CMD_NCONFIG_CELL_RESELECTION_ON "AT+NCONFIG=CELL_RESELECTION,TRUE\r\n"
-#define APP_BC95_AT_CMD_NCONFIG_SCRAMBLEING  "AT+NCONFIG=CR_0354_0338_SCRAMBLING,TRUE\r\n"
-#define APP_BC95_AT_CMD_QREGSWT_QUERY        "AT+QREGSWT?\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_1        "AT+QREGSWT=1\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_2        "AT+QREGSWT=2\r\n"
 /* [MOD-DFOTA 2026-11-25] AT+QLWFOTAIND 값은 APP_MODULE_DFOTA_URC_ENABLE
@@ -100,19 +98,14 @@
 #define APP_BC95_AT_CMD_QLWEPNS_QUERY        "AT+QLWEPNS?\r\n"
 #define APP_BC95_AT_CMD_QLWMBSPS_QUERY       "AT+QLWMBSPS?\r\n"
 #define APP_BC95_AT_CMD_QBOOTSTRAPHOLDOFF_QUERY "AT+QBOOTSTRAPHOLDOFF?\r\n"
-#define APP_BC95_AT_CMD_NBAND_QUERY          "AT+NBAND?\r\n"
 #define APP_BC95_AT_CMD_NBAND_SET            "AT+NBAND=" APP_BC95_PLATFORM_LGU_NBAND_STRING "\r\n"
 #define APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_BS   "AT+QLWSERVERIP=" APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING "\r\n"
 #define APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_LWM2M "AT+QLWSERVERIP=" APP_BC95_PLATFORM_LGU_LWM2M_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING "\r\n"
 #define APP_BC95_AT_CMD_LGU_QBOOTSTRAPHOLDOFF_SET_0 "AT+QBOOTSTRAPHOLDOFF=0\r\n"
-#define APP_BC95_AT_CMD_LGU_QLWEPNS_MANU_SET      "AT+QLWEPNS=1," APP_BC95_PLATFORM_LGU_EPNS_STRING "\r\n"
 #define APP_BC95_AT_CMD_LGU_QLWEPNS_AUTO_SET      "AT+QLWEPNS=0," APP_BC95_PLATFORM_LGU_SERVCODE_STRING "\r\n"
 //realtime 생성.
 //#define APP_BC95_AT_CMD_LGU_QLWMBSPS_SET     "AT+QLWMBSPS=" APP_BC95_PLATFORM_LGU_MBSPS_STRING "\r\n"
-#define APP_BC95_AT_CMD_CSQ                  "AT+CSQ\r\n"
 
-#define APP_BC95_SERVICE_READY_WAKE_SETTLE_MS        (2500u)
-#define APP_BC95_SERVICE_READY_WAKE_CME_THRESHOLD    (2u)
 #define APP_BC95_SERVICE_READY_POST_CFUN_SETTLE_MS   (2500u)
 #define APP_BC95_SERVICE_READY_WAKE_READY_STREAK     (2u)
 
@@ -127,18 +120,11 @@
 #define APP_BC95_WAKE_CPIN_GUARD_TIMEOUT_MS          (30000u)
 #define APP_BC95_WAKE_CPIN_GUARD_POLL_MS             (500u)
 
-/* CME 524 반복 후 attach 진입 전 추가 안정화 */
-#define APP_BC95_CME524_ATTACH_STABILIZE_DELAY_MS    (1500u)
-#define APP_BC95_CME524_ATTACH_READY_RECHECK_MS      (4000u)
-#define APP_BC95_CME524_ATTACH_RECHECK_RETRY_MAX     (1u)
-
 /* 현재 소스 추가 보강안: 524는 더 늦게 recovery로 넘기고, recovery 직후 net reset 1회 생략 */
 #define APP_BC95_CME524_WAKE_GRACE_MS                (4000u)
 #define APP_BC95_CME524_WAKE_RECOVERY_THRESHOLD      (4u)
 #define APP_BC95_CME524_GRACE_POLL_MS                (1000u)
-#define APP_BC95_CME524_ATTACH_WINDOW_MS             (15000u)
 
-#define APP_BC95_AT_CMD_QLWSREGIND_REGISTER  "AT+QLWSREGIND=0\r\n"
 #define APP_BC95_AT_CMD_QLWULDATASTATUS_QUERY "AT+QLWULDATASTATUS?\r\n"
 /* [NNMI 래치 2026-11-04] 서비스 서버 애플리케이션 ACK는 LwM2M DL로 푸시된다
  * (BC95-GV LG U+ App Note v1.0.3 §1.5: "+NNMI:<len>,<hex>" — 별도 읽기 명령 없음).
@@ -186,7 +172,6 @@
 #define APP_BC95_AT_LINE_MAX_LEN             (96u)
 #define APP_BC95_SERVICE_READY_SETTLE_MS     (500u)
 #define APP_BC95_SERVICE_READY_RECOVERABLE_CME_THRESHOLD (4u)
-#define APP_BC95_SERVICE_READY_RECOVER_SETTLE_MS (1500u)
 #define APP_BC95_NET_REGISTERING_GRACE_MS    (120000u)
 #define APP_BC95_NET_REGISTERING_GRACE_MS_FAST_RECOVERY (30000u)
 #define APP_BC95_NET_REGISTERING_STUCK_RECOVERY_MAX (1u)
@@ -200,11 +185,9 @@
  * 255B 스냅샷 캡으로 최종 OK는 구조적으로 못 받아 timeout 경로로 skip 판정하므로
  * 전체 응답을 기다릴 필요가 없다 - 부팅당 1.5s 절감 */
 #define APP_NBIOT_NCONFIG_QUERY_RX_TIMEOUT_MS (1500u)
-#define APP_NBIOT_SILENCE_REBOOT_EXTRA_WAIT_MS (3000u)
 
 #define APP_NBIOT_LOG_PREATTACH         "[[PreAttach]]"
 #define APP_NBIOT_LOG_DNS               "[DNS]"
-#define APP_NBIOT_LOG_READYPROBE        "[ReadyProbe]"
 
 #define APP_NBIOT_REPORT_LOG_ATTACH         "[[Attach]]"
 #define APP_NBIOT_REPORT_LOG_RESET          "[[Reset]]"
@@ -9988,23 +9971,6 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
     return APP_STATUS_OK;
 }
 
-#if 0 //optimize for del
-static AppBc95AtStatus_t App_Bc95AtParseNsostr(const char *p_resp,
-                                               int *p_sock, int *p_seq, int *p_status)
-{
-    const char *p_pfx;
-    if ((p_resp == NULL) || (p_sock == NULL) || (p_seq == NULL) || (p_status == NULL))
-        return APP_BC95_AT_ERR_PARAM;
-
-    p_pfx = strstr(p_resp, APP_BC95_AT_NSOSTR_PREFIX);
-    if (p_pfx == NULL) return APP_BC95_AT_ERR_NO_PREFIX;
-    p_pfx += APP_BC95_AT_NSOSTR_PREFIX_LEN;
-    while ((*p_pfx == ' ') || (*p_pfx == '\t')) p_pfx++;
-    if (sscanf(p_pfx, "%d,%d,%d", p_sock, p_seq, p_status) != 3) return APP_BC95_AT_ERR_FORMAT;
-    return APP_BC95_AT_OK;
-}
-#endif
-
 static AppBc95AtStatus_t App_Bc95AtFindNsostrForSocketSeq(const char *p_resp,
                                                           int targetSock,
                                                           int targetSeq,
@@ -11292,46 +11258,6 @@ static int64_t App_DateTimeToEpoch(const AppDateTime_t *dt)
     return (days * 86400LL) + ((int64_t)dt->hour * 3600LL)
          + ((int64_t)dt->minute * 60LL) + (int64_t)dt->second;
 }
-
-/* epoch 초 → AppDateTime_t (역변환). 타임존 보정 결과를 다시 년/월/일로 */
-#if 0 //optimize for del
-static void App_EpochToDateTime(int64_t epoch, AppDateTime_t *dt)
-{
-    static const uint8_t mdaysNorm[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    int64_t days = epoch / 86400LL;
-    int64_t rem  = epoch % 86400LL;
-    uint16_t y = 2000u;
-
-    if (rem < 0) { rem += 86400LL; days -= 1; }
-
-    dt->hour   = (uint8_t)(rem / 3600LL);
-    dt->minute = (uint8_t)((rem % 3600LL) / 60LL);
-    dt->second = (uint8_t)(rem % 60LL);
-
-    for (;;)
-    {
-        uint8_t leap = (((y % 4u) == 0u) && (((y % 100u) != 0u) || ((y % 400u) == 0u))) ? 1u : 0u;
-        int64_t yearDays = 365 + leap;
-        if (days < yearDays) break;
-        days -= yearDays;
-        y++;
-    }
-    dt->year = y;
-
-    {
-        uint8_t m;
-        uint8_t leap = (((y % 4u) == 0u) && (((y % 100u) != 0u) || ((y % 400u) == 0u))) ? 1u : 0u;
-        for (m = 0u; m < 12u; m++)
-        {
-            uint8_t dmax = mdaysNorm[m] + (((m == 1u) && leap) ? 1u : 0u);
-            if (days < dmax) break;
-            days -= dmax;
-        }
-        dt->month = (uint8_t)(m + 1u);
-        dt->day   = (uint8_t)(days + 1);
-    }
-}
-#endif
 
 /**
  * @brief NB-IoT CCLK 시각을 타임존 보정 후 RTC와 비교하여,

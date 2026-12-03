@@ -260,10 +260,6 @@ static uint8_t g_appFsmMgmtTxFirePending = APP_FALSE;
 static uint8_t  g_appFsmTxAfterMeterPending = APP_FALSE;
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 dedupe(날짜키). RAM 전용(리셋 시 초기화). */
 static uint32_t g_appFsmMgmtTxLastFiredDateKey = 0u;
-#define APP_FSM_MGMT_TX_GUARD_SHIFT_MAX      (2u)
-static uint8_t  g_appFsmMgmtTxGuardShiftStreak = 0u;
-static uint32_t g_appFsmMgmtTxLastGuardAnchorDateKey = 0u;
-static uint32_t g_appFsmMgmtTxLastGuardAnchorMsOfDay = 0u;
 static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx);
 #if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
 static void App_FsmMgmtTxScheduleMarkFired(void);

@@ -979,9 +979,6 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
  * ================================================================ */
 #define APP_SIM_GUARD_MARKER        (0xA5u)
 #define APP_SIM_GUARD_ICCID_MAX     (20u)     /* reserved[2..21] */
-#define APP_SIM_GUARD_OFS_MARKER    (0u)
-#define APP_SIM_GUARD_OFS_LEN       (1u)
-#define APP_SIM_GUARD_OFS_ICCID     (2u)
 
 static uint8_t App_SimGuardFingerprintValid(const AppDeviceConfig_t *p_config)
 {
