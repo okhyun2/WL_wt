@@ -176,19 +176,18 @@ extern "C" {
     "." APP_FW_VER_STRINGIFY(APP_FW_VERSION_MINOR_TOKEN) \
     "." APP_FW_VER_STRINGIFY(APP_FW_VERSION_PATCH_TOKEN)
  
-#define NBIOT_SUPPORT_DNS
-#ifdef NBIOT_SUPPORT_DNS
+/* [DNS-ONLY 2026-12-03] DNS 경로만 사용한다. 서버 호스트는 device config 의 런타임
+ * 값(App_DeviceConfigGetServerDomain)이 우선이고, 아래 define 은 기본값이다.
+ * 종전 NBIOT_SUPPORT_DNS 스위치는 항상 정의된 채 #else 가 죽은 코드였으므로 제거했다. */
 #define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
 //#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
 #define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
-#define APP_QUALITY_REPORT_HOST       "acorp2.iptime.org" //TODO test server
-#define WARMUPDNS_SERVER_DOMAIN       APP_MGMT_SERVER_DOMAIN
-#else
-#define APP_MGMT_SERVER_IP                "59.27.15.61" //fix. our mgmt server 
-#define APP_SERVICE_SERVER_IP             "59.27.15.61" //nofix. our service server
-#define APP_QUALITY_REPORT_HOST           "10.120.182.10" //fix. LGU server
-#endif // NBIOT_SUPPORT_DNS
+#define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
+
+//#define APP_MGMT_SERVER_DOMAIN        "59.27.15.61" //fix. our mgmt server 
+//#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
+//#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
 #define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
 #define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
 #define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
@@ -196,15 +195,11 @@ extern "C" {
 /* [DEVCFG-NET 2026-12-03] 서버 접속 기본값. device config(devcfg[64..121])에
  * 저장된 값이 없을 때만 쓰인다. MCLI `set server_domain` / `set service_port` 등으로
  * 현장에서 바꿀 수 있고, 저장값이 있으면 그 값이 우선한다. */
-#ifdef NBIOT_SUPPORT_DNS
 #define APP_DEFAULT_SERVER_DOMAIN      APP_SERVICE_SERVER_DOMAIN
-#else
-#define APP_DEFAULT_SERVER_DOMAIN      APP_SERVICE_SERVER_IP
-#endif
 #define APP_DEFAULT_SERVICE_PORT       APP_SERVICE_SERVER_PORT
 #define APP_DEFAULT_MGMT_PORT          APP_MGMT_SERVER_PORT
 #define APP_DEFAULT_QREP_PORT          APP_QUALITY_REPORT_PORT
-#define APP_DEFAULT_QREP_HOST          APP_QUALITY_REPORT_HOST
+#define APP_DEFAULT_QREP_HOST          APP_QUALITY_REPORT_DOMAIN
 
 /* BC95-GV board-aligned platform provisioning defaults */
 #define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"

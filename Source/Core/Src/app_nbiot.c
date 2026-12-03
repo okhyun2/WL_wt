@@ -9758,7 +9758,6 @@ AppStatus_t App_Bc95AtResolveHostRobust(const char *p_hostname, char *p_ipOut, u
     return App_Bc95AtResolveHostRobustInternal(p_hostname, p_ipOut, ipBufSize, NULL, NULL);
 }
 
-#ifdef NBIOT_SUPPORT_DNS
 typedef struct
 {
     uint8_t  valid;
@@ -9862,7 +9861,6 @@ static AppStatus_t App_Bc95AtWarmupDns(const char *p_hostname)
 
     return APP_STATUS_UART_TIMEOUT;
 }
-#endif // NBIOT_SUPPORT_DNS
 
 /* ============================================================
  *  UDP socket / send
@@ -10831,7 +10829,6 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
 
     /* 1) DNS */
     result.lastStage = APP_BC95_UDP_STAGE_RESOLVE;
-#ifdef NBIOT_SUPPORT_DNS
     if (App_NbiotIsIpv4Literal(p_host) == APP_TRUE)
     {
         /* [NET-AUTODETECT 2026-12-03] 호스트가 IPv4 리터럴이면 DNS 를 건너뛴다.
@@ -10875,14 +10872,6 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
     }
 
     (void)strncpy(result.resolvedIp, ipBuf, sizeof(result.resolvedIp) - 1u);
-#else
-    /* [NET-AUTODETECT] DNS 미지원 빌드: 호스트를 그대로 IP 로 사용한다. */
-    (void)strncpy(ipBuf, p_host, sizeof(ipBuf) - 1u);
-    ipBuf[sizeof(ipBuf) - 1u] = '\0';
-    (void)strncpy(result.resolvedIp, ipBuf, sizeof(result.resolvedIp) - 1u);
-    result.resolvedIp[sizeof(result.resolvedIp) - 1u] = '\0';
-    APP_LOGN("NBIOT", "[[NetCfg]] host=%s mode=ip (DNS build off)", p_host);
-#endif
 
     /* 2) Create socket (재시도) */
     result.lastStage = APP_BC95_UDP_STAGE_CREATE;
@@ -10939,12 +10928,10 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
             App_Bc95AtDelayWithFeed(APP_BC95_UDP_SEND_RETRY_DELAY_MS);
     }
 
-#ifdef NBIOT_SUPPORT_DNS
     if ((status != APP_STATUS_OK) && (usedCachedIp == APP_TRUE))
     {
         App_NbiotDnsCacheInvalidate(p_host);
     }
-#endif
 
 #if ((APP_POLICY_WAIT_MGMT_ACK_ENABLE == APP_TRUE) || (APP_POLICY_WAIT_SERVICE_ACK_ENABLE == APP_TRUE))
     if ((status == APP_STATUS_OK) && (waitServerAck != APP_TRUE) &&
@@ -11550,9 +11537,7 @@ AppStatus_t App_NBIoTNetworkBringUp(void)
     /* 네트워크 시간 → RTC 동기화 */
     (void)App_NBIoTSyncTime();
 
-#ifdef NBIOT_SUPPORT_DNS
-    (void)App_Bc95AtWarmupDns(WARMUPDNS_SERVER_DOMAIN);
-#endif // NBIOT_SUPPORT_DNS
+    (void)App_Bc95AtWarmupDns(App_DeviceConfigGetServerDomain());
 
     APP_LOGD("NBIOT", "Network ready");
     return APP_STATUS_OK;
@@ -11741,9 +11726,7 @@ attach_finalize:
 
             (void)App_Bc95AtEnableAutoTimezone();
             (void)App_NBIoTSyncTime();
-#ifdef NBIOT_SUPPORT_DNS
-            (void)App_Bc95AtWarmupDns(WARMUPDNS_SERVER_DOMAIN);
-#endif // NBIOT_SUPPORT_DNS
+            (void)App_Bc95AtWarmupDns(App_DeviceConfigGetServerDomain());
             g_appNbiotCarrierContext.attachElapsedMs = HAL_GetTick() - g_appNbiotCarrierContext.attachStartTick;   /* [ATTACH-ONE] attach 구간 단일 실측 */
             APP_LOGN("NBIOT", APP_NBIOT_REPORT_LOG_ATTACH
                      " success attempt=%u elapsed=%lums phase=%s ip=%s specialWake=%u",
@@ -11921,7 +11904,7 @@ AppStatus_t App_NBIoTReadQuality(uint8_t bSaveInfo)
 
 /* ============================================================
  * [QUALITY-REPORT 2026-11-09] NB-IoT 단말 품질리포트 (규격 v1.8 / MSG Ver.04)
- *  - 목적지 : APP_QUALITY_REPORT_HOST:PORT (10.120.182.10:50000, 고정)
+ *  - 목적지 : APP_QUALITY_REPORT_DOMAIN:PORT (10.120.182.10:50000, 고정)
  *  - 시점   : mgmt 전송 성공 세션에서 판정(별도 wake 없음)
  *             만료일 도래 && 새벽 윈도우(02~06시) -> 전송
  *             윈도우 놓침(mgmt 주기 최대 72h 등) -> 만료+1일 경과 시 즉시 전송(catch-up)
@@ -12662,29 +12645,17 @@ AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage)
     return APP_STATUS_OK;
 #endif
 
-#ifdef NBIOT_SUPPORT_DNS
     return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
-#else
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
-#endif
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage)
 {
-#ifdef NBIOT_SUPPORT_DNS
     return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
-#else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
-#endif
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdp(uint8_t deleteStorage)
 {
-#ifdef NBIOT_SUPPORT_DNS
     return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
-#else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
-#endif
 }
 
 AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_record)
@@ -12699,11 +12670,7 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
     return APP_STATUS_OK;
 #endif
 
-#ifdef NBIOT_SUPPORT_DNS
     return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
-#else
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
-#endif
 
     /* [QREP-INDEPENDENT] 부팅 mgmt 전송 성공/실패 무관 세션 종료 전 독자 판정 */
 #if (APP_TX_QREP_ENABLE == 1u)
@@ -12713,11 +12680,7 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
 
 AppStatus_t App_NBIoTTransmitMgmtLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
-#ifdef NBIOT_SUPPORT_DNS
     return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
-#else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
-#endif
 }
 
 AppStatus_t App_NBIoTTransmitUdp(void)
