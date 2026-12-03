@@ -303,6 +303,19 @@ extern "C" {
  *  변경: MCLI `set meter_kind sc1xx` / `set meter_kind 1` (또는 `meter`/`0`). */
 #define APP_METER_KIND_DEFAULT              (0u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
  
+/* [BUZZER-POLICY 2026-12-03] 부저 출력 정책.
+ *  울리는 시점은 두 곳뿐이다.
+ *   ① 부팅 1회  — App_SystemInit(): device config 로드 직후
+ *   ② NB-IoT 서버 전송 성공 1회 — service / mgmt / mgmt2 / qrep 공통
+ *  on/off 는 EEPROM device config 의 ioFlags bit0 에 저장한다(1bit).
+ *  변경: MCLI `set buzzer on|off` (또는 on/off 대신 1/0).
+ *  CLI 진입음, 셀프테스트 확인음, 오류 경고음은 이 정책에서 제외(무음)했다. */
+#define APP_BUZZER_BOOT_BEEP_COUNT          (2u)
+#define APP_BUZZER_SERVER_TX_BEEP_COUNT     (1u)
+#define APP_BUZZER_BEEP_ON_MS               (80u)
+#define APP_BUZZER_BEEP_OFF_MS              (50u)
+#define APP_BUZZER_ENABLE_DEFAULT           (APP_TRUE)
+ 
 /* [TRACE-COMP-GATE] 주기 반복 컴포넌트의 trace comp 로그 게이트:
  * meter/rtc/housekeeping/watchdog 등 주기 세션마다 동일 전이 시퀀스를
  * 반복 출력해 13.4h 실측에서 로그의 ~9%(5,044/55,707)를 차지했다.

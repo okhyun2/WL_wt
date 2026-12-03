@@ -919,10 +919,15 @@ static AppConfigSlotRegion_t g_appDeviceConfigRegion =
 
 void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
 {
-    p_config->meterKind = (uint8_t)APP_METER_KIND_NORMAL;   /* [METER-KIND] 기본 = meter */
     if (p_config == NULL) { return; }
 
     (void)memset(p_config, 0, sizeof(*p_config));
+
+    p_config->meterKind = (uint8_t)APP_METER_KIND_NORMAL;   /* [METER-KIND] 기본 = meter */
+    /* [BUZZER-POLICY 2026-12-03] 기본 = 부저 사용(ON). VALID 마커를 함께 세워
+     * "미설정(0x00)" 과 "사용자가 끔(0x02)" 을 구분한다. 실제 값은 bit0 한 비트. */
+    p_config->ioFlags = (uint8_t)(APP_DEVCFG_IOFLAG_VALID |
+                                  (((APP_BUZZER_ENABLE_DEFAULT) == APP_TRUE) ? APP_DEVCFG_IOFLAG_BUZZER_EN : 0u));
 
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
@@ -1134,6 +1139,8 @@ void App_DeviceConfigInfo(void)
              (uint32_t)APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES,
              (unsigned)APP_STORAGE_CONFIG_SLOT_COUNT,
              (uint32_t)sizeof(AppDeviceConfig_t));
+    APP_LOGI("CFG", "buzzer policy: %s (ioFlags[43] bit0, 1bit)",
+             (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
 }
  
 /* ================================================================
@@ -1369,6 +1376,69 @@ AppStatus_t App_DeviceConfigSetMeterKind(uint8_t kind)
     if (status == APP_STATUS_OK)
     {
         s_appMeterKindCache = kind;
+    }
+    return status;
+}
+
+/* ============================================================
+ *  [BUZZER-POLICY 2026-12-03] 부저 사용 on/off (EEPROM ioFlags bit0)
+ * ============================================================ */
+#define APP_BUZZER_EN_CACHE_INVALID   (0xFFu)
+
+static uint8_t s_appBuzzerEnCache = APP_BUZZER_EN_CACHE_INVALID;
+
+uint8_t App_DeviceConfigGetBuzzerEnabled(void)
+{
+    AppDeviceConfig_t dev;
+
+    if (s_appBuzzerEnCache == APP_BUZZER_EN_CACHE_INVALID)
+    {
+        s_appBuzzerEnCache = ((APP_BUZZER_ENABLE_DEFAULT) == APP_TRUE) ? APP_TRUE : APP_FALSE;
+
+        (void)memset(&dev, 0, sizeof(dev));
+        if (App_DeviceConfigLoad(&dev) == APP_STATUS_OK)
+        {
+            /* VALID 마커가 있는 기록만 신뢰한다. 0x00 은 구 펌웨어의 미설정 상태다. */
+            if ((dev.ioFlags & APP_DEVCFG_IOFLAG_VALID) != 0u)
+            {
+                s_appBuzzerEnCache = ((dev.ioFlags & APP_DEVCFG_IOFLAG_BUZZER_EN) != 0u) ? APP_TRUE : APP_FALSE;
+            }
+        }
+    }
+    return s_appBuzzerEnCache;
+}
+
+AppStatus_t App_DeviceConfigSetBuzzerEnabled(uint8_t enable)
+{
+    AppDeviceConfig_t dev;
+    AppStatus_t status;
+
+    if ((enable != APP_TRUE) && (enable != APP_FALSE))
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    status = App_DeviceConfigLoad(&dev);
+    if (status != APP_STATUS_OK)
+    {
+        /* 슬롯이 없으면 기본값으로 시작해 새로 저장한다. */
+        App_DeviceConfigSetDefaults(&dev);
+    }
+
+    if (enable == APP_TRUE)
+    {
+        dev.ioFlags = (uint8_t)(dev.ioFlags | APP_DEVCFG_IOFLAG_VALID | APP_DEVCFG_IOFLAG_BUZZER_EN);
+    }
+    else
+    {
+        dev.ioFlags = (uint8_t)((dev.ioFlags & (uint8_t)(~APP_DEVCFG_IOFLAG_BUZZER_EN)) | APP_DEVCFG_IOFLAG_VALID);
+    }
+
+    status = App_DeviceConfigSave(&dev);
+    if (status == APP_STATUS_OK)
+    {
+        s_appBuzzerEnCache = enable;
     }
     return status;
 }

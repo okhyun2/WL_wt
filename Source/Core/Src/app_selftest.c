@@ -307,6 +307,14 @@ static AppStatus_t App_SelfTestPlayBuzzerPattern(uint8_t count, uint32_t onMs, u
 {
     uint8_t index;
 
+    /* [BUZZER-POLICY 2026-12-03] 부저 설정이 꺼져 있으면 패턴을 생략하고 통과 처리한다.
+     * (BUZZER 항목은 실행 마스크 0x07F4 의 bit0=0 이라 현재 자동 실행되지 않는다.) */
+    if (App_BuzzerIsEnabled() != APP_TRUE)
+    {
+        APP_LOGI("SELF", "buzzer off by config - pattern skipped");
+        return APP_STATUS_OK;
+    }
+
     for (index = 0u; index < count; index++)
     {
         HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
@@ -1095,9 +1103,9 @@ AppStatus_t App_SelfTestRunPeriodicMeterWakeSequence(AppStatus_t meterProbeStatu
 
 AppStatus_t App_SelfTestSignalErrorBuzzer(void)
 {
-    return App_SelfTestPlayBuzzerPattern(APP_SELFTEST_BUZZER_ERROR_BEEP_COUNT,
-                                         APP_SELFTEST_BUZZER_ERROR_ON_MS,
-                                         APP_SELFTEST_BUZZER_ERROR_OFF_MS);
+    /* [BUZZER-POLICY 2026-12-03] 오류 경고음은 정책에서 제외한다(무음).
+     * 부저는 부팅 1회와 NB-IoT 서버 전송 성공 시에만 울린다. */
+    return APP_STATUS_OK;
 }
 
 void App_SelfTestOnUartRxCompleteIsr(UART_HandleTypeDef *p_huart)

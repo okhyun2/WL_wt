@@ -216,6 +216,14 @@ const char *App_SystemGetWakeSourceString(void);
 const char *App_SystemGetLowPowerModeString(void);
 AppStatus_t App_SystemRunBootSelfTest(void);
 AppStatus_t App_SystemRunWakeDataCollection(void);
+
+/* [BUZZER-POLICY 2026-12-03] 부저 출력은 부팅 1회와 NB-IoT 서버 전송(service/mgmt/qrep)
+ *  성공 1회로 제한한다. 사용 on/off 는 EEPROM device config ioFlags bit0 을 따른다. */
+uint8_t App_BuzzerIsEnabled(void);
+void    App_BuzzerBeep(uint8_t count, uint32_t onMs, uint32_t offMs);
+void    App_BuzzerBootNotify(void);
+void    App_BuzzerServerTxNotify(void);
+
 void Get_BootInfo(AppBootInfo_t *pBootInfo);
 uint8_t App_SystemPrepareNfcStandbyForStop(void);
 

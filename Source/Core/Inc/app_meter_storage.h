@@ -126,6 +126,12 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *   reserved : 47      ( 1B)  -> 총 48B
  * 양산 전이므로 payloadSize 변경(39->48)은 허용. 기존 슬롯은 크기 불일치로 무효 처리되고
  * App_DeviceConfigSetDefaults() 로 재시작한다. */
+/* [BUZZER-POLICY 2026-12-03] ioFlags 비트 정의 (1 byte).
+ *  실제 설정값은 bit0 한 비트이고, bit1 은 "이 바이트를 한 번이라도 기록했는가" 마커다.
+ *  마커가 없으면(구 펌웨어가 남긴 0x00) 기본값(=부저 사용)으로 해석한다. */
+#define APP_DEVCFG_IOFLAG_BUZZER_EN       (0x01u)   /* bit0: 1=부저 사용, 0=부저 정지 */
+#define APP_DEVCFG_IOFLAG_VALID           (0x02u)   /* bit1: ioFlags 기록됨(설정 유효) */
+
 typedef union
 {
     uint8_t raw[48];
@@ -163,7 +169,8 @@ typedef union
         } nfc;                         /* 12B */
 
         uint8_t meterKind;             /* [42] AppMeterKind_t (0=NORMAL, 1=SC1XXX) */
-        uint8_t reserved[5];           /* [43..47] 정렬 패딩 -> 총 48B */
+        uint8_t ioFlags;               /* [43] 사용자 IO 정책 비트필드 (APP_DEVCFG_IOFLAG_*) */
+        uint8_t reserved[4];           /* [44..47] 정렬 패딩 -> 총 48B */
     };
 } AppDeviceConfig_t;
 
@@ -204,6 +211,12 @@ AppStatus_t App_DeviceConfigClear(void);
 uint8_t     App_DeviceConfigGetMeterKind(void);
 AppStatus_t App_DeviceConfigSetMeterKind(uint8_t kind);
 const char *App_DeviceConfigMeterKindName(uint8_t kind);
+
+/* [BUZZER-POLICY 2026-12-03] 부저 사용 on/off — EEPROM device config ioFlags bit0.
+ *  조회는 첫 호출에서 1회만 EEPROM 을 읽고 RAM 캐시를 재사용한다.
+ *  미설정/읽기 실패는 기본값(APP_BUZZER_ENABLE_DEFAULT)으로 폴백한다. */
+uint8_t     App_DeviceConfigGetBuzzerEnabled(void);
+AppStatus_t App_DeviceConfigSetBuzzerEnabled(uint8_t enable);
 
 /* [SIM-GUARD] 유심(USIM/ICCID) 변경 감지 시 EEPROM 전체 초기화.
  * 부팅 시 ICCID 확보 직후 1회 호출. 반환값:

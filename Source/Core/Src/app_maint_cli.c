@@ -70,6 +70,7 @@ typedef enum
     MCLI_F_NIGHT_END,
     MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
     MCLI_F_METER_KIND,          /* [METER-KIND] 지원 계량기 종류 (0=meter, 1=sc1xx) */
+    MCLI_F_BUZZER,              /* [BUZZER-POLICY] 부저 사용 on/off (EEPROM 1bit) */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
@@ -93,6 +94,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "spread_h",         1u, MCLI_F_SPREAD_H         },
     { "serial_no",        1u, MCLI_F_SERIAL_NO        },
     { "meter_kind",       1u, MCLI_F_METER_KIND        },
+    { "buzzer",           1u, MCLI_F_BUZZER            },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -343,6 +345,11 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
                            App_DeviceConfigMeterKindName(dev.meterKind));
             break;
 
+        case MCLI_F_BUZZER:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n",
+                           (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
+            break;
+
         case MCLI_F_BATT_MV:
             if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
             {
@@ -534,6 +541,40 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         return;
     }
 
+    /* [BUZZER-POLICY 2026-12-03] on/off(또는 1/0). EEPROM device config ioFlags bit0 저장. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_BUZZER)
+    {
+        uint8_t enable;
+        uint32_t tv = 0u;
+
+        if ((strcmp(p_val, "on") == 0) || (strcmp(p_val, "true") == 0) || (strcmp(p_val, "1") == 0))
+        {
+            enable = APP_TRUE;
+        }
+        else if ((strcmp(p_val, "off") == 0) || (strcmp(p_val, "false") == 0) || (strcmp(p_val, "0") == 0))
+        {
+            enable = APP_FALSE;
+        }
+        else if (McliParseU32(p_val, &tv) != 0u)
+        {
+            enable = (tv != 0u) ? APP_TRUE : APP_FALSE;
+        }
+        else
+        {
+            McliWrite("ERR 3 bad_value\r\n"); return;
+        }
+
+        if (App_DeviceConfigSetBuzzerEnabled(enable) == APP_STATUS_OK)
+        {
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 4 save_fail\r\n");
+        }
+        return;
+    }
+ 
     /* [METER-KIND 2026-12-03] 숫자(0/1)와 이름(meter/normal, sc1xx/sc1xxx) 모두 허용. */
     if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_METER_KIND)
     {

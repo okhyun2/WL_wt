@@ -7,6 +7,7 @@
 #include "main.h"
 #include "app_hw.h"
 #include "app_nbiot.h"
+#include "app_system.h"
 #if (defined(APP_NBIOT_FW_UPD_ENABLE) && (APP_NBIOT_FW_UPD_ENABLE == 1))
 #include "boot_udp_dl.h"   /* [FW-UPD] BootDlMeta_t / BOOT_DL_META_PAGE2 공유 */
 #endif   
@@ -1691,16 +1692,6 @@ static AppStatus_t App_Bc95AtResolveHostRobustInternal(const char *p_hostname,
     if (p_elapsedMsOut != NULL) { *p_elapsedMsOut = HAL_GetTick() - startTick; }
     return APP_STATUS_UART_TIMEOUT;
 }
-
-#if (APP_TEST_SERVER_TX_BUZZER_ENABLE == APP_TRUE)
-static void App_NbiotTestNotifyServerTxBuzzer(void)
-{
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
-    HAL_Delay(APP_TEST_SERVER_TX_BUZZER_ON_MS);
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
-    HAL_Delay(APP_TEST_SERVER_TX_BUZZER_OFF_MS);
-}
-#endif
 
 static uint8_t App_NbiotResolveDeleteAfterSend(uint8_t requestedDeleteStorage,
                                                const AppMeterServerFormatOptions_t *p_options)
@@ -9105,9 +9096,7 @@ static AppStatus_t App_NBIoTTransmitPlatformInternal(const char *p_logTag,
                 s_appBc95SessionPlatform4 = APP_FALSE;
                 App_CommParamRecompose(); /* 약전계 사다리 / nightOnly 재계산 */
 #endif
-#if (APP_TEST_SERVER_TX_BUZZER_ENABLE == APP_TRUE)
-                App_NbiotTestNotifyServerTxBuzzer();
-#endif
+                App_BuzzerServerTxNotify();   /* [BUZZER-POLICY] 서버 전송 성공 부저 */
 
                 break;
             }
@@ -12432,6 +12421,10 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                  (unsigned)now.year, (unsigned)now.month,
                  (unsigned)now.hour, (unsigned)now.minute,
                  APP_QUALITY_REPORT_HOST, (unsigned)APP_QUALITY_REPORT_PORT);
+
+        /* [BUZZER-POLICY 2026-12-03] QREP 는 UDP 내부 경로가 아니라 직접 전송하므로
+         * 여기서 서버 전송 부저를 울린다(service/mgmt 와 동일 정책). */
+        App_BuzzerServerTxNotify();
     }
     else
     {
@@ -12636,9 +12629,7 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                  (unsigned)sendResult.sendConfirmed,
                  (int)ackStatus,
                  (ackStatus == APP_STATUS_OK) ? "ACK" : "NONE");
-#if (APP_TEST_SERVER_TX_BUZZER_ENABLE == APP_TRUE)
-                App_NbiotTestNotifyServerTxBuzzer();
-#endif
+                App_BuzzerServerTxNotify();   /* [BUZZER-POLICY] 서버 전송 성공 부저 */
     }
 
     return status;

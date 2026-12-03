@@ -982,6 +982,54 @@ static AppStatus_t App_SystemPrintBootLogs(void)
     return APP_STATUS_OK;
 }
 
+/* ============================================================
+ *  [BUZZER-POLICY 2026-12-03] 부저 출력 정책
+ *  울리는 시점: ① 부팅 1회 ② NB-IoT 서버 전송(service/mgmt/qrep) 성공 1회
+ *  그 외(CLI 진입음, 셀프테스트 확인음, 오류 경고음)는 제거했다.
+ *  on/off: EEPROM device config ioFlags bit0 (App_DeviceConfigGetBuzzerEnabled).
+ * ============================================================ */
+uint8_t App_BuzzerIsEnabled(void)
+{
+    return App_DeviceConfigGetBuzzerEnabled();
+}
+
+void App_BuzzerBeep(uint8_t count, uint32_t onMs, uint32_t offMs)
+{
+    uint8_t index;
+
+    if (App_BuzzerIsEnabled() != APP_TRUE)
+    {
+        APP_LOGD("BUZ", "skip (buzzer off) count=%u", (unsigned)count);
+        return;
+    }
+
+    for (index = 0u; index < count; index++)
+    {
+        HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
+        HAL_Delay(onMs);
+        HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
+        HAL_Delay(offMs);
+    }
+}
+
+void App_BuzzerBootNotify(void)
+{
+    APP_LOGD("BUZ", "boot beep count=%u en=%u",
+             (unsigned)APP_BUZZER_BOOT_BEEP_COUNT,
+             (unsigned)App_BuzzerIsEnabled());
+    App_BuzzerBeep(APP_BUZZER_BOOT_BEEP_COUNT,
+                   APP_BUZZER_BEEP_ON_MS,
+                   APP_BUZZER_BEEP_OFF_MS);
+}
+
+void App_BuzzerServerTxNotify(void)
+{
+    APP_LOGD("BUZ", "server tx beep en=%u", (unsigned)App_BuzzerIsEnabled());
+    App_BuzzerBeep(APP_BUZZER_SERVER_TX_BEEP_COUNT,
+                   APP_BUZZER_BEEP_ON_MS,
+                   APP_BUZZER_BEEP_OFF_MS);
+}
+
 #ifdef SUPPORT_SELFTEST
 AppStatus_t App_SystemRunBootSelfTest(void)
 {
@@ -1001,9 +1049,6 @@ AppStatus_t App_SystemRunBootSelfTest(void)
      * early listen 이 매직을 잡아도 이를 소비할 창이 실행되지 않아 세션 미개방).
      * 셀프테스트 "시퀀스" 이전이고 계량기 UART 를 아직 점유하지 않는 지점이다.
      * App_MaintCliServiceWindow 는 APP_SUPPORT_MAINT_CLI == 0 빌드에서 no-op 매크로다. */
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
-    HAL_Delay(APP_MAINT_CLI_READY_BEEP_MS);
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
     App_MaintCliServiceWindow();
 
     App_SelfTestSetNbiotExecutedHint(APP_TRUE);
@@ -1049,9 +1094,6 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
      * 종전 위치(아래 셀프테스트 성공 분기)는 ① 셀프테스트가 실패하면 창이 아예 열리지
      * 않고 ② 창이 부저 뒤라 준비 시점보다 늦었다. 계량기 UART 는 셀프테스트 이전이라
      * 아직 점유되지 않아 독점해도 충돌이 없다. */
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
-    HAL_Delay(APP_MAINT_CLI_READY_BEEP_MS);
-    HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
     App_MaintCliServiceWindow();
 
     App_SelfTestSetNbiotExecutedHint(APP_FALSE);
@@ -1060,34 +1102,11 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
     if (status == APP_STATUS_OK)
     {
         APP_LOGN("SELF", "[[SelfTest]] wake collection PASS");
-        // Confirm Buzzer
-        {
-            uint8_t index;
-
-            for (index = 0u; index < 1; index++)
-            {
-                HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
-                HAL_Delay(80);
-                HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
-            }
-        }
 
         return APP_STATUS_OK;
     }
 
     APP_LOGN("SELF", "[[SelfTest]] wake collection FAIL");
-    // Confirm Buzzer
-    {
-        uint8_t index;
-
-        for (index = 0u; index < 3; index++)
-        {
-            HAL_Delay(80);
-            HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_SET);
-            HAL_Delay(80);
-            HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
-        }
-    }
 
     if (APP_SELFTEST_FAIL_STOPS_BOOT == APP_TRUE)
     {
@@ -2098,6 +2117,10 @@ AppStatus_t App_SystemInit(void)
     {
         return status;
     }
+
+    /* [BUZZER-POLICY 2026-12-03] 부팅 부저 — device config 로드 뒤라야 on/off 를
+     * 지킬 수 있다. main.c 의 MX_GPIO_Init_2 부저는 여기로 옮겼다. */
+    App_BuzzerBootNotify();
 
     status = App_MeterServerOptionsInit();
     if (status != APP_STATUS_OK)
