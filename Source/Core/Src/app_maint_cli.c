@@ -80,36 +80,52 @@ typedef enum
     MCLI_F_REC_COUNT
 } McliField_t;
 
+/* [CFG-CAT 2026-12-03] 설정 항목 성격 구분. PC 툴이 "운영 설정"과 "장치 설정"을
+ * 별도 화면(탭)으로 나눠 보여줄 수 있게 키 단위로 분류한다.
+ *   INFO : 조회 전용(버전/식별자/배터리/레코드 수)
+ *   OP   : 운영 파라미터(검침·보고 주기, 분산, 심야 창) — 서버 하향/전계 적응이 바꾸는 값
+ *   DEV  : 장치 설정(계량기 종류, 부저, 약전계 임계값) — 설치 특성, 자동 변경 없음
+ * 조회: `CFG`(전체, 하위호환) / `CFG OP` / `CFG DEV` / `CFG INFO` */
+typedef enum
+{
+    MCLI_CAT_INFO = 0,
+    MCLI_CAT_OP,
+    MCLI_CAT_DEV
+} McliCategory_t;
+
+#define MCLI_CAT_ALL   (0xFFu)
+
 typedef struct
 {
     const char *p_key;
     uint8_t     writable;
     McliField_t field;
+    McliCategory_t cat;
 } McliKeyInfo_t;
 
 static const McliKeyInfo_t kMcliKeys[] =
 {
-    { "fw_ver",           0u, MCLI_F_FW_VER           },
-    { "imei",             0u, MCLI_F_IMEI             },
-    { "imsi",             0u, MCLI_F_IMSI             },
-    { "dev_serial",       0u, MCLI_F_DEV_SERIAL       },
-    { "metering_h",       1u, MCLI_F_METERING_H       },
-    { "reporting_h",      1u, MCLI_F_REPORTING_H      },
-    { "spread_h",         1u, MCLI_F_SPREAD_H         },
-    { "serial_no",        1u, MCLI_F_SERIAL_NO        },
-    { "meter_kind",       1u, MCLI_F_METER_KIND        },
-    { "buzzer",           1u, MCLI_F_BUZZER            },
-    { "rsrp_weak",        1u, MCLI_F_RSRP_WEAK         },
-    { "rssi_weak",        1u, MCLI_F_RSSI_WEAK         },
-    { "rsrp_xweak",       1u, MCLI_F_RSRP_XWEAK        },
-    { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
-    { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
-    { "night_start",      1u, MCLI_F_NIGHT_START      },
-    { "night_end",        1u, MCLI_F_NIGHT_END        },
-    { "batt_mv",          0u, MCLI_F_BATT_MV          },
-    { "rec_count",        0u, MCLI_F_REC_COUNT        },
-    { "iccid",            0u, MCLI_F_ICCID            },
-    { "rsrp",             0u, MCLI_F_RSRP             }
+    { "fw_ver",           0u, MCLI_F_FW_VER, MCLI_CAT_INFO  },
+    { "imei",             0u, MCLI_F_IMEI, MCLI_CAT_INFO  },
+    { "imsi",             0u, MCLI_F_IMSI, MCLI_CAT_INFO  },
+    { "dev_serial",       0u, MCLI_F_DEV_SERIAL, MCLI_CAT_INFO  },
+    { "metering_h",       1u, MCLI_F_METERING_H, MCLI_CAT_OP    },
+    { "reporting_h",      1u, MCLI_F_REPORTING_H, MCLI_CAT_OP    },
+    { "spread_h",         1u, MCLI_F_SPREAD_H, MCLI_CAT_OP    },
+    { "serial_no",        1u, MCLI_F_SERIAL_NO, MCLI_CAT_INFO  },
+    { "meter_kind",       1u, MCLI_F_METER_KIND, MCLI_CAT_DEV   },
+    { "buzzer",           1u, MCLI_F_BUZZER, MCLI_CAT_DEV   },
+    { "rsrp_weak",        1u, MCLI_F_RSRP_WEAK, MCLI_CAT_DEV   },
+    { "rssi_weak",        1u, MCLI_F_RSSI_WEAK, MCLI_CAT_DEV   },
+    { "rsrp_xweak",       1u, MCLI_F_RSRP_XWEAK, MCLI_CAT_DEV   },
+    { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED, MCLI_CAT_INFO  },
+    { "night_only",       1u, MCLI_F_NIGHT_ONLY, MCLI_CAT_OP    },
+    { "night_start",      1u, MCLI_F_NIGHT_START, MCLI_CAT_OP    },
+    { "night_end",        1u, MCLI_F_NIGHT_END, MCLI_CAT_OP    },
+    { "batt_mv",          0u, MCLI_F_BATT_MV, MCLI_CAT_INFO  },
+    { "rec_count",        0u, MCLI_F_REC_COUNT, MCLI_CAT_INFO  },
+    { "iccid",            0u, MCLI_F_ICCID, MCLI_CAT_INFO  },
+    { "rsrp",             0u, MCLI_F_RSRP, MCLI_CAT_INFO  },
 };
 
 /* ============================================================
@@ -404,7 +420,14 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
     return 1u;
 }
 
-static void McliEmitConfig(void)
+/* [CFG-CAT] cat=MCLI_CAT_ALL 이면 전체 — 기존 `CFG` 응답과 동일하다(하위호환).
+ * 분류별 조회는 `CFG OP` / `CFG DEV` / `CFG INFO`. */
+static uint8_t McliCatMatch(uint8_t want, McliCategory_t cat)
+{
+    return (uint8_t)((want == (uint8_t)MCLI_CAT_ALL) || (want == (uint8_t)cat));
+}
+
+static void McliEmitConfig(uint8_t cat)
 {
     AppMeterServerFormatOptions_t opt;
     AppDeviceConfig_t dev;
@@ -424,56 +447,104 @@ static void McliEmitConfig(void)
 
     McliWrite("OK\r\n");
 
-    McliWrite("fw_ver=" APP_FW_VERSION_STRING "\r\n");
-
-    (void)McliBcdToStr(&opt.mobileIdBcd[0], APP_BC95_IMEI_BCD_BYTES, num, sizeof(num));
-    (void)snprintf(buf, sizeof(buf), "imei=%s\r\n", num);
-    McliWrite(buf);
-
-    (void)McliBcdToStr(&opt.mobileIdBcd[APP_BC95_IMEI_BCD_BYTES],
-                       APP_BC95_IMSI_BCD_BYTES, num, sizeof(num));
-    (void)snprintf(buf, sizeof(buf), "imsi=%s\r\n", num);
-    McliWrite(buf);
-
-    (void)snprintf(buf, sizeof(buf), "dev_serial=%.*s\r\n",
-                   (int)APP_DEVICE_SERIAL_LEN, (const char *)opt.deviceSerial);
-    McliWrite(buf);
-
+    /* ---------- INFO : 조회 전용 ---------- */
+    if (McliCatMatch(cat, MCLI_CAT_INFO) != 0u)
     {
-        char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
+        McliWrite("fw_ver=" APP_FW_VERSION_STRING "\r\n");
 
-        if (App_NBIoTGetSimIccid(iccidBuf, sizeof(iccidBuf)) == APP_TRUE)
+        (void)McliBcdToStr(&opt.mobileIdBcd[0], APP_BC95_IMEI_BCD_BYTES, num, sizeof(num));
+        (void)snprintf(buf, sizeof(buf), "imei=%s\r\n", num);
+        McliWrite(buf);
+
+        (void)McliBcdToStr(&opt.mobileIdBcd[APP_BC95_IMEI_BCD_BYTES],
+                           APP_BC95_IMSI_BCD_BYTES, num, sizeof(num));
+        (void)snprintf(buf, sizeof(buf), "imsi=%s\r\n", num);
+        McliWrite(buf);
+
+        (void)snprintf(buf, sizeof(buf), "dev_serial=%.*s\r\n",
+                       (int)APP_DEVICE_SERIAL_LEN, (const char *)opt.deviceSerial);
+        McliWrite(buf);
+
+        /* [CFG-CAT] 외부 주입 일련번호 6자리 — 저장돼 있으나 CFG 에 없었다. */
         {
-            (void)snprintf(buf, sizeof(buf), "iccid=%s\r\n", iccidBuf);
-            McliWrite(buf);
+            char sn[APP_DEVCFG_SERIAL_LEN + 2u];
+
+            if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK)
+            {
+                (void)snprintf(buf, sizeof(buf), "serial_no=%s\r\n", sn);
+            }
+            else
+            {
+                McliWrite("serial_no=n/a\r\n");
+                buf[0] = '\0';
+            }
+            if (buf[0] != '\0') { McliWrite(buf); }
         }
-        else
+
         {
-            McliWrite("iccid=n/a\r\n");
+            char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
+
+            if (App_NBIoTGetSimIccid(iccidBuf, sizeof(iccidBuf)) == APP_TRUE)
+            {
+                (void)snprintf(buf, sizeof(buf), "iccid=%s\r\n", iccidBuf);
+                McliWrite(buf);
+            }
+            else
+            {
+                McliWrite("iccid=n/a\r\n");
+            }
+        }
+
+        {
+            const AppBc95Quality_t *p_q = App_Bc95AtGetQuality();
+
+            if ((p_q != NULL) && (p_q->valid != 0u))
+            {
+                (void)snprintf(buf, sizeof(buf), "rsrp=%d\r\n", (int)p_q->rsrpDbm);
+                McliWrite(buf);
+            }
+            else
+            {
+                McliWrite("rsrp=n/a\r\n");
+            }
         }
     }
 
+    /* ---------- DEV : 장치 설정 ---------- */
+    if (McliCatMatch(cat, MCLI_CAT_DEV) != 0u)
     {
-        const AppBc95Quality_t *p_q = App_Bc95AtGetQuality();
+        AppCommSignalThreshold_t th;
 
-        if ((p_q != NULL) && (p_q->valid != 0u))
-        {
-            (void)snprintf(buf, sizeof(buf), "rsrp=%d\r\n", (int)p_q->rsrpDbm);
-            McliWrite(buf);
-        }
-        else
-        {
-            McliWrite("rsrp=n/a\r\n");
-        }
+        (void)snprintf(buf, sizeof(buf), "meter_kind=%s\r\n",
+                       App_DeviceConfigMeterKindName(dev.meterKind));
+        McliWrite(buf);
+
+        (void)snprintf(buf, sizeof(buf), "buzzer=%s\r\n",
+                       (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
+        McliWrite(buf);
+
+        App_DeviceConfigGetCommThresholds(&th);
+        (void)snprintf(buf, sizeof(buf), "rsrp_weak=%d\r\n",  (int)th.rsrpWeakDbm);
+        McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "rssi_weak=%d\r\n",  (int)th.rssiWeakDbm);
+        McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "rsrp_xweak=%d\r\n", (int)th.rsrpExtremeWeakDbm);
+        McliWrite(buf);
     }
 
-    McliWriteU32("metering_h",        opt.meteringPeriodHours);
-    McliWriteU32("reporting_h",       opt.reportingPeriodHours);
-    McliWriteU32("spread_h",          opt.reportingSpreadHours);
-    McliWriteU32("night_only",        opt.nightOnly);
-    McliWriteU32("night_start",       opt.nightStartHour);
-    McliWriteU32("night_end",         opt.nightEndHour);
+    /* ---------- OP : 운영 파라미터 ---------- */
+    if (McliCatMatch(cat, MCLI_CAT_OP) != 0u)
+    {
+        McliWriteU32("metering_h",        opt.meteringPeriodHours);
+        McliWriteU32("reporting_h",       opt.reportingPeriodHours);
+        McliWriteU32("spread_h",          opt.reportingSpreadHours);
+        McliWriteU32("night_only",        opt.nightOnly);
+        McliWriteU32("night_start",       opt.nightStartHour);
+        McliWriteU32("night_end",         opt.nightEndHour);
+    }
 
+    /* ---------- INFO (계속) : 측정값 ---------- */
+    if (McliCatMatch(cat, MCLI_CAT_INFO) != 0u)
     {
         int16_t cachedRsrp = 0;
         uint32_t cachedDay = 0u;
@@ -487,18 +558,18 @@ static void McliEmitConfig(void)
             (void)snprintf(buf, sizeof(buf), "rsrp_cached=n/a\r\n");
         }
         McliWrite(buf);
+        if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
+        {
+            McliWriteU32("batt_mv", mv);
+        }
+        else
+        {
+            McliWrite("batt_mv=0\r\n");
+        }
+
+        McliWriteU32("rec_count", (uint32_t)App_MeterStorageCount());
     }
 
-    if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
-    {
-        McliWriteU32("batt_mv", mv);
-    }
-    else
-    {
-        McliWrite("batt_mv=0\r\n");
-    }
-
-    McliWriteU32("rec_count", (uint32_t)App_MeterStorageCount());
     McliWrite(".\r\n");
 }
 
@@ -854,7 +925,19 @@ static void McliProcessLine(void)
         return;
     }
 
-    if (strcmp(s_line, "CFG") == 0)      { McliEmitConfig(); return; }
+    if (strcmp(s_line, "CFG") == 0)      { McliEmitConfig(MCLI_CAT_ALL); return; }
+    if (strncmp(s_line, "CFG ", 4) == 0)
+    {
+        const char *p_cat = &s_line[4];
+
+        if (strcmp(p_cat, "OP") == 0)      { McliEmitConfig(MCLI_CAT_OP);   return; }
+        if (strcmp(p_cat, "DEV") == 0)     { McliEmitConfig(MCLI_CAT_DEV);  return; }
+        if (strcmp(p_cat, "INFO") == 0)    { McliEmitConfig(MCLI_CAT_INFO); return; }
+        if (strcmp(p_cat, "ALL") == 0)     { McliEmitConfig(MCLI_CAT_ALL);  return; }
+        McliWrite("ERR 7 bad_arg\r\n");
+        return;
+    }
+
     if (strcmp(s_line, "EXIT") == 0)
     {
         McliWrite("BYE\r\n");
