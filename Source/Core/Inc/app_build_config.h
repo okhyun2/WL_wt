@@ -193,6 +193,18 @@ extern "C" {
 #define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
 #define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
 
+/* [DEVCFG-NET 2026-12-03] 서버 접속 기본값. device config(devcfg[64..121])에
+ * 저장된 값이 없을 때만 쓰인다. MCLI `set server_domain` / `set service_port` 등으로
+ * 현장에서 바꿀 수 있고, 저장값이 있으면 그 값이 우선한다. */
+#ifdef NBIOT_SUPPORT_DNS
+#define APP_DEFAULT_SERVER_DOMAIN      APP_SERVICE_SERVER_DOMAIN
+#else
+#define APP_DEFAULT_SERVER_DOMAIN      APP_SERVICE_SERVER_IP
+#endif
+#define APP_DEFAULT_SERVICE_PORT       APP_SERVICE_SERVER_PORT
+#define APP_DEFAULT_MGMT_PORT          APP_MGMT_SERVER_PORT
+#define APP_DEFAULT_QREP_PORT          APP_QUALITY_REPORT_PORT
+
 /* BC95-GV board-aligned platform provisioning defaults */
 #define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"
 #define APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING    "5783"

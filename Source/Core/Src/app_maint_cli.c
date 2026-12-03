@@ -75,6 +75,14 @@ typedef enum
     MCLI_F_RSRP_WEAK,           /* [COMM-THRESH] 약전계 RSRP 임계값 (dBm) */
     MCLI_F_RSSI_WEAK,           /* [COMM-THRESH] 약전계 RSSI 임계값 (dBm) */
     MCLI_F_RSRP_XWEAK,          /* [COMM-THRESH] 극약전계 RSRP 임계값 (dBm, nightOnly) */
+    MCLI_F_SERVER_DOMAIN,       /* [DEVCFG-NET] 서버 도메인 (문자열) */
+    MCLI_F_SERVICE_PORT,        /* [DEVCFG-NET] service UDP 포트 */
+    MCLI_F_MGMT_PORT,           /* [DEVCFG-NET] mgmt UDP 포트 */
+    MCLI_F_QREP_PORT,           /* [DEVCFG-NET] 품질리포트 UDP 포트 */
+    MCLI_F_METER_BAUD,          /* [DEVCFG-NET] 계량기 baud 강제값 (0=자동) */
+    MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
+    MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
+    MCLI_F_PRE_ABORT_RSSI,      /* [DEVCFG-NET] pre-attach 중단 RSSI */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
@@ -118,6 +126,14 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "rsrp_weak",        1u, MCLI_F_RSRP_WEAK, MCLI_CAT_DEV   },
     { "rssi_weak",        1u, MCLI_F_RSSI_WEAK, MCLI_CAT_DEV   },
     { "rsrp_xweak",       1u, MCLI_F_RSRP_XWEAK, MCLI_CAT_DEV   },
+    { "server_domain",    1u, MCLI_F_SERVER_DOMAIN,  MCLI_CAT_DEV },
+    { "service_port",     1u, MCLI_F_SERVICE_PORT,   MCLI_CAT_DEV },
+    { "mgmt_port",        1u, MCLI_F_MGMT_PORT,      MCLI_CAT_DEV },
+    { "qrep_port",        1u, MCLI_F_QREP_PORT,      MCLI_CAT_DEV },
+    { "meter_baud",       1u, MCLI_F_METER_BAUD,     MCLI_CAT_DEV },
+    { "rsrp_margin",      1u, MCLI_F_RSRP_MARGIN,    MCLI_CAT_DEV },
+    { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
+    { "pre_abort_rssi",   1u, MCLI_F_PRE_ABORT_RSSI, MCLI_CAT_DEV },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED, MCLI_CAT_INFO  },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY, MCLI_CAT_OP    },
     { "night_start",      1u, MCLI_F_NIGHT_START, MCLI_CAT_OP    },
@@ -397,6 +413,51 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
         }
 
+        case MCLI_F_SERVER_DOMAIN:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetServerDomain());
+            break;
+
+        case MCLI_F_SERVICE_PORT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetServicePort());
+            break;
+
+        case MCLI_F_MGMT_PORT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetMgmtPort());
+            break;
+
+        case MCLI_F_QREP_PORT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetQrepPort());
+            break;
+
+        case MCLI_F_METER_BAUD:
+            (void)snprintf(buf, sizeof(buf), "OK %lu\r\n",
+                           (unsigned long)App_DeviceConfigGetMeterBaudOverride());
+            break;
+
+        case MCLI_F_RSRP_MARGIN:
+        case MCLI_F_PRE_ABORT_RSRP:
+        case MCLI_F_PRE_ABORT_RSSI:
+        {
+            AppCommSignalThreshold_t th;
+            int32_t v;
+
+            App_DeviceConfigGetCommThresholds(&th);
+            if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_MARGIN)
+            {
+                v = (int32_t)th.recoverMarginDb;
+            }
+            else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_PRE_ABORT_RSRP)
+            {
+                v = (int32_t)th.preAttachAbortRsrp;
+            }
+            else
+            {
+                v = (int32_t)th.preAttachAbortRssi;
+            }
+            (void)snprintf(buf, sizeof(buf), "OK %ld\r\n", (long)v);
+            break;
+        }
+
         case MCLI_F_BATT_MV:
             if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
             {
@@ -530,6 +591,28 @@ static void McliEmitConfig(uint8_t cat)
         McliWrite(buf);
         (void)snprintf(buf, sizeof(buf), "rsrp_xweak=%d\r\n", (int)th.rsrpExtremeWeakDbm);
         McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "rsrp_margin=%u\r\n", (unsigned)th.recoverMarginDb);
+        McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "pre_abort_rsrp=%d\r\n", (int)th.preAttachAbortRsrp);
+        McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "pre_abort_rssi=%d\r\n", (int)th.preAttachAbortRssi);
+        McliWrite(buf);
+
+        {
+            AppDevCfgNet_t net;
+
+            App_DeviceConfigGetNet(&net);
+            (void)snprintf(buf, sizeof(buf), "server_domain=%s\r\n", net.serverDomain);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "service_port=%u\r\n", (unsigned)net.servicePort);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "mgmt_port=%u\r\n", (unsigned)net.mgmtPort);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "qrep_port=%u\r\n", (unsigned)net.qrepPort);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "meter_baud=%lu\r\n", (unsigned long)net.meterBaudOverride);
+            McliWrite(buf);
+        }
     }
 
     /* ---------- OP : 운영 파라미터 ---------- */
@@ -710,7 +793,94 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         }
         return;
     }
- 
+
+    /* [DEVCFG-NET 2026-12-03] 서버 도메인 / 포트 / 계량기 baud.
+     * 개별 키 하나만 바꾸므로 현재 설정을 읽어 해당 항목만 교체한 뒤 통째로 저장한다. */
+    switch (kMcliKeys[(uint8_t)keyIdx].field)
+    {
+        case MCLI_F_SERVER_DOMAIN:
+        case MCLI_F_SERVICE_PORT:
+        case MCLI_F_MGMT_PORT:
+        case MCLI_F_QREP_PORT:
+        case MCLI_F_METER_BAUD:
+        {
+            AppDevCfgNet_t net;
+            uint32_t tv = 0u;
+
+            App_DeviceConfigGetNet(&net);
+
+            if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVER_DOMAIN)
+            {
+                if ((strlen(p_val) == 0u) || (strlen(p_val) >= (size_t)APP_DEVCFG_DOMAIN_LEN))
+                {
+                    McliWrite("ERR 3 bad_value\r\n"); return;
+                }
+                (void)memset(net.serverDomain, 0, sizeof(net.serverDomain));
+                (void)memcpy(net.serverDomain, p_val, strlen(p_val));
+            }
+            else
+            {
+                if (McliParseU32(p_val, &tv) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
+
+                if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVICE_PORT)      { net.servicePort = (uint16_t)tv; }
+                else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_MGMT_PORT)    { net.mgmtPort    = (uint16_t)tv; }
+                else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_PORT)    { net.qrepPort    = (uint16_t)tv; }
+                else                                                              { net.meterBaudOverride = tv; }
+            }
+
+            if (App_DeviceConfigSetNet(&net) == APP_STATUS_OK)
+            {
+                McliWrite("OK\r\n");
+            }
+            else
+            {
+                McliWrite("ERR 5 range\r\n");
+            }
+            return;
+        }
+
+        case MCLI_F_RSRP_MARGIN:
+        case MCLI_F_PRE_ABORT_RSRP:
+        case MCLI_F_PRE_ABORT_RSSI:
+        {
+            AppCommSignalThreshold_t th;
+            int32_t v = 0;
+
+            if (McliParseI32(p_val, &v) == 0u) { McliWrite("ERR 3 bad_value\r\n"); return; }
+
+            App_DeviceConfigGetCommThresholds(&th);
+            if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_MARGIN)
+            {
+                if (v < 0) { McliWrite("ERR 3 bad_value\r\n"); return; }
+                th.recoverMarginDb = (uint8_t)v;
+            }
+            else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_PRE_ABORT_RSRP)
+            {
+                if (v >= 0) { McliWrite("ERR 3 bad_value\r\n"); return; }
+                th.preAttachAbortRsrp = (int8_t)v;
+            }
+            else
+            {
+                if (v >= 0) { McliWrite("ERR 3 bad_value\r\n"); return; }
+                th.preAttachAbortRssi = (int8_t)v;
+            }
+
+            if (App_DeviceConfigSetCommThresholds(&th) == APP_STATUS_OK)
+            {
+                App_CommSignalThresholdsReload();
+                McliWrite("OK\r\n");
+            }
+            else
+            {
+                McliWrite("ERR 5 range\r\n");
+            }
+            return;
+        }
+
+        default:
+            break;
+    }
+
     /* [BUZZER-POLICY 2026-12-03] on/off(또는 1/0). EEPROM device config ioFlags bit0 저장. */
     if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_BUZZER)
     {

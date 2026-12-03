@@ -492,8 +492,8 @@ void App_CommSignalMeasureAndUpdate(const AppBc95Quality_t *p_quality)
 
         weakNow = (uint8_t)(((p_quality->rssiDbm <= p_th->rssiWeakDbm) ||
                              (p_quality->rsrpDbm <= p_th->rsrpWeakDbm)) ? APP_TRUE : APP_FALSE);
-        strongRecover = (uint8_t)(((p_quality->rssiDbm > (p_th->rssiWeakDbm + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)) &&
-                                   (p_quality->rsrpDbm > (p_th->rsrpWeakDbm + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)))
+        strongRecover = (uint8_t)(((p_quality->rssiDbm > (p_th->rssiWeakDbm + p_th->recoverMarginDb)) &&
+                                   (p_quality->rsrpDbm > (p_th->rsrpWeakDbm + p_th->recoverMarginDb)))
                                    ? APP_TRUE : APP_FALSE);
 
         extremeWeakNow = (uint8_t)(((p_quality->rsrpDbm <= p_th->rsrpExtremeWeakDbm) ||

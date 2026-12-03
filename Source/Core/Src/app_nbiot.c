@@ -1693,6 +1693,17 @@ static AppStatus_t App_Bc95AtResolveHostRobustInternal(const char *p_hostname,
     return APP_STATUS_UART_TIMEOUT;
 }
 
+/* [DEVCFG-NET 2026-12-03] pre-attach 조기 중단 임계값 — device config 런타임 값.
+ *  build_config 의 APP_BC95_PRE_ATTACH_ABORT_*_DBM 은 기본값 역할만 한다. */
+static uint8_t App_NbiotPreAttachIsAbortWeak(int16_t rssiDbm, int16_t rsrpDbm)
+{
+    AppCommSignalThreshold_t th;
+
+    App_DeviceConfigGetCommThresholds(&th);
+    return (uint8_t)(((rssiDbm <= th.preAttachAbortRssi) ||
+                      (rsrpDbm <= th.preAttachAbortRsrp)) ? APP_TRUE : APP_FALSE);
+}
+
 static uint8_t App_NbiotResolveDeleteAfterSend(uint8_t requestedDeleteStorage,
                                                const AppMeterServerFormatOptions_t *p_options)
 {
@@ -8681,8 +8692,7 @@ static AppStatus_t App_Bc95AtConfirmWeakCellAfterProbe(uint8_t *p_confirmed, App
             *p_quality = quality;
         }
 
-        if ((quality.rssiDbm <= APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM) ||
-            (quality.rsrpDbm <= APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM))
+        if (App_NbiotPreAttachIsAbortWeak(quality.rssiDbm, quality.rsrpDbm) == APP_TRUE)
         {
             *p_confirmed = APP_TRUE;
             APP_LOGW("NBIOT", APP_NBIOT_LOG_PREATTACH
@@ -12392,7 +12402,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     g_appBc95UdpSkipAckWait = APP_TRUE;
     status = App_Bc95AtUdpSendOnce("QREP",
                                    APP_QUALITY_REPORT_HOST,
-                                   APP_QUALITY_REPORT_PORT,
+                                   App_DeviceConfigGetQrepPort(),
                                    pkt,
                                    pktLen,
                                    &sendResult,
@@ -12420,7 +12430,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
                  (unsigned)now.hour, (unsigned)now.minute,
-                 APP_QUALITY_REPORT_HOST, (unsigned)APP_QUALITY_REPORT_PORT);
+                 APP_QUALITY_REPORT_HOST, (unsigned)App_DeviceConfigGetQrepPort());
 
         /* [BUZZER-POLICY 2026-12-03] QREP 는 UDP 내부 경로가 아니라 직접 전송하므로
          * 여기서 서버 전송 부저를 울린다(service/mgmt 와 동일 정책). */
@@ -12644,27 +12654,27 @@ AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage)
 #endif
 
 #ifdef NBIOT_SUPPORT_DNS
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_DOMAIN, APP_SERVICE_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
 #else
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_IP, APP_SERVICE_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
 #endif
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage)
 {
 #ifdef NBIOT_SUPPORT_DNS
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", APP_MGMT_SERVER_DOMAIN, APP_MGMT_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
 #else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", APP_MGMT_SERVER_IP, APP_MGMT_SERVER_PORT, deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
 #endif
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdp(uint8_t deleteStorage)
 {
 #ifdef NBIOT_SUPPORT_DNS
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", APP_MGMT_SERVER_DOMAIN, APP_MGMT_SERVER_PORT, deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
 #else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", APP_MGMT_SERVER_IP, APP_MGMT_SERVER_PORT, deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
 #endif
 }
 
@@ -12681,9 +12691,9 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
 #endif
 
 #ifdef NBIOT_SUPPORT_DNS
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_DOMAIN, APP_SERVICE_SERVER_PORT, APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
 #else
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", APP_SERVICE_SERVER_IP, APP_SERVICE_SERVER_PORT, APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
 #endif
 
     /* [QREP-INDEPENDENT] 부팅 mgmt 전송 성공/실패 무관 세션 종료 전 독자 판정 */
@@ -12695,9 +12705,9 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
 AppStatus_t App_NBIoTTransmitMgmtLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
 #ifdef NBIOT_SUPPORT_DNS
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", APP_MGMT_SERVER_DOMAIN, APP_MGMT_SERVER_PORT, APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
 #else
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", APP_MGMT_SERVER_IP, APP_MGMT_SERVER_PORT, APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
 #endif
 }
 

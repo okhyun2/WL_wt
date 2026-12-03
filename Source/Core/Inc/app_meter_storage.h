@@ -136,15 +136,18 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  이 값이 아니면 미설정으로 보고 build_config 의 기본값을 사용한다. */
 #define APP_DEVCFG_COMMTUNE_MARKER        (0xD5u)
 
-/* [DEVCFG-V64 2026-12-03] device config 레이아웃 버전. [48] 에 기록된다.
- *  0     : 미기록(구 48B 슬롯에서 마이그레이션됨)
- *  2     : 64B 레이아웃 (현재)
- * 앞으로 필드를 추가할 때는 이 값을 올리고, 로드 경로에서 버전별 처리를 한다.
- * 종전처럼 payloadSize 를 바꿔 슬롯을 통째로 무효화하면 단말번호/ICCID 기준까지 날아간다. */
-#define APP_DEVCFG_VERSION                (2u)
-/* 구 펌웨어(48B) 슬롯 페이로드 크기 — 마이그레이션 전용 상수. */
-#define APP_DEVCFG_LEGACY_PAYLOAD_48      (48u)
+/* [DEVCFG-NET 2026-12-03] device config 레이아웃 버전. [48] 에 기록된다.
+ *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
+ * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
+ * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
+#define APP_DEVCFG_VERSION                (3u)
 
+/* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
+#define APP_DEVCFG_DOMAIN_LEN             (48u)
+#define APP_DEVCFG_DOMAIN_MAX_STRLEN      (APP_DEVCFG_DOMAIN_LEN - 1u)
+/* [DEVCFG-NET] 서버 설정 기록 마커. 이 값이 아니면 미설정 -> build_config 기본값 사용. */
+#define APP_DEVCFG_NET_MARKER             (0x6Eu)
+ 
 /* [COMM-THRESH 2026-12-03] 약전계/극약전계 판정 임계값 (dBm, 음수).
  *  판정 규칙:
  *    weak    : rssiDbm <= rssiWeakDbm  ||  rsrpDbm <= rsrpWeakDbm
@@ -152,10 +155,25 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *    xweak   : rsrpDbm <= rsrpExtremeWeakDbm || snrDb <= APP_COMM_EXTREME_WEAK_SNR_DB */
 typedef struct
 {
-    int8_t rsrpWeakDbm;         /* 기본 APP_COMM_RSRP_WEAK_DBM      (-110) */
-    int8_t rssiWeakDbm;         /* 기본 APP_COMM_RSSI_WEAK_DBM      (-100) */
-    int8_t rsrpExtremeWeakDbm;  /* 기본 APP_COMM_EXTREME_WEAK_RSRP_DBM (-120) */
+    int8_t  rsrpWeakDbm;        /* 기본 APP_COMM_RSRP_WEAK_DBM      (-110) */
+    int8_t  rssiWeakDbm;        /* 기본 APP_COMM_RSSI_WEAK_DBM      (-100) */
+    int8_t  rsrpExtremeWeakDbm; /* 기본 APP_COMM_EXTREME_WEAK_RSRP_DBM (-120) */
+    int8_t  preAttachAbortRsrp; /* 기본 APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM (-118) */
+    int8_t  preAttachAbortRssi; /* 기본 APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM (-108) */
+    uint8_t recoverMarginDb;    /* 기본 APP_COMM_SIGNAL_RECOVER_MARGIN_DB (5) */
 } AppCommSignalThreshold_t;
+
+/* [DEVCFG-NET 2026-12-03] 서버 접속/계량기 baud 장치 설정 (device config 64..127).
+ *  빈 문자열/0 은 "미설정"이며 build_config 기본값을 뜻한다.
+ *  포트 0, baud 0 도 미설정으로 해석한다. */
+typedef struct
+{
+    char     serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* NUL 종료 보장 */
+    uint16_t servicePort;                          /* 0 = 기본 */
+    uint16_t mgmtPort;                             /* 0 = 기본 */
+    uint16_t qrepPort;                             /* 0 = 기본 */
+    uint32_t meterBaudOverride;                    /* 0 = kind 기반 자동 */
+} AppDevCfgNet_t;
 
 typedef union
 {
@@ -163,8 +181,11 @@ typedef union
      * 0..47 은 종전 48B 레이아웃과 **바이트 단위로 동일**하게 유지한다. 그래야 구 펌웨어가
      * 남긴 48B 슬롯을 그대로 읽어 새 구조체 앞부분에 복사하는 것만으로 마이그레이션이 된다.
      * 48..63 이 신규 영역이다. */
-    uint8_t raw[64];
- 
+    /* [DEVCFG-NET 2026-12-03] 64B -> 128B. 앞 64B 는 종전 레이아웃 그대로 두고
+     * 64..127 에 서버 주소/포트·계량기 baud·통신 임계값을 배치한다.
+     * 슬롯 stride 는 1024/4 = 256B 이므로 128B payload 는 여유 있게 들어간다. */
+    uint8_t raw[128];
+
     struct
     {
         struct
@@ -203,15 +224,26 @@ typedef union
         int8_t  rssiWeakDbm;           /* [45] 약전계 RSSI 임계값 (dBm, 기본 -100) */
         int8_t  rsrpExtremeWeakDbm;    /* [46] 극약전계 RSRP 임계값 (dBm, 기본 -120) */
         uint8_t commTuneMarker;        /* [47] APP_DEVCFG_COMMTUNE_MARKER */
-        /* ===== 여기까지가 종전 48B — 구 펌웨어 슬롯과 동일 ===== */
-
         uint8_t cfgVersion;            /* [48] APP_DEVCFG_VERSION */
-        uint8_t reserved64[15];        /* [49..63] 신규 장치 설정용 여유 -> 총 64B */
+        uint8_t reserved64[15];        /* [49..63] */
+
+        /* ===== [DEVCFG-NET 2026-12-03] 64..127 : 통신/서버 장치 설정 ===== */
+        uint8_t serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* [64..111] 서버 도메인 ASCII, 0x00 패딩 */
+        uint8_t servicePortLe[2];      /* [112..113] service UDP 포트 (LE) */
+        uint8_t mgmtPortLe[2];         /* [114..115] mgmt UDP 포트 (LE) */
+        uint8_t qrepPortLe[2];         /* [116..117] 품질리포트 UDP 포트 (LE) */
+        uint8_t meterBaudLe[4];        /* [118..121] 계량기 baud 강제값 (LE, 0=자동) */
+        uint8_t recoverMarginDb;       /* [122] 약전계 복귀 여유 (dB) */
+        int8_t  preAttachAbortRsrp;    /* [123] pre-attach 중단 RSRP (dBm) */
+        int8_t  preAttachAbortRssi;    /* [124] pre-attach 중단 RSSI (dBm) */
+        uint8_t netMarker;             /* [125] APP_DEVCFG_NET_MARKER */
+        uint8_t reservedNet[2];        /* [126..127] -> 총 128B */
+
     };
 } AppDeviceConfig_t;
 
-/* 모든 멤버가 uint8_t 이므로 패딩 없이 64B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 64u) ? 1 : -1];
+/* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 128B 여야 한다. */
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 128u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -253,6 +285,18 @@ const char *App_DeviceConfigMeterKindName(uint8_t kind);
  *  미설정/읽기 실패는 기본값(APP_BUZZER_ENABLE_DEFAULT)으로 폴백한다. */
 uint8_t     App_DeviceConfigGetBuzzerEnabled(void);
 AppStatus_t App_DeviceConfigSetBuzzerEnabled(uint8_t enable);
+
+/* [DEVCFG-NET 2026-12-03] 서버 도메인/포트·계량기 baud 조회/저장.
+ *  - 조회: 미설정이면 build_config 기본값을 채운다(항상 성공). RAM 캐시 사용.
+ *  - 저장: 도메인은 1..47자 출력가능 ASCII, 포트 1..65535, baud 0 또는 300..115200. */
+void        App_DeviceConfigGetNet(AppDevCfgNet_t *p_out);
+AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in);
+/* 개별 조회 편의 (내부에서 위 캐시를 재사용). */
+const char *App_DeviceConfigGetServerDomain(void);
+uint16_t    App_DeviceConfigGetServicePort(void);
+uint16_t    App_DeviceConfigGetMgmtPort(void);
+uint16_t    App_DeviceConfigGetQrepPort(void);
+uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).
  *  - 조회: 설정이 없거나 손상됐으면 build_config 기본값을 채워 돌려준다(항상 성공).

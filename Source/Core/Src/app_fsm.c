@@ -285,7 +285,14 @@ static void App_FsmNfcWakeupCallback(NFC_WakeupEvent_t event)
 static AppStatus_t App_FsmMeterApplyKindBaud(void)
 {
     uint32_t want = (uint32_t)APP_METER_BAUDRATE_FOR_KIND(App_DeviceConfigGetMeterKind());
+    uint32_t ovr  = App_DeviceConfigGetMeterBaudOverride();
 
+    /* [DEVCFG-NET] baud 강제값(devcfg[118..121])이 있으면 종류 기반 값보다 우선한다. */
+    if (ovr != 0u)
+    {
+        want = ovr;
+    }
+ 
     if ((uint32_t)APP_UART_METER_HANDLE->Init.BaudRate == want)
     {
         return APP_STATUS_OK;
