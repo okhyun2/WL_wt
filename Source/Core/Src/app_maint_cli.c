@@ -13,6 +13,7 @@
 #include "app_log.h"
 #include "app_aux.h"
 #include "app_meter_storage.h"
+#include "app_comm_param.h"
 #include "app_meter_server_format.h"
 #include "app_meter.h"
 #include "app_nbiot.h"
@@ -71,6 +72,9 @@ typedef enum
     MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
     MCLI_F_METER_KIND,          /* [METER-KIND] 지원 계량기 종류 (0=meter, 1=sc1xx) */
     MCLI_F_BUZZER,              /* [BUZZER-POLICY] 부저 사용 on/off (EEPROM 1bit) */
+    MCLI_F_RSRP_WEAK,           /* [COMM-THRESH] 약전계 RSRP 임계값 (dBm) */
+    MCLI_F_RSSI_WEAK,           /* [COMM-THRESH] 약전계 RSSI 임계값 (dBm) */
+    MCLI_F_RSRP_XWEAK,          /* [COMM-THRESH] 극약전계 RSRP 임계값 (dBm, nightOnly) */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
@@ -95,6 +99,9 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "serial_no",        1u, MCLI_F_SERIAL_NO        },
     { "meter_kind",       1u, MCLI_F_METER_KIND        },
     { "buzzer",           1u, MCLI_F_BUZZER            },
+    { "rsrp_weak",        1u, MCLI_F_RSRP_WEAK         },
+    { "rssi_weak",        1u, MCLI_F_RSSI_WEAK         },
+    { "rsrp_xweak",       1u, MCLI_F_RSRP_XWEAK        },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -350,6 +357,30 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
                            (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
             break;
 
+        case MCLI_F_RSRP_WEAK:
+        case MCLI_F_RSSI_WEAK:
+        case MCLI_F_RSRP_XWEAK:
+        {
+            AppCommSignalThreshold_t th;
+            int32_t v;
+
+            App_DeviceConfigGetCommThresholds(&th);
+            if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_WEAK)
+            {
+                v = (int32_t)th.rsrpWeakDbm;
+            }
+            else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSSI_WEAK)
+            {
+                v = (int32_t)th.rssiWeakDbm;
+            }
+            else
+            {
+                v = (int32_t)th.rsrpExtremeWeakDbm;
+            }
+            (void)snprintf(buf, sizeof(buf), "OK %ld\r\n", (long)v);
+            break;
+        }
+
         case MCLI_F_BATT_MV:
             if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
             {
@@ -474,6 +505,33 @@ static void McliEmitConfig(void)
 /* ============================================================
  *  SET 처리
  * ============================================================ */
+/* [COMM-THRESH 2026-12-03] 부호 있는 10진 파싱(-140 ~ -40 dBm). 실패 시 0 반환. */
+static uint8_t McliParseI32(const char *p_text, int32_t *p_value)
+{
+    const char *p = p_text;
+    int32_t v = 0;
+    uint8_t neg = 0u;
+    uint8_t digits = 0u;
+
+    if ((p == NULL) || (p_value == NULL)) { return 0u; }
+
+    if (*p == '-') { neg = 1u; p++; }
+    else if (*p == '+') { p++; }
+
+    while ((*p >= '0') && (*p <= '9'))
+    {
+        v = (v * 10) + (int32_t)(*p - '0');
+        p++;
+        digits++;
+        if (digits > 4u) { return 0u; }
+    }
+
+    if ((digits == 0u) || (*p != '\0')) { return 0u; }
+
+    *p_value = (neg != 0u) ? -v : v;
+    return 1u;
+}
+
 static uint8_t McliParseU32(const char *p_text, uint32_t *p_value)
 {
     char *end = NULL;
@@ -541,6 +599,47 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         return;
     }
 
+    /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값. 음수 dBm 필수, -140..-40 범위.
+     * 극약전계(xweak)는 반드시 약전계(rsrp_weak) 이하(=더 음수)여야 저장된다. */
+    if ((kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_WEAK) ||
+        (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSSI_WEAK) ||
+        (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_XWEAK))
+    {
+        int32_t v = 0;
+        AppCommSignalThreshold_t th;
+
+        if ((McliParseI32(p_val, &v) == 0u) || (v >= 0))
+        {
+            McliWrite("ERR 3 bad_value\r\n"); return;
+        }
+
+        App_DeviceConfigGetCommThresholds(&th);
+
+        if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSRP_WEAK)
+        {
+            th.rsrpWeakDbm = (int8_t)v;
+        }
+        else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_RSSI_WEAK)
+        {
+            th.rssiWeakDbm = (int8_t)v;
+        }
+        else
+        {
+            th.rsrpExtremeWeakDbm = (int8_t)v;
+        }
+
+        if (App_DeviceConfigSetCommThresholds(&th) == APP_STATUS_OK)
+        {
+            App_CommSignalThresholdsReload();
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 5 range\r\n");
+        }
+        return;
+    }
+ 
     /* [BUZZER-POLICY 2026-12-03] on/off(또는 1/0). EEPROM device config ioFlags bit0 저장. */
     if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_BUZZER)
     {

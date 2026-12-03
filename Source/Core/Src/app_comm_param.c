@@ -8,6 +8,33 @@
 #include "app_meter_storage.h"
 
 static AppCommSignalState_t  g_appCommSignalState  = APP_COMM_SIGNAL_STRONG;
+
+/* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 — EEPROM device config 런타임 값.
+ *  build_config 의 APP_COMM_*_WEAK_DBM define 은 "기본값" 역할만 한다.
+ *  첫 판정에서 1회 로드하고, MCLI 변경 시 App_CommSignalThresholdsReload() 로 무효화한다. */
+static AppCommSignalThreshold_t s_appCommThresh;
+static uint8_t s_appCommThreshLoaded = APP_FALSE;
+
+static const AppCommSignalThreshold_t *app_comm_thresh(void)
+{
+    if (s_appCommThreshLoaded != APP_TRUE)
+    {
+        App_DeviceConfigGetCommThresholds(&s_appCommThresh);
+        s_appCommThreshLoaded = APP_TRUE;
+        APP_LOGN("COMM", "[[CommThresh]] rsrp_weak=%ddBm rssi_weak=%ddBm xweak=%ddBm (source=devcfg)",
+                 (int)s_appCommThresh.rsrpWeakDbm,
+                 (int)s_appCommThresh.rssiWeakDbm,
+                 (int)s_appCommThresh.rsrpExtremeWeakDbm);
+    }
+    return &s_appCommThresh;
+}
+
+void App_CommSignalThresholdsReload(void)
+{
+    s_appCommThreshLoaded = APP_FALSE;
+    (void)app_comm_thresh();
+}
+
 static AppCommSuccessState_t g_appCommSuccessState = APP_COMM_SUCCESS_HIGH;
 static uint8_t g_appCommGoodStreak = 0u;
 static uint8_t g_appCommBadStreak  = 0u;
@@ -237,8 +264,8 @@ void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality,
         pseudoQuality.valid   = APP_TRUE;
         pseudoQuality.rssiDbm = csqRssiDbm;
         pseudoQuality.rsrpDbm = (noCellAfterProbe == APP_TRUE)
-                              ? APP_COMM_EXTREME_WEAK_RSRP_DBM
-                              : APP_COMM_RSRP_WEAK_DBM;
+                              ? app_comm_thresh()->rsrpExtremeWeakDbm
+                              : app_comm_thresh()->rsrpWeakDbm;
         pseudoQuality.snrDb   = (noCellAfterProbe == APP_TRUE)
                               ? APP_COMM_EXTREME_WEAK_SNR_DB
                               : 1;
@@ -460,16 +487,20 @@ void App_CommSignalMeasureAndUpdate(const AppBc95Quality_t *p_quality)
 
     prevState = g_appCommSignalState;
 
-    weakNow = (uint8_t)(((p_quality->rssiDbm <= APP_COMM_RSSI_WEAK_DBM) ||
-                         (p_quality->rsrpDbm <= APP_COMM_RSRP_WEAK_DBM)) ? APP_TRUE : APP_FALSE);
+    {
+        const AppCommSignalThreshold_t *p_th = app_comm_thresh();
 
-    strongRecover = (uint8_t)(((p_quality->rssiDbm > (APP_COMM_RSSI_WEAK_DBM + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)) &&
-                               (p_quality->rsrpDbm > (APP_COMM_RSRP_WEAK_DBM + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)))
-                               ? APP_TRUE : APP_FALSE);
+        weakNow = (uint8_t)(((p_quality->rssiDbm <= p_th->rssiWeakDbm) ||
+                             (p_quality->rsrpDbm <= p_th->rsrpWeakDbm)) ? APP_TRUE : APP_FALSE);
+        strongRecover = (uint8_t)(((p_quality->rssiDbm > (p_th->rssiWeakDbm + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)) &&
+                                   (p_quality->rsrpDbm > (p_th->rsrpWeakDbm + APP_COMM_SIGNAL_RECOVER_MARGIN_DB)))
+                                   ? APP_TRUE : APP_FALSE);
 
-    extremeWeakNow = (uint8_t)(((p_quality->rsrpDbm <= APP_COMM_EXTREME_WEAK_RSRP_DBM) ||
-                                (p_quality->snrDb   <= APP_COMM_EXTREME_WEAK_SNR_DB))
-                                ? APP_TRUE : APP_FALSE);
+        extremeWeakNow = (uint8_t)(((p_quality->rsrpDbm <= p_th->rsrpExtremeWeakDbm) ||
+                                    (p_quality->snrDb   <= APP_COMM_EXTREME_WEAK_SNR_DB))
+                                    ? APP_TRUE : APP_FALSE);
+    }
+
     if (weakNow == APP_TRUE)
     {
         g_appCommSignalState = APP_COMM_SIGNAL_WEAK;
@@ -489,12 +520,15 @@ void App_CommSignalMeasureAndUpdate(const AppBc95Quality_t *p_quality)
     {
         g_appCommExtremeWeakLatched = APP_FALSE;
     }
-    APP_LOGN("COMM", "[[Signal]] %s -> %s (RSSI=%d RSRP=%d SNR=%d cost=%u extremeWeak=%u)",
+    APP_LOGN("COMM", "[[Signal]] %s -> %s (RSSI=%d RSRP=%d SNR=%d cost=%u extremeWeak=%u lim=%d/%d/%d)",
          (prevState == APP_COMM_SIGNAL_STRONG) ? "STRONG" : "WEAK",
          (g_appCommSignalState == APP_COMM_SIGNAL_STRONG) ? "STRONG" : "WEAK",
          p_quality->rssiDbm, p_quality->rsrpDbm, p_quality->snrDb,
          (unsigned)g_appCommServiceCostScore,
-         (unsigned)g_appCommExtremeWeakLatched);
+         (unsigned)g_appCommExtremeWeakLatched,
+         (int)app_comm_thresh()->rsrpWeakDbm,
+         (int)app_comm_thresh()->rssiWeakDbm,
+         (int)app_comm_thresh()->rsrpExtremeWeakDbm);
 }
 
 void App_CommApplyServiceSessionCost(const AppCommServiceSessionMetrics_t *p_metrics)

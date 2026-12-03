@@ -589,7 +589,12 @@ extern "C" {
 #define APP_COMM_PARAM_AUTOTUNE_ENABLE          (APP_TRUE) //default:TRUE
 
 #define APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE    (APP_FALSE) 
-
+/* [COMM-THRESH 2026-12-03] 아래 세 값은 "기본값"이다. 실제 판정은 EEPROM device config
+ * 에 저장된 런타임 값(없으면 이 기본값)으로 한다.
+ *   rsrp_weak  : RSRP 약전계 판정 (기본 -110 dBm)
+ *   rssi_weak  : RSSI 약전계 판정 (기본 -100 dBm)  — 판정은 둘 중 하나만 걸려도 weak
+ *   rsrp_xweak : 극약전계(nightOnly) 판정 (기본 -120 dBm)
+ * 변경: MCLI `set rsrp_weak -105` / `set rssi_weak -95` / `set rsrp_xweak -118` */
 #define APP_COMM_RSSI_WEAK_DBM            (-100)
 #define APP_COMM_RSRP_WEAK_DBM            (-110)
 

@@ -132,6 +132,22 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
 #define APP_DEVCFG_IOFLAG_BUZZER_EN       (0x01u)   /* bit0: 1=부저 사용, 0=부저 정지 */
 #define APP_DEVCFG_IOFLAG_VALID           (0x02u)   /* bit1: ioFlags 기록됨(설정 유효) */
 
+/* [COMM-THRESH 2026-12-03] 약전계 판정 신호세기 마커. device config [47] 에 기록되며,
+ *  이 값이 아니면 미설정으로 보고 build_config 의 기본값을 사용한다. */
+#define APP_DEVCFG_COMMTUNE_MARKER        (0xD5u)
+
+/* [COMM-THRESH 2026-12-03] 약전계/극약전계 판정 임계값 (dBm, 음수).
+ *  판정 규칙:
+ *    weak    : rssiDbm <= rssiWeakDbm  ||  rsrpDbm <= rsrpWeakDbm
+ *    recover : rssiDbm >  rssiWeakDbm+MARGIN && rsrpDbm > rsrpWeakDbm+MARGIN
+ *    xweak   : rsrpDbm <= rsrpExtremeWeakDbm || snrDb <= APP_COMM_EXTREME_WEAK_SNR_DB */
+typedef struct
+{
+    int8_t rsrpWeakDbm;         /* 기본 APP_COMM_RSRP_WEAK_DBM      (-110) */
+    int8_t rssiWeakDbm;         /* 기본 APP_COMM_RSSI_WEAK_DBM      (-100) */
+    int8_t rsrpExtremeWeakDbm;  /* 기본 APP_COMM_EXTREME_WEAK_RSRP_DBM (-120) */
+} AppCommSignalThreshold_t;
+
 typedef union
 {
     uint8_t raw[48];
@@ -170,7 +186,10 @@ typedef union
 
         uint8_t meterKind;             /* [42] AppMeterKind_t (0=NORMAL, 1=SC1XXX) */
         uint8_t ioFlags;               /* [43] 사용자 IO 정책 비트필드 (APP_DEVCFG_IOFLAG_*) */
-        uint8_t reserved[4];           /* [44..47] 정렬 패딩 -> 총 48B */
+        int8_t  rsrpWeakDbm;           /* [44] 약전계 RSRP 임계값 (dBm, 기본 -110) */
+        int8_t  rssiWeakDbm;           /* [45] 약전계 RSSI 임계값 (dBm, 기본 -100) */
+        int8_t  rsrpExtremeWeakDbm;    /* [46] 극약전계 RSRP 임계값 (dBm, 기본 -120) */
+        uint8_t commTuneMarker;        /* [47] APP_DEVCFG_COMMTUNE_MARKER -> 총 48B */
     };
 } AppDeviceConfig_t;
 
@@ -217,6 +236,13 @@ const char *App_DeviceConfigMeterKindName(uint8_t kind);
  *  미설정/읽기 실패는 기본값(APP_BUZZER_ENABLE_DEFAULT)으로 폴백한다. */
 uint8_t     App_DeviceConfigGetBuzzerEnabled(void);
 AppStatus_t App_DeviceConfigSetBuzzerEnabled(uint8_t enable);
+
+/* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).
+ *  - 조회: 설정이 없거나 손상됐으면 build_config 기본값을 채워 돌려준다(항상 성공).
+ *  - 저장: rsrpExtremeWeakDbm <= rsrpWeakDbm 을 강제한다(극약전계가 약전계보다 약해야 함).
+ *  - 변경 후 App_CommSignalThresholdsReload() 를 호출해야 comm 모듈 캐시가 갱신된다. */
+void        App_DeviceConfigGetCommThresholds(AppCommSignalThreshold_t *p_out);
+AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_in);
 
 /* [SIM-GUARD] 유심(USIM/ICCID) 변경 감지 시 EEPROM 전체 초기화.
  * 부팅 시 ICCID 확보 직후 1회 호출. 반환값:

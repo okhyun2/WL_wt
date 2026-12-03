@@ -46,6 +46,10 @@ void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality, int16_t csqRssi
                               uint8_t noCellAfterProbe, uint8_t simRejected);
 void App_CommApplyServiceSessionCost(const AppCommServiceSessionMetrics_t *p_metrics);
 uint8_t App_CommIsExtremeWeak(void);
+
+/* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 캐시를 버리고 다음 판정에서 EEPROM 값을
+ * 다시 읽게 한다. MCLI set rsrp_weak/rssi_weak/rsrp_xweak 직후 호출한다. */
+void App_CommSignalThresholdsReload(void);
 uint8_t App_CommShouldAbortRemainingServerTx(void);
 void App_CommAdaptivePolicySetDefaults(AppCommAdaptivePolicy_t *p_policy);
 void App_CommAdaptivePolicyGet(AppCommAdaptivePolicy_t *p_policy);

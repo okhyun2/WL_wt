@@ -929,6 +929,12 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
     p_config->ioFlags = (uint8_t)(APP_DEVCFG_IOFLAG_VALID |
                                   (((APP_BUZZER_ENABLE_DEFAULT) == APP_TRUE) ? APP_DEVCFG_IOFLAG_BUZZER_EN : 0u));
 
+    /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 기본값 + 마커. */
+    p_config->rsrpWeakDbm        = (int8_t)APP_COMM_RSRP_WEAK_DBM;
+    p_config->rssiWeakDbm        = (int8_t)APP_COMM_RSSI_WEAK_DBM;
+    p_config->rsrpExtremeWeakDbm = (int8_t)APP_COMM_EXTREME_WEAK_RSRP_DBM;
+    p_config->commTuneMarker     = APP_DEVCFG_COMMTUNE_MARKER;
+
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
      * 바뀌지 않도록 같은 기본값(허용)으로 둔다. 원격 리셋을 막으려면 0u. */
@@ -1132,6 +1138,62 @@ AppStatus_t App_DeviceConfigClear(void)
     return App_ConfigSlotClear(&g_appDeviceConfigRegion);
 }
 
+void App_DeviceConfigGetCommThresholds(AppCommSignalThreshold_t *p_out)
+{
+    AppDeviceConfig_t dev;
+
+    if (p_out == NULL) { return; }
+
+    p_out->rsrpWeakDbm        = (int8_t)APP_COMM_RSRP_WEAK_DBM;
+    p_out->rssiWeakDbm        = (int8_t)APP_COMM_RSSI_WEAK_DBM;
+    p_out->rsrpExtremeWeakDbm = (int8_t)APP_COMM_EXTREME_WEAK_RSRP_DBM;
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
+        (dev.commTuneMarker == APP_DEVCFG_COMMTUNE_MARKER))
+    {
+        p_out->rsrpWeakDbm        = dev.rsrpWeakDbm;
+        p_out->rssiWeakDbm        = dev.rssiWeakDbm;
+        p_out->rsrpExtremeWeakDbm = dev.rsrpExtremeWeakDbm;
+    }
+}
+
+AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_in)
+{
+    AppDeviceConfig_t dev;
+    AppStatus_t status;
+
+    if (p_in == NULL) { return APP_STATUS_INVALID_PARAM; }
+
+    /* dBm 실사용 범위로 제한한다(-140..-40). 범위 밖 값은 오타로 본다. */
+    if ((p_in->rsrpWeakDbm > (int8_t)-40) || (p_in->rsrpWeakDbm < (int8_t)-140) ||
+        (p_in->rssiWeakDbm > (int8_t)-40) || (p_in->rssiWeakDbm < (int8_t)-140) ||
+        (p_in->rsrpExtremeWeakDbm > (int8_t)-60) || (p_in->rsrpExtremeWeakDbm < (int8_t)-140))
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    /* 극약전계는 약전계보다 낮아야 의미가 있다. */
+    if (p_in->rsrpExtremeWeakDbm > p_in->rsrpWeakDbm)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    status = App_DeviceConfigLoad(&dev);
+    if (status != APP_STATUS_OK)
+    {
+        App_DeviceConfigSetDefaults(&dev);
+    }
+
+    dev.rsrpWeakDbm        = p_in->rsrpWeakDbm;
+    dev.rssiWeakDbm        = p_in->rssiWeakDbm;
+    dev.rsrpExtremeWeakDbm = p_in->rsrpExtremeWeakDbm;
+    dev.commTuneMarker     = APP_DEVCFG_COMMTUNE_MARKER;
+
+    return App_DeviceConfigSave(&dev);
+}
+
 void App_DeviceConfigInfo(void)
 {
     APP_LOGI("CFG", "EEPROM device cfg: address:0x%08lx, size:%lubyte, slot(count:%u, size:%lubyte)",
@@ -1141,6 +1203,13 @@ void App_DeviceConfigInfo(void)
              (uint32_t)sizeof(AppDeviceConfig_t));
     APP_LOGI("CFG", "buzzer policy: %s (ioFlags[43] bit0, 1bit)",
              (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
+    {
+        AppCommSignalThreshold_t th;
+
+        App_DeviceConfigGetCommThresholds(&th);
+        APP_LOGI("CFG", "weak threshold: rsrp=%ddBm rssi=%ddBm xweak=%ddBm (devcfg[44..46])",
+                 (int)th.rsrpWeakDbm, (int)th.rssiWeakDbm, (int)th.rsrpExtremeWeakDbm);
+    }
 }
  
 /* ================================================================
