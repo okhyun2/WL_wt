@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.12.0"
+APP_VERSION = "3.13.0"
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -151,6 +151,8 @@ CONFIG_KEYS: List[Tuple[str, str, str, bool, Optional[List[str]]]] = [
     ("night_only",  "심야 한정 송신",    "",       False, ["0","1"]),
     ("night_start", "심야 시작 시각",    "시",     False, [str(i) for i in range(24)]),
     ("night_end",   "심야 종료 시각",    "시",     False, [str(i) for i in range(24)]),
+    # [v3.13.0][METER-KIND] 지원 계량기 종류 — EEPROM 저장, 다음 검침/probe 부터 적용
+    ("meter_kind",  "계량기 종류",        "",       True,  ["meter", "sc1xx"]),
     ("rsrp",        "현재 RSRP",         "dBm",    False, None),
     ("rsrp_cached", "직전 보고 RSRP",    "dBm",    False, None),
     ("batt_mv",     "배터리 전압",        "mV",     False, None),
