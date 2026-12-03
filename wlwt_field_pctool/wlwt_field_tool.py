@@ -117,7 +117,11 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.13.0"
+APP_VERSION = "3.16.1"
+# [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
+#   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
+#   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
+#   - 클라이언트에서 형식·범위를 먼저 검증하고, 저장 후 전체 값을 재조회해 확인
 SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 
 # ──────────────────────────────────────────────────────────────
@@ -137,31 +141,157 @@ RETRY_INTERVAL = 0.25       # 매직 재전송 간격 (s)
 # 배터리 저전압 경고 임계 (펌웨어 batt_mv 는 mV 정수)
 BATT_LOW_MV = 2700
 
-CONFIG_KEYS: List[Tuple[str, str, str, bool, Optional[List[str]]]] = [
-    ("fw_ver",      "펌웨어 버전",        "",       False, None),
-    ("dev_serial",  "단말 시리얼",        "",       False, None),
-    ("imei",        "IMEI",               "",       False, None),
-    ("imsi",        "IMSI",               "",       False, None),
-    ("iccid",       "ICCID",              "",       False, None),
-    ("metering_h",  "검침 주기",          "시간",   True,  ["0","1","2","3","4","6","12"]),
-    ("reporting_h", "보고 주기",          "시간",   True,  ["0","1","2","3","4","6","12"]),
-    # [v3.6.0] 서버 하향 0x52(6.7)로 조정 가능 — 실제 스케줄 분산 폭에 반영됨
-    ("spread_h",    "분산 간격",          "시간",   True,  ["0","1","2","3","4","6"]),
-    # [v3.4.0] 펌웨어가 0/0/0 으로 강제하므로 표시 전용
-    ("night_only",  "심야 한정 송신",    "",       False, ["0","1"]),
-    ("night_start", "심야 시작 시각",    "시",     False, [str(i) for i in range(24)]),
-    ("night_end",   "심야 종료 시각",    "시",     False, [str(i) for i in range(24)]),
-    # [v3.13.0][METER-KIND] 지원 계량기 종류 — EEPROM 저장, 다음 검침/probe 부터 적용
-    ("meter_kind",  "계량기 종류",        "",       True,  ["meter", "sc1xx"]),
-    ("rsrp",        "현재 RSRP",         "dBm",    False, None),
-    ("rsrp_cached", "직전 보고 RSRP",    "dBm",    False, None),
-    ("batt_mv",     "배터리 전압",        "mV",     False, None),
-    ("rec_count",   "저장 레코드",        "개",     False, None),
+# ──────────────────────────────────────────────────────────────
+# [CFG-GROUPS 2026-12-03] 설정 항목 스키마 — 펌웨어 MCLI 의 CFG OP / DEV / INFO 와 1:1
+#   (키, 표시이름, 분류, 형식, 단위, 최소, 최대, 허용값, 설명)
+#   분류: op=운영 설정, dev=장치 설정, info=정보
+#   형식: ro=읽기전용, int=정수, combo=고정목록, text=문자열
+# ──────────────────────────────────────────────────────────────
+GROUPS: List[Tuple[str, str]] = [
+    ("op",   "운영 설정"),
+    ("dev",  "장치 설정"),
+    ("info", "정보"),
 ]
-EDITABLE_KEYS = {k for k, _, _, e, _ in CONFIG_KEYS if e}
-KEY_LABEL = {k: n for k, n, _, _, _ in CONFIG_KEYS}
-KEY_UNIT = {k: u for k, _, u, _, _ in CONFIG_KEYS}
-KEY_CHOICES = {k: c for k, _, _, _, c in CONFIG_KEYS}
+
+CONFIG_SPECS: List[Tuple[str, str, str, str, str,
+                         Optional[int], Optional[int],
+                         Optional[List[str]], str]] = [
+    # ── 운영 설정 (CFG OP) ─────────────────────────────
+    ("metering_h",     "검침 주기",           "op", "combo", "시간", None, None,
+     ["0", "1", "2", "3", "4", "6", "12"], "0 = 자동"),
+    ("reporting_h",    "보고 주기",           "op", "combo", "시간", None, None,
+     ["0", "1", "2", "3", "4", "6", "12"], "0 = 검침 주기와 동일"),
+    ("spread_h",       "분산 간격",           "op", "combo", "시간", None, None,
+     ["0", "1", "2", "3", "4", "6"], "서버 동시 접속 분산 폭"),
+    # [NIGHT-LIST 2026-12-03] 0~6 시 중에서 고르는 목록. 그 외 값은 펌웨어가 거부한다.
+    ("night_start",    "심야 시작",           "op", "combo", "시", None, None,
+     [str(i) for i in range(0, 7)], "심야 송신 허용 시작 시각"),
+    ("night_end",      "심야 종료",           "op", "combo", "시", None, None,
+     [str(i) for i in range(0, 7)], "심야 송신 허용 종료 시각"),
+
+    # ── 장치 설정 (CFG DEV) ────────────────────────────
+    ("meter_kind",     "계량기 종류",         "dev", "combo", "", None, None,
+     ["meter", "sc1xx"], "다음 검침/probe 부터 적용"),
+    # [BAUD-AUTO 2026-12-03] 0 은 "자동"이라 단위(bps)를 붙이면 "0 bps" 로 오해된다.
+    # 실제 값은 계량기 종류별 기본값(아래 1200/600)이 쓰인다.
+    ("meter_baud",     "계량기 baud",         "dev", "combo", "", None, None,
+     ["0", "600", "1200", "2400", "4800", "9600", "19200"],
+     "0 = 자동 (meter 1200 / sc1xx 600)"),
+    ("buzzer",         "부저",                "dev", "combo", "", None, None,
+     ["on", "off"], "NB-IoT 전송 성공 시 1회"),
+    ("server_domain",  "서비스 서버",         "dev", "text", "", None, None, None,
+     "검침 데이터 UDP 대상 (도메인 또는 IPv4)"),
+    ("service_port",   "서비스 포트",         "dev", "int",  "", 1, 65535, None,
+     "서비스 UDP 포트"),
+    # [MGMT-INDEP 2026-12-03] 관제 서버는 서비스 서버와 독립 운영(상속 없음).
+    ("mgmt_domain",    "관제 서버",           "dev", "text", "", None, None, None,
+     "관제 UDP 대상 (도메인 또는 IPv4)"),
+    ("mgmt_port",      "관제 포트",           "dev", "int",  "", 1, 65535, None,
+     "관제 UDP 포트"),
+    ("qrep_domain",    "품질리포트 서버",     "dev", "text", "", None, None, None,
+     "품질리포트 UDP 대상 (도메인 또는 IPv4)"),
+    ("qrep_port",      "품질리포트 포트",     "dev", "int",  "", 1, 65535, None,
+     "QREP UDP 포트"),
+    ("rsrp_weak",      "약전계 RSRP",         "dev", "int",  "dBm", -140, -40, None,
+     "이 값 이하 = 약전계"),
+    ("rssi_weak",      "약전계 RSSI",         "dev", "int",  "dBm", -140, -40, None,
+     "RSRP 와 함께 판정"),
+    ("rsrp_xweak",     "극약전계 RSRP",       "dev", "int",  "dBm", -140, -40, None,
+     "약전계보다 낮아야(더 음수) 함"),
+    ("rsrp_margin",    "복귀 여유",           "dev", "int",  "dB", 0, 20, None,
+     "약전계 해제 히스테리시스"),
+    ("pre_abort_rsrp", "pre-attach 중단 RSRP", "dev", "int", "dBm", -140, -40, None,
+     "이 값 이하면 attach 중단"),
+    ("pre_abort_rssi", "pre-attach 중단 RSSI", "dev", "int", "dBm", -140, -40, None,
+     "이 값 이하면 attach 중단"),
+
+    # ── 정보 (CFG INFO) ────────────────────────────────
+    ("fw_ver",         "펌웨어 버전",         "info", "ro",   "", None, None, None, ""),
+    ("dev_serial",     "단말 시리얼",         "info", "ro",   "", None, None, None, ""),
+    ("serial_no",      "단말 시리얼 일련번호", "info", "text", "", None, None, None,
+     "숫자 1~6자리 · 부여 후 변경 금지"),
+    ("imei",           "IMEI",               "info", "ro",   "", None, None, None, ""),
+    ("imsi",           "IMSI",               "info", "ro",   "", None, None, None, ""),
+    ("iccid",          "ICCID",              "info", "ro",   "", None, None, None, ""),
+    ("rsrp",           "현재 RSRP",          "info", "ro",   "dBm", None, None, None, ""),
+    ("rsrp_cached",    "직전 보고 RSRP",      "info", "ro",   "dBm", None, None, None, ""),
+    ("batt_mv",        "배터리 전압",         "info", "ro",   "mV", None, None, None, ""),
+    ("rec_count",      "저장 레코드",         "info", "ro",   "개", None, None, None, ""),
+]
+
+CONFIG_KEYS = [(s[0], s[1], s[4], s[3] != "ro", s[7]) for s in CONFIG_SPECS]   # 하위호환
+SPEC_BY_KEY = {s[0]: s for s in CONFIG_SPECS}
+EDITABLE_KEYS = {s[0] for s in CONFIG_SPECS if s[3] != "ro"}
+KEY_LABEL = {s[0]: s[1] for s in CONFIG_SPECS}
+KEY_UNIT = {s[0]: s[4] for s in CONFIG_SPECS}
+KEY_CHOICES = {s[0]: s[7] for s in CONFIG_SPECS}
+GROUP_LABEL = dict(GROUPS)
+# 적용 전 경고를 한 번 더 띄우는 키 (통신 두절 위험)
+RISKY_KEYS = {"server_domain", "mgmt_domain", "qrep_domain",
+              "service_port", "mgmt_port", "qrep_port", "serial_no"}
+# 음수 dBm 만 허용하는 키
+NEG_DBM_KEYS = {"rsrp_weak", "rssi_weak", "rsrp_xweak",
+                "pre_abort_rsrp", "pre_abort_rssi"}
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,46}[A-Za-z0-9])?$")
+
+
+def valid_host(s: str) -> bool:
+    """도메인 또는 IPv4 리터럴 형식 검사(펌웨어 app_net_classify_host 와 같은 취지)."""
+    if not s or len(s) >= 48:
+        return False
+    if not _HOST_RE.match(s):
+        return False
+    if s.count(".") == 3 and all(p.isdigit() for p in s.split(".")):
+        return all(0 <= int(p) <= 255 for p in s.split("."))
+    return True
+
+
+def check_value(key: str, raw: str) -> Tuple[str, str]:
+    """(정규화된 값, 오류문구). 오류가 없으면 두 번째 항목이 빈 문자열."""
+    spec = SPEC_BY_KEY.get(key)
+    if spec is None:
+        return raw.strip(), ""
+    fmt, lo, hi, choices = spec[3], spec[5], spec[6], spec[7]
+    val = (raw or "").strip()
+    if fmt == "ro":
+        return val, ""
+    if key == "mgmt_domain":
+        if len(val) >= 48:
+            return val, "주소는 47자 이내여야 합니다."
+        return (val, "") if valid_host(val) else (val, "도메인 또는 IPv4 형식이 아닙니다.")
+    if key == "buzzer":
+        # 펌웨어는 on/off · 1/0 · true/false 를 모두 받는다. 화면 표기는 on/off 로 통일.
+        low = val.lower()
+        if low in ("on", "1", "true", "yes"):
+            return "on", ""
+        if low in ("off", "0", "false", "no"):
+            return "off", ""
+        return val, "허용값: on, off"
+    if fmt == "combo":
+        if val not in (choices or []):
+            return val, "허용값: " + ", ".join(choices or [])
+        return val, ""
+    if fmt == "int":
+        try:
+            iv = int(val, 10)
+        except ValueError:
+            return val, "정수를 입력하십시오."
+        if lo is not None and iv < lo:
+            return val, f"{lo} 이상이어야 합니다."
+        if hi is not None and iv > hi:
+            return val, f"{hi} 이하여야 합니다."
+        if key in NEG_DBM_KEYS and iv >= 0:
+            return val, "음수 dBm 값을 입력하십시오."
+        return str(iv), ""
+    if fmt == "text":
+        if key == "serial_no":
+            if not re.fullmatch(r"[0-9]{1,6}", val):
+                return val, "숫자 1~6자리로 입력하십시오."
+            return val, ""
+        if not (1 <= len(val) < 48):
+            return val, "1~47자로 입력하십시오."
+        return (val, "") if valid_host(val) else (val, "도메인 또는 IPv4 형식이 아닙니다.")
+    return val, ""
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1080,6 +1210,7 @@ C_WHITE = "#ffffff"
 C_TEXT = "#1c2430"
 C_MUTED = "#6b7789"
 C_LINE = "#d6dde7"
+C_RO   = "#eef1f5"   # [RO-GRAY] 읽기 전용 항목 바탕
 C_OK = "#1e8449"
 C_WARN = "#b9770e"
 C_ERR = "#c0392b"
@@ -1194,7 +1325,7 @@ class FieldToolApp(tk.Tk):
         ("1", "연결 준비", "USB-시리얼 케이블과 포트를 선택합니다"),
         ("2", "장치 진입", "버튼을 누른 뒤 자석으로 리셋하면 자동으로 진입합니다"),
         ("3", "상태 확인", "현재 설정값과 배터리를 읽습니다"),
-        ("4", "설정 변경", "검침·보고 주기 등을 수정합니다"),
+        ("4", "설정 변경", "운영 / 장치 / 정보 탭에서 값을 수정하고 변경분만 적용"),
         ("5", "공장 초기화", "필요한 경우에만 실행합니다"),
         ("6", "펌웨어 업데이트", "STM32CubeProgrammer 로 기록합니다"),
     ]
@@ -1219,6 +1350,7 @@ class FieldToolApp(tk.Tk):
         self._busy = False
         self._cancel = False
         self._combo_vars: dict = {}
+        self._field_widgets: dict = {}
         self._spinner_i = 0
         self._busy_text = ""
         self._close_pending = False
@@ -1557,40 +1689,131 @@ class FieldToolApp(tk.Tk):
         self.tree.tag_configure("warn", foreground=C_ERR)
 
     # ── STEP 4 : 설정 변경 ───────────────────────────────
+    # ── STEP 4 : 설정 변경 (운영 / 장치 / 정보) ──────────
     def _build_step_edit(self, f):
         self._card_header(f, 3)
-        self._note(f, "값을 바꾼 뒤 [적용] 을 누르면 단말기가 검증 후 저장하고 재확인합니다.\n"
-                      "검증에 실패하면 저장되지 않고 사유가 표시됩니다.", "info")
+        self._note(f, "탭에서 값을 바꾼 뒤 [변경분 적용] 을 누르면 바뀐 항목만 전송합니다.\n"
+                      "단말기가 항목별로 검증해 저장하고, 저장 후 전체 값을 다시 읽어 화면에 반영합니다.",
+                   "info")
 
-        grid = tk.Frame(f, bg=C_WHITE)
-        grid.pack(fill="x", padx=26, pady=(14, 0))
-        editable = [(k, n, u, c) for k, n, u, e, c in CONFIG_KEYS if e]
-        for i, (k, name, unit, choices) in enumerate(editable):
-            col = 0 if i % 2 == 0 else 1
-            row = i // 2
-            cell = tk.Frame(grid, bg=C_WHITE)
-            cell.grid(row=row, column=col, sticky="w", padx=(0, 40), pady=5)
-            tk.Label(cell, text=name, bg=C_WHITE, fg=C_TEXT, width=14,
-                     anchor="w", font=ui_font(10)).pack(side="left")
-            if choices:
-                var = tk.StringVar()
-                cb = ttk.Combobox(cell, textvariable=var, values=choices, width=10,
-                                  state="readonly", font=ui_font(10))
-                cb.pack(side="left")
-                self._combo_vars[k] = var
+        st = ttk.Style(self)
+        st.configure("Cfg.TNotebook.Tab", font=ui_font(10), padding=(18, 7))
+        # [RO-GRAY 2026-12-03] 읽기 전용 항목은 회색 바탕으로 구분한다.
+        st.configure("Ro.TEntry", fieldbackground=C_RO, foreground=C_MUTED,
+                     bordercolor=C_LINE, lightcolor=C_RO, darkcolor=C_RO,
+                     padding=2)
+
+        # [LAYOUT-FIX 2026-12-03] 하단 버튼 바를 side="bottom" 으로 먼저 예약한다.
+        # 종전에는 노트북을 expand=True 로 먼저 pack 해서, 창이 작거나 항목이 많으면
+        # 남은 공간을 노트북이 모두 차지해 버튼 바가 잘려 보이지 않았다.
+        bar = tk.Frame(f, bg=C_WHITE)
+        bar.pack(side="bottom", fill="x", padx=26, pady=(10, 14))
+        ttk.Button(bar, text="변경분 적용", style="Accent.TButton",
+                   command=self._do_apply).pack(side="left")
+        ttk.Button(bar, text="현재 값 다시 읽기",
+                   command=self._do_read).pack(side="left", padx=(8, 0))
+        self.lbl_apply = tk.Label(bar, text="", bg=C_WHITE, fg=C_TEXT, font=ui_font(10, True))
+        self.lbl_apply.pack(side="left", padx=(14, 0))
+
+        self.nb_cfg = ttk.Notebook(f, style="Cfg.TNotebook")
+        self.nb_cfg.pack(fill="both", expand=True, padx=26, pady=(12, 0))
+        self._cfg_tabs = {}
+        for gid, gname in GROUPS:
+            tab = tk.Frame(self.nb_cfg, bg=C_WHITE)
+            self.nb_cfg.add(tab, text=gname)
+            self._cfg_tabs[gid] = tab
+            # [SCROLL-ALL 2026-12-03] 정보 탭도 항목이 10개라 창이 작으면 하단이
+            # 잘린다. 세 탭 모두 스크롤 영역에 넣어 어떤 창 크기에서도 접근 가능하게 한다.
+            host = self._make_scroll(tab)
+            self._build_field_grid(host, gid)
+
+    def _make_scroll(self, parent) -> tk.Frame:
+        """세 탭 공통 세로 스크롤.
+
+        [SCROLL-ALL 2026-12-03] 정보 탭 10항목도 창이 작으면 하단이 잘려 접근할 수
+        없었다. 내용 높이가 캔버스보다 클 때만 스크롤바를 붙이고, 창 크기가 바뀌면
+        다시 판단한다.
+        """
+        outer = tk.Frame(parent, bg=C_WHITE)
+        outer.pack(fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg=C_WHITE, highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=C_WHITE)
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _sync(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            need = inner.winfo_reqheight() > canvas.winfo_height()
+            mapped = bool(sb.winfo_ismapped())
+            if need and not mapped:
+                sb.pack(side="right", fill="y", before=canvas)
+            elif not need and mapped:
+                sb.pack_forget()
+            width = canvas.winfo_width()
+            if width > 1:
+                canvas.itemconfigure(win, width=width)
+
+        inner.bind("<Configure>", _sync)
+        canvas.bind("<Configure>", _sync)
+
+        def _wheel(event):
+            num = getattr(event, "num", None)
+            if num == 4:
+                canvas.yview_scroll(-1, "units")
+            elif num == 5:
+                canvas.yview_scroll(1, "units")
             else:
-                var = tk.StringVar()
-                ent = ttk.Entry(cell, textvariable=var, width=12, font=ui_font(10))
-                ent.pack(side="left")
-                self._combo_vars[k] = var
-            if unit:
-                tk.Label(cell, text=unit, bg=C_WHITE, fg=C_MUTED,
-                         font=ui_font(9)).pack(side="left", padx=(6, 0))
+                canvas.yview_scroll(-1 if getattr(event, "delta", 0) > 0 else 1, "units")
 
-        ttk.Button(f, text="적용", style="Accent.TButton",
-                   command=self._do_apply).pack(anchor="w", padx=26, pady=(18, 0))
-        self.lbl_apply = tk.Label(f, text="", bg=C_WHITE, fg=C_TEXT, font=ui_font(10, True))
-        self.lbl_apply.pack(anchor="w", padx=26, pady=(8, 0))
+        def _bind(_e):
+            canvas.bind_all("<MouseWheel>", _wheel)
+            canvas.bind_all("<Button-4>", _wheel)
+            canvas.bind_all("<Button-5>", _wheel)
+
+        def _unbind(_e):
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                canvas.unbind_all(seq)
+
+        canvas.bind("<Enter>", _bind)
+        canvas.bind("<Leave>", _unbind)
+        self.after(50, _sync)
+        return inner
+
+    def _build_field_grid(self, parent, gid: str):
+        grid = tk.Frame(parent, bg=C_WHITE)
+        grid.pack(fill="x", padx=10, pady=8, anchor="nw")
+        row = 0
+        for spec in [s for s in CONFIG_SPECS if s[2] == gid]:
+            key, label, _g, fmt, unit, _lo, _hi, choices, hint = spec
+            ro = (fmt == "ro")
+            bg = C_RO if ro else C_WHITE
+            cell = tk.Frame(grid, bg=bg)
+            cell.grid(row=row, column=0, sticky="w", pady=4)
+            tk.Label(cell, text=label, bg=bg, fg=(C_MUTED if ro else C_TEXT), width=18,
+                     anchor="w", font=ui_font(10, not ro)).pack(side="left")
+            var = tk.StringVar()
+            if fmt == "combo":
+                w = ttk.Combobox(cell, textvariable=var, values=choices or [], width=18,
+                                 state="readonly", font=ui_font(10))
+            elif ro:
+                w = ttk.Entry(cell, textvariable=var, width=24, font=ui_font(10),
+                              state="readonly", style="Ro.TEntry")
+            else:
+                w = ttk.Entry(cell, textvariable=var,
+                              width=32 if fmt == "text" else 12, font=ui_font(10))
+            w.pack(side="left", padx=(4, 6))
+            self._combo_vars[key] = var
+            self._field_widgets[key] = w
+            if unit:
+                tk.Label(cell, text=unit, bg=bg, fg=C_MUTED,
+                         font=ui_font(8)).pack(side="left")
+            if hint:
+                lbl = tk.Label(cell, text="· " + hint, bg=bg, fg=C_MUTED,
+                               font=ui_font(8))
+                lbl.pack(side="left", padx=(8, 0))
+            row += 1
 
     # ── STEP 5 : 공장 초기화 ─────────────────────────────
     def _build_step_erase(self, f):
@@ -2166,8 +2389,11 @@ class FieldToolApp(tk.Tk):
     def _fill_tree(self, cfg: dict):
         for i in self.tree.get_children():
             self.tree.delete(i)
-        for key, name, unit, _ed, _ch in CONFIG_KEYS:
+        for spec in CONFIG_SPECS:
+            key = spec[0]
             val = cfg.get(key, "—")
+            if key == "meter_baud" and str(val).strip() in ("0", "0.0"):
+                val = "0 (자동)"      # 단위가 없으므로 "0 bps" 오해 방지
             tag = ()
             if key == "batt_mv":
                 try:
@@ -2175,50 +2401,107 @@ class FieldToolApp(tk.Tk):
                         tag = ("warn",)
                 except Exception:
                     pass
-            self.tree.insert("", "end", values=(key, name, val, unit), tags=tag)
+            self.tree.insert("", "end", values=(key, spec[1], val, spec[4]), tags=tag)
 
     def _fill_editors(self, cfg: dict):
-        for k, var in self._combo_vars.items():
-            if k in cfg:
-                var.set(cfg[k])
+        for key, var in self._combo_vars.items():
+            spec = SPEC_BY_KEY[key]
+            if key in cfg:
+                val = cfg[key]
+                if key == "buzzer":
+                    val = "on" if str(val).strip().lower() in ("on", "1", "true") else "off"
+                var.set(val)
+            elif spec[3] == "ro":
+                pass                     # 값이 없으면 그대로 "—" 표시 유지
 
     # ── STEP4 동작 ───────────────────────────────────────
     def _do_apply(self):
         if not self.link.is_open:
             messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 여십시오.")
             return
-        changed = []
-        for k, var in self._combo_vars.items():
-            new = var.get().strip()
-            old = self.state_.config.get(k, "")
-            if new and new != old:
-                changed.append((k, new))
+        if not self.state_.config:
+            messagebox.showwarning(APP_TITLE, "먼저 설정을 읽으십시오.")
+            return
+
+        changed, errors = [], []
+        for key, var in self._combo_vars.items():
+            if SPEC_BY_KEY[key][3] == "ro":
+                continue
+            new, err = check_value(key, var.get())
+            if err:
+                errors.append(f"· {KEY_LABEL[key]}: {err}")
+                continue
+            old = (self.state_.config.get(key, "") or "").strip()
+            if new != old:
+                changed.append((key, old, new))
+
+        # 교차 검증: 극약전계는 약전계 이하(더 음수)
+        merged = dict(self.state_.config)
+        for key, _o, new in changed:
+            merged[key] = new
+        try:
+            if int(merged.get("rsrp_xweak", -999)) > int(merged.get("rsrp_weak", -999)):
+                errors.append("· 극약전계 RSRP 는 약전계 RSRP 이하(더 음수)여야 합니다.")
+        except (TypeError, ValueError):
+            pass
+
+        if errors:
+            messagebox.showerror(APP_TITLE, "입력값을 확인하십시오.\n\n" + "\n".join(errors))
+            return
         if not changed:
             self.lbl_apply.configure(text="변경된 항목이 없습니다.", fg=C_MUTED)
             return
 
-        summary = "\n".join(f"  · {KEY_LABEL.get(k, k)} : {self.state_.config.get(k, '')} → {v}"
-                            for k, v in changed)
-        if not messagebox.askyesno(APP_TITLE, f"다음 항목을 변경합니다.\n\n{summary}\n\n계속하시겠습니까?"):
+        summary = "\n".join(f"  · {KEY_LABEL.get(k, k)} : {old or '(없음)'} → {new}"
+                            for k, old, new in changed)
+        msg = f"다음 {len(changed)}개 항목만 전송합니다.\n\n{summary}\n\n계속하시겠습니까?"
+        if any(k in RISKY_KEYS for k, _o, _n in changed):
+            msg += ("\n\n주의: 서버 주소 / 포트 / 검침기 번호를 바꿉니다.\n"
+                    "값이 틀리면 단말기가 서버와 통신하지 못할 수 있습니다.")
+        if not messagebox.askyesno(APP_TITLE, msg):
             return
 
         self.lbl_apply.configure(text="저장 중…", fg=C_MUTED)
+        payload = [(k, n) for k, _o, n in changed]
 
         def job():
-            for k, v in changed:
-                self.link.set_config(k, v)
-            return self.link.get_config()
+            applied = []
+            for k, v in payload:
+                try:
+                    self.link.set_config(k, v)
+                except ProtocolError as e:
+                    return applied, k, str(e), None
+                applied.append(k)
+            try:
+                cfg = self.link.get_config()
+            except BaseException as e:      # noqa: BLE001 - 재확인 실패는 로그만
+                cfg = {"__error__": str(e)}
+            return applied, None, "", cfg
 
-        def done(cfg):
-            if not cfg:
-                self.lbl_apply.configure(text="저장 실패", fg=C_ERR)
+        def done(res):
+            applied, failed, err, cfg = res
+            if failed:
+                self.lbl_apply.configure(
+                    text=f"중단: {KEY_LABEL.get(failed, failed)} 저장 실패", fg=C_ERR)
+                self.log(f"설정 변경 실패 — {KEY_LABEL.get(failed, failed)}: {err}")
+                if applied:
+                    self.log("  먼저 저장된 항목: "
+                             + ", ".join(KEY_LABEL.get(k, k) for k in applied))
+            else:
+                self.lbl_apply.configure(
+                    text=f"✓ {len(applied)}개 항목 저장 · 재확인 완료", fg=C_OK)
+                self.log("저장 완료: " + ", ".join(f"{k}={v}" for k, v in payload))
+            if isinstance(cfg, dict) and "__error__" in cfg:
+                self.log(f"설정 재확인 실패: {cfg['__error__']}")
+                if not failed:
+                    self.lbl_apply.configure(text="저장됨 · 재확인 실패", fg=C_WARN)
                 return
-            self.state_.config = dict(cfg)
-            self.state_.orig_config = dict(cfg)
-            self._fill_tree(cfg)
-            self._fill_editors(cfg)
-            self.lbl_apply.configure(text=f"✓ {len(changed)}개 항목 저장 · 재확인 완료", fg=C_OK)
-            self.log("설정을 저장하고 재확인했습니다.")
+            if cfg:
+                self.state_.config = dict(cfg)
+                self.state_.orig_config = dict(cfg)
+                self._fill_tree(cfg)
+                self._fill_editors(cfg)
+                self.log(f"설정을 다시 읽었습니다 ({len(cfg)}항목).")
 
         self._run_async(job, done)
 
