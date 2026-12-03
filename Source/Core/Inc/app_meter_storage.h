@@ -136,6 +136,15 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  이 값이 아니면 미설정으로 보고 build_config 의 기본값을 사용한다. */
 #define APP_DEVCFG_COMMTUNE_MARKER        (0xD5u)
 
+/* [DEVCFG-V64 2026-12-03] device config 레이아웃 버전. [48] 에 기록된다.
+ *  0     : 미기록(구 48B 슬롯에서 마이그레이션됨)
+ *  2     : 64B 레이아웃 (현재)
+ * 앞으로 필드를 추가할 때는 이 값을 올리고, 로드 경로에서 버전별 처리를 한다.
+ * 종전처럼 payloadSize 를 바꿔 슬롯을 통째로 무효화하면 단말번호/ICCID 기준까지 날아간다. */
+#define APP_DEVCFG_VERSION                (2u)
+/* 구 펌웨어(48B) 슬롯 페이로드 크기 — 마이그레이션 전용 상수. */
+#define APP_DEVCFG_LEGACY_PAYLOAD_48      (48u)
+
 /* [COMM-THRESH 2026-12-03] 약전계/극약전계 판정 임계값 (dBm, 음수).
  *  판정 규칙:
  *    weak    : rssiDbm <= rssiWeakDbm  ||  rsrpDbm <= rsrpWeakDbm
@@ -150,8 +159,12 @@ typedef struct
 
 typedef union
 {
-    uint8_t raw[48];
-
+    /* [DEVCFG-V64 2026-12-03] 48B -> 64B 확장.
+     * 0..47 은 종전 48B 레이아웃과 **바이트 단위로 동일**하게 유지한다. 그래야 구 펌웨어가
+     * 남긴 48B 슬롯을 그대로 읽어 새 구조체 앞부분에 복사하는 것만으로 마이그레이션이 된다.
+     * 48..63 이 신규 영역이다. */
+    uint8_t raw[64];
+ 
     struct
     {
         struct
@@ -189,12 +202,16 @@ typedef union
         int8_t  rsrpWeakDbm;           /* [44] 약전계 RSRP 임계값 (dBm, 기본 -110) */
         int8_t  rssiWeakDbm;           /* [45] 약전계 RSSI 임계값 (dBm, 기본 -100) */
         int8_t  rsrpExtremeWeakDbm;    /* [46] 극약전계 RSRP 임계값 (dBm, 기본 -120) */
-        uint8_t commTuneMarker;        /* [47] APP_DEVCFG_COMMTUNE_MARKER -> 총 48B */
+        uint8_t commTuneMarker;        /* [47] APP_DEVCFG_COMMTUNE_MARKER */
+        /* ===== 여기까지가 종전 48B — 구 펌웨어 슬롯과 동일 ===== */
+
+        uint8_t cfgVersion;            /* [48] APP_DEVCFG_VERSION */
+        uint8_t reserved64[15];        /* [49..63] 신규 장치 설정용 여유 -> 총 64B */
     };
 } AppDeviceConfig_t;
 
-/* 모든 멤버가 uint8_t 이므로 패딩 없이 48B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 48u) ? 1 : -1];
+/* 모든 멤버가 uint8_t 이므로 패딩 없이 64B 여야 한다. */
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 64u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);

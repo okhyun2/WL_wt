@@ -935,6 +935,9 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
     p_config->rsrpExtremeWeakDbm = (int8_t)APP_COMM_EXTREME_WEAK_RSRP_DBM;
     p_config->commTuneMarker     = APP_DEVCFG_COMMTUNE_MARKER;
 
+    /* [DEVCFG-V64] 64B 레이아웃 버전. */
+    p_config->cfgVersion         = APP_DEVCFG_VERSION;
+
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
      * 바뀌지 않도록 같은 기본값(허용)으로 둔다. 원격 리셋을 막으려면 0u. */
@@ -945,6 +948,54 @@ AppStatus_t App_DeviceConfigInit(void)
 {
     return App_ConfigSlotInit(&g_appDeviceConfigRegion);
 }
+
+/* [DEVCFG-V64 2026-12-03] 구 펌웨어의 48B 슬롯을 찾아 64B 구조체로 승계한다.
+ *
+ * 왜 필요한가: App_ConfigSlotIsValid() 는 헤더의 payloadSize 가 현재 payloadSize 와
+ * 같아야 유효로 본다. 48->64 로 키우면 종전 슬롯이 전부 무효가 되어 단말번호(serialNo),
+ * ICCID 지문, resetEnable 까지 기본값으로 되돌아간다.
+ * 레이아웃 0..47 을 그대로 두었으므로 48B 를 앞에 복사하고 신규 필드만 채우면 된다.
+ *
+ * @return APP_TRUE : 승계 성공(호출자가 저장까지 수행), APP_FALSE : 승계할 슬롯 없음
+ */
+static uint8_t App_DeviceConfigMigrateLegacy48(AppDeviceConfig_t *p_out)
+{
+    AppConfigSlotHeader_t header;
+    uint8_t  payload[APP_CONFIG_SLOT_PAYLOAD_MAX];
+    uint16_t bestSeq = 0u;
+    uint8_t  found = APP_FALSE;
+    uint8_t  i;
+
+    if (sizeof(AppDeviceConfig_t) <= APP_DEVCFG_LEGACY_PAYLOAD_48)
+    {
+        return APP_FALSE;
+    }
+
+    for (i = 0u; i < g_appDeviceConfigRegion.slotCount; i++)
+    {
+        if (App_ConfigSlotReadSlot(&g_appDeviceConfigRegion, i, &header, payload)
+            != APP_STATUS_OK)
+        {
+            continue;
+        }
+        if (App_ConfigSlotIsValid(&header, payload, APP_DEVCFG_LEGACY_PAYLOAD_48)
+            != APP_TRUE)
+        {
+            continue;
+        }
+        if ((found == APP_FALSE) || ((uint16_t)(header.seq - bestSeq) < 0x8000u))
+        {
+            bestSeq = header.seq;
+            App_DeviceConfigSetDefaults(p_out);
+            (void)memcpy(p_out->raw, payload, APP_DEVCFG_LEGACY_PAYLOAD_48);
+            p_out->cfgVersion = APP_DEVCFG_VERSION;
+            found = APP_TRUE;
+        }
+    }
+
+    return found;
+}
+
 
 AppStatus_t App_DeviceConfigLoad(AppDeviceConfig_t *p_config)
 {
@@ -958,9 +1009,24 @@ AppStatus_t App_DeviceConfigLoad(AppDeviceConfig_t *p_config)
 
     if (found == APP_FALSE)
     {
+        /* [DEVCFG-V64] 64B 슬롯이 없으면 구 48B 슬롯 승계를 먼저 시도한다. */
+        if (App_DeviceConfigMigrateLegacy48(p_config) == APP_TRUE)
+        {
+            APP_LOGW("CFG", "[[DevCfg]] legacy 48B slot migrated -> 64B (serialNo/iccid kept)");
+            (void)App_DeviceConfigSave(p_config);
+            return APP_STATUS_OK;
+        }
         App_DeviceConfigSetDefaults(p_config);
         return APP_STATUS_NOT_INITIALIZED;
     }
+
+    /* [DEVCFG-V64] 64B 슬롯인데 버전이 비어 있으면(구조체 직접 기록 등) 지금 버전으로 표기한다.
+     * 저장은 하지 않는다 — 다음 Save 때 함께 반영된다. */
+    if (p_config->cfgVersion == 0u)
+    {
+        p_config->cfgVersion = APP_DEVCFG_VERSION;
+    }
+
     return APP_STATUS_OK;
 }
 
@@ -1196,11 +1262,12 @@ AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_
 
 void App_DeviceConfigInfo(void)
 {
-    APP_LOGI("CFG", "EEPROM device cfg: address:0x%08lx, size:%lubyte, slot(count:%u, size:%lubyte)",
+    APP_LOGI("CFG", "EEPROM device cfg: address:0x%08lx, size:%lubyte, slot(count:%u, size:%lubyte, layout v%u)",
              (uint32_t)(DATA_EEPROM_BASE + APP_STORAGE_CONFIG_EEPROM_OFFSET_BYTES),
              (uint32_t)APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES,
              (unsigned)APP_STORAGE_CONFIG_SLOT_COUNT,
-             (uint32_t)sizeof(AppDeviceConfig_t));
+             (uint32_t)sizeof(AppDeviceConfig_t),
+             (unsigned)APP_DEVCFG_VERSION);
     APP_LOGI("CFG", "buzzer policy: %s (ioFlags[43] bit0, 1bit)",
              (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
     {
@@ -1521,6 +1588,8 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
     }
 
     APP_LOGI("CFG", "===== Device Config =====");
+    APP_LOGI("CFG", "  layout version: %u (size=%lubyte)",
+             (unsigned)p_config->cfgVersion, (unsigned long)sizeof(AppDeviceConfig_t));
 
     /* reserved 영역 중 0이 아닌 바이트만 표시 (디버깅용) */
     #ifdef DEBUG
