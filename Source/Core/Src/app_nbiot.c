@@ -8135,7 +8135,6 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
     return APP_STATUS_OK;
 #else
     AppStatus_t status;
-    AppStatus_t mgmtStatus;
     const char *p_wakeResult = "unknown";
     uint8_t wakeSent = 0u;
     /* [SERVICE-UNSENT-ONLY] 서비스 경로는 저장소를 삭제하지 않는다 - 인자는 호출부 호환용 */
@@ -8244,7 +8243,6 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
              * (종래 piggyback은 service 세션의 cost abort가 mgmt 공백으로 직결됨:
              *  2026-10-30 로그 - cost=5 abort 구간에서 mgmt 80분 이상 전송 없음.
              *  abort 시 mgmt 보류는 FSM의 carryPendingAfterAbort 경로가 담당) */
-            mgmtStatus = APP_STATUS_OK;
             APP_LOGN("NBIOT", "[[ServicePlatformWake]] mgmt piggyback disabled (independent schedule)");
         }
         /* [QREP-INDEPENDENT] service 세션 종료 전 독자 판정:
@@ -8330,6 +8328,10 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
 #if (APP_TX_QREP_ENABLE == 1u)
         (void)App_NbiotQualityReportMaybeSend();
 #endif
+
+        /* [MGMT-STATUS-LOG 2026-12-03] 관제/서비스를 분리 운영하면 이 세션의 성패가
+         * 다른 경로(ACK 상태)에 드러나지 않는다. 결과 코드를 남겨 현장 로그로 판별한다. */
+        APP_LOGN("NBIOT", "[[MgmtSocketWake]] done st=%u", (unsigned)mgmtStatus);
         return mgmtStatus;
     }
 }

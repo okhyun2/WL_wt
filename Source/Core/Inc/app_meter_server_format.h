@@ -9,6 +9,7 @@ extern "C" {
 
 #include "app_error.h"
 #include "app_meter_storage.h"
+#include "app_build_config.h"   /* [SERIAL-BOUND] APP_DEVICE_SERIAL_LEN */
 
 #define APP_METER_SERVER_FORMAT_HEADER_LORA              (0xA1u)
 #define APP_METER_SERVER_FORMAT_HEADER_NBIOT             (0xA3u)
@@ -53,9 +54,13 @@ typedef struct
     uint8_t cleared;
 } AppMeterServerFormatResult_t;
 
-/* [[DEV-SERIAL]] 단말기번호(10자리 ASCII) = 납품년도 + 업체이니셜 + 통신사 + 일련번호6 */
-void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[10]);
-
+/* [[DEV-SERIAL]] 단말기번호(20자리 ASCII, 좌측 '0' 패딩) =
+ *   납품년도2 + 업체이니셜1 + 통신사1 + 일련번호6.
+ * [SERIAL-BOUND 2026-12-03] 종전 프로토타입이 [10] 이라 구현(20B 기록)과 어긋나
+ *   -Warray-parameter / -Wstringop-overread 경고가 났고, 10B 버퍼를 넘기는 호출부가
+ *   생기면 그대로 오버플로였다. 호출부는 APP_DEVICE_SERIAL_LEN(20) 바이트를 넘긴다. */
+void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
+ 
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options);
 uint8_t App_MeterServerOptionsIsPeriodSupported(uint8_t hours);
 uint8_t App_MeterServerOptionsNormalizePeriod(uint8_t hours);
