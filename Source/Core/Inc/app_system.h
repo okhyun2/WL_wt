@@ -224,6 +224,12 @@ void    App_BuzzerBeep(uint8_t count, uint32_t onMs, uint32_t offMs);
 void    App_BuzzerBootNotify(void);
 void    App_BuzzerServerTxNotify(void);
 
+/* [PROV-WARN 2026-12-03] 단말기번호(serial_no) 주입 여부.
+ *  1 = 주입됨(숫자 6자리), 0 = 미주입 -> 단말기번호 업체 자리가 'F' 로 나간다. */
+uint8_t App_SystemSerialProvisioned(void);
+/* 미주입 경고용 부저 — 일반 부팅음과 구분되도록 길게 1회. */
+void    App_BuzzerProvisionWarnNotify(void);
+
 void Get_BootInfo(AppBootInfo_t *pBootInfo);
 uint8_t App_SystemPrepareNfcStandbyForStop(void);
 

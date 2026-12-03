@@ -323,6 +323,9 @@ extern "C" {
 #define APP_BUZZER_SERVER_TX_BEEP_COUNT     (1u)
 #define APP_BUZZER_BEEP_ON_MS               (80u)
 #define APP_BUZZER_BEEP_OFF_MS              (50u)
+/* [PROV-WARN 2026-12-03] 단말기번호 미주입('F') 부팅 경고 — 길게 1회. */
+#define APP_BUZZER_PROVISION_WARN_ON_MS     (1200u)
+#define APP_BUZZER_PROVISION_WARN_OFF_MS    (0u)
 #define APP_BUZZER_ENABLE_DEFAULT           (APP_TRUE)
  
 /* [TRACE-COMP-GATE] 주기 반복 컴포넌트의 trace comp 로그 게이트:

@@ -13,6 +13,7 @@
 #include "app_log.h"
 #include "app_aux.h"
 #include "app_meter_storage.h"
+#include "app_system.h"   /* [PROV-WARN] App_SystemSerialProvisioned */
 #include "app_comm_param.h"
 #include "app_meter_server_format.h"
 #include "app_meter.h"
@@ -224,6 +225,18 @@ static HAL_StatusTypeDef McliWriteEx(const char *p_text)
                  (unsigned long)APP_UART_METER_HANDLE->ErrorCode);
     }
     return st;
+}
+
+/* [PROV-WARN 2026-12-03] 미주입 상태를 세션 시작 전에 알린다.
+ * 툴 로그창에 그대로 보이므로 현장에서 재주입 누락을 즉시 인지할 수 있다.
+ * 프로토콜 응답(OK/ERR)에는 손대지 않는다 — PC 툴 파싱을 깨지 않기 위함. */
+static void McliWarnIfUnprovisioned(void)
+{
+    if (App_SystemSerialProvisioned() != APP_TRUE)
+    {
+        APP_LOGW(MCLI_TAG, "[MCLI] WARN serial_no unprovisioned (device serial ends with 'F') "
+                           "-> SET serial_no <6 digits>");
+    }
 }
 
 static void McliWrite(const char *p_text)
@@ -1415,6 +1428,7 @@ void App_MaintCliServiceWindow(void)
     if (found != 0u)
     {
         s_session = 1u;
+        McliWarnIfUnprovisioned();
         McliWrite("WLWT-READY\r\n");
         APP_LOGN(MCLI_TAG, "[MCLI] magic accepted -> session (rx=%lu bytes)",
                  (unsigned long)s_windowRxBytes);
@@ -1453,6 +1467,7 @@ uint8_t App_MaintCliEarlyListen(uint32_t listenMs)
          * 계량기 UART 는 아직 아무도 쓰지 않고 WWDG 도 미가동이라 블로킹이 안전하다.
          * idle 은 화면 조작 시간을 담도록 길게 잡는다. */
         s_session = 1u;
+        McliWarnIfUnprovisioned();
         McliWrite("WLWT-READY\r\n");
         APP_LOGN(MCLI_TAG, "[MCLI] early session open (latch -> session now, no defer)");
         McliRunSession(APP_MAINT_CLI_EARLY_SESSION_IDLE_MS);

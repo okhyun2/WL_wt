@@ -1022,6 +1022,22 @@ void App_BuzzerBootNotify(void)
                    APP_BUZZER_BEEP_OFF_MS);
 }
 
+uint8_t App_SystemSerialProvisioned(void)
+{
+    char sn[APP_DEVCFG_SERIAL_LEN + 1u];
+
+    /* GetSerialAscii 는 숫자 6자리가 아니면 NOT_INITIALIZED 를 돌려준다(미주입). */
+    return (App_DeviceConfigGetSerialAscii(sn, (uint16_t)sizeof(sn)) == APP_STATUS_OK)
+               ? APP_TRUE : APP_FALSE;
+}
+
+void App_BuzzerProvisionWarnNotify(void)
+{
+    APP_LOGW("BUZ", "provision warn beep (serial_no unprovisioned, en=%u)",
+             (unsigned)App_BuzzerIsEnabled());
+    App_BuzzerBeep(1u, APP_BUZZER_PROVISION_WARN_ON_MS, APP_BUZZER_PROVISION_WARN_OFF_MS);
+}
+
 void App_BuzzerServerTxNotify(void)
 {
     APP_LOGD("BUZ", "server tx beep en=%u", (unsigned)App_BuzzerIsEnabled());
@@ -2121,6 +2137,16 @@ AppStatus_t App_SystemInit(void)
     /* [BUZZER-POLICY 2026-12-03] 부팅 부저 — device config 로드 뒤라야 on/off 를
      * 지킬 수 있다. main.c 의 MX_GPIO_Init_2 부저는 여기로 옮겼다. */
     App_BuzzerBootNotify();
+
+    /* [PROV-WARN 2026-12-03] 단말기번호 미주입이면 업체 자리가 'F' 로 서버에 올라간다.
+     * 현장에서 재주입 누락을 바로 알 수 있도록 길게 1회 더 울리고 경고를 남긴다.
+     * (동작에는 영향 없음 — 부저 정책상 일반 부팅음 뒤 한 번 더) */
+    if (App_SystemSerialProvisioned() != APP_TRUE)
+    {
+        APP_LOGW("SYS", "[[ProvWarn]] serial_no unprovisioned -> device serial carries 'F' "
+                        "(set serial_no <6 digits>)");
+        App_BuzzerProvisionWarnNotify();
+    }
 
     status = App_MeterServerOptionsInit();
     if (status != APP_STATUS_OK)
