@@ -552,7 +552,18 @@ extern "C" {
 #define APP_DEVICE_SERIAL_LEN                      (20u)  /* 총 길이 (좌측 0 패딩 포함) */
 #define APP_DEVICE_SERIAL_BODY_LEN                 (10u)  /* 년도2+업체1+통신사1+일련번호6 */
 #define APP_DEVICE_SERIAL_PAD_CHAR                 '0'   /* 좌측 채움 문자 */
-#define APP_DEVICE_SERIAL_SN_DEFAULT               "000000"  /* 미주입 시 기본 일련번호 */
+/* [SERIAL-UNPROV 2026-12-02] 미주입 보드 처리.
+ *   업체 이니셜 자리를 'F' 로 바꿔 서버/현장에서 "미주입"임을 즉시 식별한다.
+ *   일련번호 6자리는 MCU 96bit UID 에서 유도해 보드마다 다른 값을 표시한다
+ *   (같은 000000 으로 여러 대가 겹치는 문제 해소 - 표시/식별 목적).
+ *
+ *   이 값은 표시/식별 전용이다. 송신(UL) 여부에는 관여하지 않는다 - 미주입
+ *   보드도 정상적으로 서버로 전송된다.
+ *   주의: 6자리(10^6) 공간은 유일성을 보장하지 못한다. 32bit 해시를 10^6 으로
+ *   나눈 값이므로 대수가 늘면 충돌한다(100대 ~0.5%, 1,000대 ~39%).
+ *   대량 양산에서는 반드시 serial_no 를 주입해야 한다. */
+#define APP_DEVICE_SERIAL_COMPANY_UNPROV           "F"    /* 미주입 표시용 업체 이니셜 */
+#define APP_DEVICE_SERIAL_SN_DEFAULT               "000000"  /* (참조용, 미사용) */
  
 #define APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM (APP_TRUE) //default: TRUE
 

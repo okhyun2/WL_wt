@@ -190,11 +190,12 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
 /* [DEV-SERIAL 2026-12-02] 단말기번호 = 납품년도 + 업체이니셜 + 통신사 + 일련번호6.
  * 예: "26" + "A" + "U" + "000001" = "26AU000001" (표시 26-AU-000001).
  * 일련번호는 외부(현장툴·MCLI)에서 device config 에 주입한다.
- * 미주입 상태에서는 APP_DEVICE_SERIAL_SN_DEFAULT 로 채우고 부팅당 1회 경고한다. */
+ * 미주입 상태에서는 업체 자리를 APP_DEVICE_SERIAL_COMPANY_UNPROV("F") 로 바꾸고
+ * 일련번호 6자리를 MCU UID 에서 유도한다. 업체 자리 한 글자로 미주입이 드러나므로
+ * 별도 경고 로그는 남기지 않는다. */
 static uint8_t s_appOptionsSeededLogged = APP_FALSE;   /* [SLOT-SEED] 기본값 기록 로그 1회 */
 static uint8_t s_appDevSerialLoggedValid = APP_FALSE;
 static uint8_t s_appDevSerialLogged[APP_DEVICE_SERIAL_LEN];
-static uint8_t s_appDevSerialNotReadyLogged = APP_FALSE;
 static uint8_t s_appDevSerialRebuildLogged = APP_FALSE;
 
 static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
@@ -211,6 +212,38 @@ static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEV
     APP_LOGN("FMT", "[[DevSerial]] %.20s", (const char *)serialAscii);
 }
 
+/* [SERIAL-UNPROV 2026-12-02] 미주입 보드의 일련번호 6자리를 MCU UID 에서 유도한다.
+ *
+ * 왜 필요한가: 미주입 장치는 지금까지 전부 "000000" 이라 여러 대가 서버/현장에서
+ * 같은 단말기번호로 보였다. UID 는 웨이퍼 좌표가 섞인 96bit 고유값이므로 보드마다
+ * 다른 6자리를 만들 수 있다. 다만 10^6 공간이라 "유일성 보장"은 아니다(충돌 가능) -
+ * 그래서 이 값은 표시/식별 전용이다(UL 여부와 무관).
+ *
+ * app_clock.c 의 App_ClockGetDeviceUidHash() 는 HW CRC(hcrc) 를 쓰므로 부팅 극초반
+ * (옵션 슬롯 Load 시점)에 호출하면 초기화 순서에 의존한다. 여기서는 CRC 없이
+ * 워드 3개를 직접 읽어 자체 애벌런치 믹싱만 사용한다. */
+static uint32_t App_MeterServerSerialMix32(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x85EBCA6Bu;
+    x ^= x >> 13;
+    x *= 0xC2B2AE35u;
+    x ^= x >> 16;
+    return x;
+}
+
+static uint32_t App_MeterServerSerialUid6Digits(void)
+{
+    const volatile uint32_t *p_uid = (const volatile uint32_t *)UID_BASE;
+    uint32_t h;
+
+    h = App_MeterServerSerialMix32(p_uid[0] ^ 0x9E3779B9u);
+    h = App_MeterServerSerialMix32(h ^ p_uid[1]);
+    h = App_MeterServerSerialMix32(h ^ p_uid[2]);
+
+    return h % 1000000u;
+}
+
 /* 시리얼 6자리를 ASCII 로 읽어 단말기번호 10자리를 조립한다. */
 void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
 {
@@ -220,27 +253,27 @@ void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]
     char body[APP_DEVICE_SERIAL_BODY_LEN];
     char sn[APP_DEVCFG_SERIAL_LEN + 1u];
     uint8_t padLen;
+    uint8_t injected;
 
     if (serialAscii == NULL)
     {
         return;
     }
 
-    if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) != APP_STATUS_OK)
+    injected = (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+
+    if (injected == APP_FALSE)
     {
-        (void)memcpy(sn, APP_DEVICE_SERIAL_SN_DEFAULT, (size_t)APP_DEVCFG_SERIAL_LEN);
-        sn[APP_DEVCFG_SERIAL_LEN] = '\0';
-
-        if (s_appDevSerialNotReadyLogged == APP_FALSE)
-        {
-            s_appDevSerialNotReadyLogged = APP_TRUE;
-            APP_LOGW("FMT", "[[DevSerial]] serial_no not injected -> default %s (set via MCLI 'serial_no')",
-                     (const char *)sn);
-        }
+        /* [SERIAL-UNPROV] 업체 이니셜 F + UID 유도 6자리. */
+        (void)snprintf(sn, sizeof(sn), "%06lu",
+                       (unsigned long)App_MeterServerSerialUid6Digits());
     }
-
-    /* 본문 10자리 = 년도(2) + 업체(1) + 통신사(1) + 일련번호(6). 하이픈 없음. */
-    (void)memcpy(&body[0], kPrefix, 4u);
+    /* 본문 10자리 = 년도(2) + 업체(1) + 통신사(1) + 일련번호(6). 하이픈 없음.
+     * 미주입이면 업체 자리를 'F' 로 바꿔 식별 가능하게 한다. */
+    body[0] = kPrefix[0];
+    body[1] = kPrefix[1];
+    body[2] = (injected != APP_FALSE) ? kPrefix[2] : APP_DEVICE_SERIAL_COMPANY_UNPROV[0];
+    body[3] = kPrefix[3];
     (void)memcpy(&body[4], sn, (size_t)APP_DEVCFG_SERIAL_LEN);
 
     /* [SERIAL-PAD 2026-12-02] 전체 20자리로 좌측을 '0' 으로 채운다.

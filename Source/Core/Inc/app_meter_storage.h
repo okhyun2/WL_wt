@@ -202,6 +202,8 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config);
  * options.deviceSerialBcd(5B)는 서버 패킷 규격값(장치코드+USIM serial)이므로 별개다. */
 AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits);
 AppStatus_t App_DeviceConfigGetSerialAscii(char *p_out, uint16_t outSize);
+/* [SERIAL-GATE 2026-12-02] 일련번호 주입 완료 여부. 업체 이니셜 A/F 판정에 쓰인다. */
+uint8_t App_DeviceConfigIsSerialInjected(void);
 
 /* [DEVCFG-RSRP 2026-11-30] QREP 전송 시점의 RSRP 캐시(1일 1회 갱신).
  * 부팅 초반 MCLI 조회에서 모뎀 없이 "마지막 전송 시점의 무선품질"을 보여주기 위함. */

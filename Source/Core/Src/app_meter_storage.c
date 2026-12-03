@@ -1164,6 +1164,22 @@ AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits)
         }
     }
 
+    /* [SERIAL-GATE 2026-12-02] 전부 0 인 값은 "미주입"과 구분되지 않으므로 거부한다.
+     * (미주입 판정이 000000 을 미주입으로 보므로, 주입값 0 은 의미가 없다.) */
+    {
+        uint8_t allZero = 1u;
+        for (i = 0u; i < (uint8_t)len; i++)
+        {
+            if (p_asciiDigits[i] != '0') { allZero = 0u; break; }
+        }
+        if (allZero != 0u)
+        {
+            APP_LOGW("STOR", "[[DevSerialSN]] reject all-zero input \"%s\" (use 1..%u)",
+                     p_asciiDigits, (unsigned)APP_DEVCFG_SERIAL_LEN);
+            return APP_STATUS_INVALID_PARAM;
+        }
+    }
+
     for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL_LEN; i++)
     {
         v[i] = (uint8_t)'0';                       /* 좌측 0 패딩 */
@@ -1184,6 +1200,40 @@ AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits)
     (void)memcpy(dev.app.serialNo, v, (size_t)APP_DEVCFG_SERIAL_LEN);
     APP_LOGN("STOR", "[[DevSerialSN]] stored %.6s (input \"%s\")", (const char *)v, p_asciiDigits);
     return App_DeviceConfigSave(&dev);
+}
+
+/* [SERIAL-GATE 2026-12-02] 일련번호 주입 완료 여부.
+ *
+ * 판정: serialNo 6자리가 모두 '0'~'9' 이면서 전부 0 은 아닐 때 주입된 것으로 본다.
+ *  - 미주입 장치는 SetDefaults 가 memset(0) 만 하므로 0x00 이 남는다(숫자 아님).
+ *  - "000000" 은 SetSerialFromAscii 가 거부하므로 실제 주입값으로 나타나지 않는다.
+ * 별도 마커 필드를 두지 않아 device config 48B 배치가 그대로 유지된다.
+ * 이 함수는 업체 이니셜 A/F 판정에만 쓰이며 UL 여부에는 관여하지 않는다. */
+uint8_t App_DeviceConfigIsSerialInjected(void)
+{
+    AppDeviceConfig_t dev;
+    uint8_t i;
+    uint8_t allZero = 1u;
+
+    (void)memset(&dev, 0, sizeof(dev));
+
+    if (App_DeviceConfigLoad(&dev) != APP_STATUS_OK)
+    {
+        return APP_FALSE;                  /* 읽기 실패 -> 미주입으로 표시(안전측) */
+    }
+
+    for (i = 0u; i < (uint8_t)APP_DEVCFG_SERIAL_LEN; i++)
+    {
+        if ((dev.app.serialNo[i] < '0') || (dev.app.serialNo[i] > '9'))
+        {
+            return APP_FALSE;              /* 미주입(0x00 / 0xFF) */
+        }
+        if (dev.app.serialNo[i] != '0')
+        {
+            allZero = 0u;
+        }
+    }
+    return (allZero != 0u) ? APP_FALSE : APP_TRUE;
 }
 
 AppStatus_t App_DeviceConfigGetSerialAscii(char *p_out, uint16_t outSize)
