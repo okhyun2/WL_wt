@@ -16,14 +16,6 @@ static uint8_t g_appCommServiceCostScore = 0u;   /* RAM-only: EEPROM layout ë³€ê
 static uint8_t g_appCommExtremeWeakLatched = APP_FALSE;
 static AppCommAdaptivePolicy_t g_appCommAdaptivePolicy;
 
-#define APP_COMM_DEVICECFG_MARKER_IDX              (4u)
-#define APP_COMM_DEVICECFG_STRONG_REPORT_IDX       (5u)
-#define APP_COMM_DEVICECFG_WEAK_REPORT_IDX         (6u)
-#define APP_COMM_DEVICECFG_STRONG_TX_MIN_IDX       (7u)
-#define APP_COMM_DEVICECFG_WEAK_TX_MIN_IDX         (8u)
-#define APP_COMM_DEVICECFG_STRONG_METER_MIN_IDX    (9u)
-#define APP_COMM_DEVICECFG_WEAK_METER_MIN_IDX      (10u)
-#define APP_COMM_DEVICECFG_FLAGS_IDX               (11u)
 #define APP_COMM_DEVICECFG_MARKER_VALUE            (0xC7u)
 
 static uint8_t app_comm_is_supported_reporting_period(uint8_t hours)

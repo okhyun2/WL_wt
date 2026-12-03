@@ -39,11 +39,6 @@ uint8_t App_MeterServerOptionsNormalizePeriod(uint8_t hours)
            : (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
 }
 
-static uint8_t App_MeterServerOptionsIsBinaryFlag(uint8_t value)
-{
-    return (uint8_t)((value == 0u) || (value == 1u));
-}
-
 AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_options)
 {
     uint8_t originalMetering;

@@ -2443,8 +2443,6 @@ static uint8_t  s_evtindLatchLogged     = 0u;
  * 파싱한다. 비어 있음은 tailLen==0 으로 판정. */
 static char s_bc95EvtScanTail[16];
 static uint16_t s_bc95EvtScanTailLen = 0u;
-/* 요약 시점에 이미 로그를 남긴 이벤트 비트마스크(ISR 캡처분 중복 로그 방지) */
-static uint16_t s_bc95LoggedMask = 0u; /* ISR 래치 갱신 표지(메인 루프 로그용) */
 /* [2단계-1차] HW 수신 오류 카운터: 유실 원인(오버런 유무) 실증용.
  * drain 시작 시 플래그 폴링으로 적산하고, ISR 모니터 분기에서는 ORE 발견 즉시
  * 클리어(자동복구)하며 적산한다. register 실패/래치 캡처 로그에 함께 출력되며
@@ -7615,7 +7613,6 @@ static uint8_t App_NbiotQueryNormalized(const char *p_queryCmd)
 static uint8_t App_NbiotRxHas(const char *p_text)
 {
     char needle[APP_BC95_LGU_CMP_BUF_SIZE];
-    const char *p_hit;
     size_t w = 0u;
     char tail;
 
@@ -8154,7 +8151,6 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 #else
     AppStatus_t status;
     AppStatus_t mgmtStatus;
-    AppBc95UdpResult_t mgmtSendResult;
     const char *p_wakeResult = "unknown";
     uint8_t wakeSent = 0u;
     /* [SERVICE-UNSENT-ONLY] 서비스 경로는 저장소를 삭제하지 않는다 - 인자는 호출부 호환용 */
@@ -10313,7 +10309,6 @@ static AppStatus_t App_Bc95AtWaitUdpAck(int32_t socketId, uint32_t timeoutMs, ui
                                         if ((tl >= 6u) && (p_trim[0] != '+') && (strncmp(p_trim, "OK", 2u) != 0))
                                         {
                                             int f = 0;
-                                            char *save = NULL;
                                             char *tok = NULL;
                                             char *fields[8];
                                             for (f = 0; f < 8; f++) { fields[f] = NULL; }
