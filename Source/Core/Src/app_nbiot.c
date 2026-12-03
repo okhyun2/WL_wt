@@ -12393,7 +12393,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
 
     g_appBc95UdpSkipAckWait = APP_TRUE;
     status = App_Bc95AtUdpSendOnce("QREP",
-                                   App_DeviceConfigGetQrepHost(),
+                                   App_DeviceConfigGetQrepDomain(),
                                    App_DeviceConfigGetQrepPort(),
                                    pkt,
                                    pktLen,
@@ -12422,7 +12422,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
                  (unsigned)now.hour, (unsigned)now.minute,
-                 App_DeviceConfigGetQrepHost(), (unsigned)App_DeviceConfigGetQrepPort());
+                 App_DeviceConfigGetQrepDomain(), (unsigned)App_DeviceConfigGetQrepPort());
 
         /* [BUZZER-POLICY 2026-12-03] QREP 는 UDP 내부 경로가 아니라 직접 전송하므로
          * 여기서 서버 전송 부저를 울린다(service/mgmt 와 동일 정책). */
@@ -12650,12 +12650,12 @@ AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage)
 
 AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdp(uint8_t deleteStorage)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_record)
@@ -12680,7 +12680,7 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
 
 AppStatus_t App_NBIoTTransmitMgmtLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitUdp(void)

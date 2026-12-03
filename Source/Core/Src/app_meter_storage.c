@@ -961,12 +961,15 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
     p_config->preAttachAbortRssi = (int8_t)APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM;
     p_config->netMarker          = APP_DEVCFG_NET_MARKER;
     {
-        size_t qlen = strlen(APP_DEFAULT_QREP_HOST);
+        size_t qlen = strlen(APP_DEFAULT_QREP_DOMAIN);
 
         if (qlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { qlen = (size_t)APP_DEVCFG_DOMAIN_LEN - 1u; }
-        (void)memcpy(p_config->qrepHost, APP_DEFAULT_QREP_HOST, qlen);
+        (void)memcpy(p_config->qrepDomain, APP_DEFAULT_QREP_DOMAIN, qlen);
     }
  
+    /* [DEVCFG-MGMT] 비워 두면 서비스 도메인 상속. 한 서버 운영이 기본. */
+    (void)memset(p_config->mgmtDomain, 0, sizeof(p_config->mgmtDomain));
+
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
      * 바뀌지 않도록 같은 기본값(허용)으로 둔다. 원격 리셋을 막으려면 0u. */
@@ -1266,8 +1269,8 @@ static void app_net_cache_load(void)
     s_appNetCache.mgmtPort          = (uint16_t)APP_DEFAULT_MGMT_PORT;
     s_appNetCache.qrepPort          = (uint16_t)APP_DEFAULT_QREP_PORT;
     s_appNetCache.meterBaudOverride = 0u;
-    (void)memcpy(s_appNetCache.qrepHost, APP_DEFAULT_QREP_HOST,
-                 strlen(APP_DEFAULT_QREP_HOST));
+    (void)memcpy(s_appNetCache.qrepDomain, APP_DEFAULT_QREP_DOMAIN,
+                 strlen(APP_DEFAULT_QREP_DOMAIN));
 
     (void)memset(&dev, 0, sizeof(dev));
     if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
@@ -1297,14 +1300,18 @@ static void app_net_cache_load(void)
         if (s_appNetCache.mgmtPort    == 0u) { s_appNetCache.mgmtPort    = (uint16_t)APP_DEFAULT_MGMT_PORT; }
         if (s_appNetCache.qrepPort    == 0u) { s_appNetCache.qrepPort    = (uint16_t)APP_DEFAULT_QREP_PORT; }
 
-        (void)memcpy(s_appNetCache.qrepHost, dev.qrepHost, sizeof(s_appNetCache.qrepHost));
-        s_appNetCache.qrepHost[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
-        if (s_appNetCache.qrepHost[0] == '\0')
+        (void)memcpy(s_appNetCache.qrepDomain, dev.qrepDomain, sizeof(s_appNetCache.qrepDomain));
+        s_appNetCache.qrepDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
+        if (s_appNetCache.qrepDomain[0] == '\0')
         {
-            (void)memset(s_appNetCache.qrepHost, 0, sizeof(s_appNetCache.qrepHost));
-            (void)memcpy(s_appNetCache.qrepHost, APP_DEFAULT_QREP_HOST,
-                         strlen(APP_DEFAULT_QREP_HOST));
+            (void)memset(s_appNetCache.qrepDomain, 0, sizeof(s_appNetCache.qrepDomain));
+            (void)memcpy(s_appNetCache.qrepDomain, APP_DEFAULT_QREP_DOMAIN,
+                         strlen(APP_DEFAULT_QREP_DOMAIN));
         }
+
+        /* [DEVCFG-MGMT] 빈 값이면 상속 — 캐시에 빈 값으로 남겨 GetMgmtDomain 이 판단한다. */
+        (void)memcpy(s_appNetCache.mgmtDomain, dev.mgmtDomain, sizeof(s_appNetCache.mgmtDomain));
+        s_appNetCache.mgmtDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
     }
 
     s_appNetCacheValid = APP_TRUE;
@@ -1327,10 +1334,24 @@ uint16_t App_DeviceConfigGetServicePort(void) { app_net_cache_load(); return s_a
 uint16_t App_DeviceConfigGetMgmtPort(void)    { app_net_cache_load(); return s_appNetCache.mgmtPort; }
 uint16_t App_DeviceConfigGetQrepPort(void)    { app_net_cache_load(); return s_appNetCache.qrepPort; }
 
-const char *App_DeviceConfigGetQrepHost(void)
+const char *App_DeviceConfigGetQrepDomain(void)
 {
     app_net_cache_load();
-    return s_appNetCache.qrepHost;
+    return s_appNetCache.qrepDomain;
+}
+
+/* [DEVCFG-MGMT] 관제 서버 호스트 — 미설정이면 서비스 도메인 상속. */
+const char *App_DeviceConfigGetMgmtDomain(void)
+{
+    app_net_cache_load();
+    return (s_appNetCache.mgmtDomain[0] != '\0') ? s_appNetCache.mgmtDomain
+                                                 : s_appNetCache.serverDomain;
+}
+
+uint8_t App_DeviceConfigMgmtDomainInherited(void)
+{
+    app_net_cache_load();
+    return (uint8_t)((s_appNetCache.mgmtDomain[0] == '\0') ? APP_TRUE : APP_FALSE);
 }
 
 uint32_t App_DeviceConfigGetMeterBaudOverride(void)
@@ -1433,6 +1454,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     AppStatus_t status;
     size_t len;
     size_t qlen;
+    size_t mlen;
     size_t i;
 
     if (p_in == NULL) { return APP_STATUS_INVALID_PARAM; }
@@ -1452,9 +1474,17 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
 
     /* [DEVCFG-QREP] 품질리포트 호스트도 같은 규칙으로 검증한다.
      * 빈 문자열은 "기본값 사용" 이므로 허용한다. */
-    qlen = strnlen(p_in->qrepHost, APP_DEVCFG_DOMAIN_LEN);
+    qlen = strnlen(p_in->qrepDomain, APP_DEVCFG_DOMAIN_LEN);
     if (qlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { return APP_STATUS_INVALID_PARAM; }
-    if ((qlen != 0u) && (app_net_classify_host(p_in->qrepHost) == 0u))
+    if ((qlen != 0u) && (app_net_classify_host(p_in->qrepDomain) == 0u))
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    /* [DEVCFG-MGMT] 관제 호스트도 같은 규칙. 빈 문자열 = 서비스 도메인 상속. */
+    mlen = strnlen(p_in->mgmtDomain, APP_DEVCFG_DOMAIN_LEN);
+    if (mlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { return APP_STATUS_INVALID_PARAM; }
+    if ((mlen != 0u) && (app_net_classify_host(p_in->mgmtDomain) == 0u))
     {
         return APP_STATUS_INVALID_PARAM;
     }
@@ -1486,10 +1516,16 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     dev.meterBaudLe[3]   = (uint8_t)((p_in->meterBaudOverride >> 24) & 0xFFu);
     dev.netMarker        = APP_DEVCFG_NET_MARKER;
 
-    (void)memset(dev.qrepHost, 0, sizeof(dev.qrepHost));
+    (void)memset(dev.qrepDomain, 0, sizeof(dev.qrepDomain));
     if (qlen != 0u)
     {
-        (void)memcpy(dev.qrepHost, p_in->qrepHost, qlen);
+        (void)memcpy(dev.qrepDomain, p_in->qrepDomain, qlen);
+    }
+
+    (void)memset(dev.mgmtDomain, 0, sizeof(dev.mgmtDomain));
+    if (mlen != 0u)
+    {
+        (void)memcpy(dev.mgmtDomain, p_in->mgmtDomain, mlen);
     }
 
     status = App_DeviceConfigSave(&dev);
@@ -1497,12 +1533,13 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     {
         s_appNetCacheValid = APP_FALSE;
         app_net_cache_load();
-        APP_LOGN("CFG", "[[NetCfg]] %s mode=%s (svc=%u mgmt=%u qrep=%u@%s baud=%lu)",
+        APP_LOGN("CFG", "[[NetCfg]] svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s baud=%lu)",
                  (const char *)dev.serverDomain,
                  (app_net_classify_host((const char *)dev.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)p_in->servicePort, (unsigned)p_in->mgmtPort,
+                 (mlen != 0u) ? p_in->mgmtDomain : "(svc)",
                  (unsigned)p_in->qrepPort,
-                 (qlen != 0u) ? p_in->qrepHost : APP_DEFAULT_QREP_HOST,
+                 (qlen != 0u) ? p_in->qrepDomain : APP_DEFAULT_QREP_DOMAIN,
                  (unsigned long)p_in->meterBaudOverride);
     }
     return status;
@@ -1529,11 +1566,13 @@ void App_DeviceConfigInfo(void)
                  (int)th.preAttachAbortRsrp, (int)th.preAttachAbortRssi);
 
         App_DeviceConfigGetNet(&net);
-        APP_LOGI("CFG", "server: %s mode=%s (svc=%u mgmt=%u qrep=%u@%s) meterBaud=%lu (devcfg[64..175])",
+        APP_LOGI("CFG", "server: svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s) baud=%lu (devcfg[64..223])",
                  net.serverDomain,
                  (app_net_classify_host(net.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)net.servicePort,
-                 (unsigned)net.mgmtPort, (unsigned)net.qrepPort, net.qrepHost,
+                 (unsigned)net.mgmtPort,
+                 (net.mgmtDomain[0] != '\0') ? net.mgmtDomain : "(svc)",
+                 (unsigned)net.qrepPort, net.qrepDomain,
                  (unsigned long)net.meterBaudOverride);
     }
 }

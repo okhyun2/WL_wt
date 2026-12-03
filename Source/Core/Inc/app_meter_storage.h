@@ -140,7 +140,7 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
  * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
  * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
-#define APP_DEVCFG_VERSION                (4u)
+#define APP_DEVCFG_VERSION                (5u)
 
 /* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
 #define APP_DEVCFG_DOMAIN_LEN             (48u)
@@ -169,7 +169,8 @@ typedef struct
 typedef struct
 {
     char     serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* NUL 종료 보장 */
-    char     qrepHost[APP_DEVCFG_DOMAIN_LEN];      /* 품질리포트 전용 호스트 */
+    char     qrepDomain[APP_DEVCFG_DOMAIN_LEN];      /* 품질리포트 전용 호스트 */
+    char     mgmtDomain[APP_DEVCFG_DOMAIN_LEN];    /* 관제 전용 호스트. 빈 값 = 서비스 도메인 상속 */
     uint16_t servicePort;                          /* 0 = 기본 */
     uint16_t mgmtPort;                             /* 0 = 기본 */
     uint16_t qrepPort;                             /* 0 = 기본 */
@@ -185,7 +186,7 @@ typedef union
     /* [DEVCFG-NET 2026-12-03] 64B -> 128B. 앞 64B 는 종전 레이아웃 그대로 두고
      * 64..127 에 서버 주소/포트·계량기 baud·통신 임계값을 배치한다.
      * 슬롯 stride 는 1024/4 = 256B 이므로 128B payload 는 여유 있게 들어간다. */
-    uint8_t raw[176];
+    uint8_t raw[224];
 
     struct
     {
@@ -241,12 +242,17 @@ typedef union
         uint8_t reservedNet[2];        /* [126..127] */
 
         /* ===== [DEVCFG-QREP 2026-12-03] 128..175 : 품질리포트 전용 호스트 ===== */
-        uint8_t qrepHost[APP_DEVCFG_DOMAIN_LEN];      /* [128..175] -> 총 176B */
+        uint8_t qrepDomain[APP_DEVCFG_DOMAIN_LEN];      /* [128..175] */
+
+        /* ===== [DEVCFG-MGMT 2026-12-03] 176..223 : 관제(mgmt) 전용 호스트 =====
+         * 빈 문자열이면 서비스 도메인을 상속한다(관제/서비스가 같은 서버인 기본 구성).
+         * 두 서버를 분리 운영할 때만 값을 채운다. -> 총 224B */
+        uint8_t mgmtDomain[APP_DEVCFG_DOMAIN_LEN];    /* [176..223] */
     };
 } AppDeviceConfig_t;
 
 /* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 176B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 176u) ? 1 : -1];
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 224u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -299,7 +305,14 @@ const char *App_DeviceConfigGetServerDomain(void);
 uint16_t    App_DeviceConfigGetServicePort(void);
 uint16_t    App_DeviceConfigGetMgmtPort(void);
 uint16_t    App_DeviceConfigGetQrepPort(void);
-const char *App_DeviceConfigGetQrepHost(void);
+const char *App_DeviceConfigGetQrepDomain(void);
+
+/* [DEVCFG-MGMT 2026-12-03] 관제(mgmt) 서버 호스트.
+ *  저장값이 비어 있으면 서비스 도메인(App_DeviceConfigGetServerDomain)을 그대로 돌려준다.
+ *  관제/서비스를 같은 서버로 쓰는 장치는 아무 설정도 필요 없다. */
+const char *App_DeviceConfigGetMgmtDomain(void);
+/* 관제 호스트가 서비스 도메인을 상속 중인지(1=상속). PC 툴/로그 표시용. */
+uint8_t     App_DeviceConfigMgmtDomainInherited(void);
 uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).
