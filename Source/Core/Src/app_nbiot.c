@@ -306,8 +306,6 @@ static uint32_t g_appQualityReportLastDays  = 0u;
  * 두 번째 세션에서는 그 방어가 사라져
  * 실측 11-08 wake 에서 QREP 이 seq=8, seq=9 로 2발 나갔다. 전송 성공 시각을 기억해
  * 이 창(ms) 안의 재호출은 조용히 스킵한다. 리셋으로 초기화되는 RAM 전용. */
-#define APP_QUALITY_REPORT_WAKE_DEDUPE_MS   (120000u)
-static uint32_t g_appQualityReportLastSentTick = 0u;
 static AppBc95NetStatus_t g_appBc95AtNetStatus;
 static AppNbiotCarrierContext_t g_appNbiotCarrierContext;
 static uint8_t g_appBc95UsimFatal = APP_FALSE;
@@ -12396,16 +12394,6 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
 
     (void)memset(&sendResult, 0, sizeof(sendResult));
 
-    /* [[QREP-WAKE-DEDUPE]] 같은 wake 재호출 차단(모든 due 판정보다 앞) */
-    if ((g_appQualityReportLastSentTick != 0u) &&
-        ((HAL_GetTick() - g_appQualityReportLastSentTick) < APP_QUALITY_REPORT_WAKE_DEDUPE_MS))
-    {
-        APP_LOGN("NBIOT", "[[QREP]] skip: already sent %lu ms ago in this wake (dedupe=%lu ms)",
-                 (unsigned long)(HAL_GetTick() - g_appQualityReportLastSentTick),
-                 (unsigned long)APP_QUALITY_REPORT_WAKE_DEDUPE_MS);
-        return APP_STATUS_OK;
-    }
-
     if (RTC_GetTime(&now) != APP_STATUS_OK)
     {
         return APP_STATUS_NOT_INITIALIZED;   /* RTC 미확정 -> 판정 보류 */
@@ -12428,7 +12416,37 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     due = bootReport;
     if (due == APP_FALSE)
     {
-        elapsedDays = nowDays - g_appQualityReportLastDays;
+        /* [QREP-DEDUPE-DATEKEY 2026-12-03] 중복 판정을 RTC 날짜키 하나로 통일한다.
+         *
+         * 종전에는 함수 진입부에서 HAL_GetTick() 차이(120000ms)로 "같은 wake 재호출"을
+         * 막았다. 그런데 HAL_GetTick 은 STOP 모드에서 멈추므로 이 값은 경과 시간이 아니라
+         * "깨어 있던 시간" 이다. 실측 12-03 로그: 04:15:50 전송 후 05:15:47(실제 60분)에
+         * "already sent 37887 ms ago" 로 찍혀 1시간을 37초로 계산했다.
+         *
+         * 성공 시 g_appQualityReportLastDays(날짜키)를 갱신하므로 같은 날 재전송은
+         * 아래 elapsedDays == 0 분기가 이미 막는다. 즉 tick dedupe 는 중복이었고,
+         * 시계 근거만 틀렸다. 날짜키로 통일해 판정 근거를 하나로 만든다.
+         * 실패 경로는 LastDays 를 갱신하지 않으므로 다음 세션에서 자동 재시도된다. */
+        if (nowDays < g_appQualityReportLastDays)
+        {
+            /* RTC 역행(부팅 시 LAST_KNOWN 복원 등). nowDays - LastDays 를 그대로 쓰면
+             * unsigned 언더플로로 elapsedDays 가 거대해져 윈도우 밖에서도 즉시 전송된다.
+             * 새 날로 간주해 윈도우 규칙을 그대로 적용한다. */
+            APP_LOGW("NBIOT", "[[QREP]] rtc went back (last_day=%lu now_day=%lu) -> treat as new day",
+                     (unsigned long)g_appQualityReportLastDays, (unsigned long)nowDays);
+            elapsedDays = (uint32_t)APP_QUALITY_REPORT_INTERVAL_DAYS;
+        }
+        else
+        {
+            elapsedDays = nowDays - g_appQualityReportLastDays;
+        }
+        if (elapsedDays == 0u)
+        {
+            APP_LOGN("NBIOT", "[[QREP]] skip: already sent today (day=%lu, %u.%02u %02u:%02u)",
+                     (unsigned long)nowDays, (unsigned)now.year, (unsigned)now.month,
+                     (unsigned)now.hour, (unsigned)now.minute);
+            return APP_STATUS_OK;   /* 같은 날 재전송 차단 */
+        }
         if (elapsedDays < (uint32_t)APP_QUALITY_REPORT_INTERVAL_DAYS)
         {
             return APP_STATUS_OK;   /* 미만료 */
@@ -12475,7 +12493,6 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     {
         g_appQualityReportLastValid = APP_TRUE;
         g_appQualityReportLastDays  = nowDays;
-        g_appQualityReportLastSentTick = HAL_GetTick();
 
         /* [DEVCFG-RSRP 2026-11-30] QREP 전송 시점의 RSRP 를 device config 에 캐시한다.
          * QREP 는 1일 1회이므로 EEPROM write 도 365회/년 수준(내구 100k)으로 안전하다.
@@ -12497,7 +12514,9 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     }
     else
     {
-        APP_LOGW("NBIOT", "[[QREP]] send fail (status=%d, stage=%d, path=udp)",
+        /* LastDays 를 갱신하지 않으므로 다음 세션에서 자동 재시도된다(윈도우 내).
+         * 윈도우를 넘기면 catch-up 규칙(elapsedDays >= INTERVAL + EXTRA)으로 다음 세션에 나간다. */
+        APP_LOGW("NBIOT", "[[QREP]] send fail (status=%d, stage=%d, path=udp) -> retry next session",
                  (int)status, (int)sendResult.lastStage);
     }
     return status;
