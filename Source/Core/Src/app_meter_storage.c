@@ -966,9 +966,18 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
         if (qlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { qlen = (size_t)APP_DEVCFG_DOMAIN_LEN - 1u; }
         (void)memcpy(p_config->qrepDomain, APP_DEFAULT_QREP_DOMAIN, qlen);
     }
- 
-    /* [DEVCFG-MGMT] 비워 두면 서비스 도메인 상속. 한 서버 운영이 기본. */
-    (void)memset(p_config->mgmtDomain, 0, sizeof(p_config->mgmtDomain));
+
+    /* [DEVCFG-MGMT-INDEP 2026-12-03] 관제 서버는 서비스 서버와 **독립** 운영한다.
+     * 종전에는 빈 값이면 서비스 도메인을 상속했으나, 두 서버를 따로 두는 운용이
+     * 확정되어 자기 기본값(APP_DEFAULT_MGMT_DOMAIN)을 저장한다.
+     * 서비스 도메인을 바꿔도 관제 주소는 따라 움직이지 않는다. */
+    {
+        size_t mlen = strlen(APP_DEFAULT_MGMT_DOMAIN);
+
+        if (mlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { mlen = (size_t)APP_DEVCFG_DOMAIN_LEN - 1u; }
+        (void)memset(p_config->mgmtDomain, 0, sizeof(p_config->mgmtDomain));
+        (void)memcpy(p_config->mgmtDomain, APP_DEFAULT_MGMT_DOMAIN, mlen);
+    }
 
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
@@ -1309,9 +1318,15 @@ static void app_net_cache_load(void)
                          strlen(APP_DEFAULT_QREP_DOMAIN));
         }
 
-        /* [DEVCFG-MGMT] 빈 값이면 상속 — 캐시에 빈 값으로 남겨 GetMgmtDomain 이 판단한다. */
+        /* [DEVCFG-MGMT-INDEP] 빈 값이면 서비스 도메인이 아니라 자기 기본값으로 채운다.
+         * (구 슬롯/수동 조작으로 비어 있는 경우의 안전망) */
         (void)memcpy(s_appNetCache.mgmtDomain, dev.mgmtDomain, sizeof(s_appNetCache.mgmtDomain));
         s_appNetCache.mgmtDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
+        if (s_appNetCache.mgmtDomain[0] == '\0')
+        {
+            (void)memcpy(s_appNetCache.mgmtDomain, APP_DEFAULT_MGMT_DOMAIN,
+                         strlen(APP_DEFAULT_MGMT_DOMAIN));
+        }
     }
 
     s_appNetCacheValid = APP_TRUE;
@@ -1344,14 +1359,7 @@ const char *App_DeviceConfigGetQrepDomain(void)
 const char *App_DeviceConfigGetMgmtDomain(void)
 {
     app_net_cache_load();
-    return (s_appNetCache.mgmtDomain[0] != '\0') ? s_appNetCache.mgmtDomain
-                                                 : s_appNetCache.serverDomain;
-}
-
-uint8_t App_DeviceConfigMgmtDomainInherited(void)
-{
-    app_net_cache_load();
-    return (uint8_t)((s_appNetCache.mgmtDomain[0] == '\0') ? APP_TRUE : APP_FALSE);
+    return s_appNetCache.mgmtDomain;   /* [DEVCFG-MGMT-INDEP] 상속 없음 */
 }
 
 uint32_t App_DeviceConfigGetMeterBaudOverride(void)
@@ -1481,7 +1489,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
         return APP_STATUS_INVALID_PARAM;
     }
 
-    /* [DEVCFG-MGMT] 관제 호스트도 같은 규칙. 빈 문자열 = 서비스 도메인 상속. */
+    /* [DEVCFG-MGMT-INDEP] 관제 호스트도 같은 규칙. 빈 문자열은 기본값으로 채운다. */
     mlen = strnlen(p_in->mgmtDomain, APP_DEVCFG_DOMAIN_LEN);
     if (mlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { return APP_STATUS_INVALID_PARAM; }
     if ((mlen != 0u) && (app_net_classify_host(p_in->mgmtDomain) == 0u))
@@ -1537,7 +1545,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
                  (const char *)dev.serverDomain,
                  (app_net_classify_host((const char *)dev.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)p_in->servicePort, (unsigned)p_in->mgmtPort,
-                 (mlen != 0u) ? p_in->mgmtDomain : "(svc)",
+                 (mlen != 0u) ? p_in->mgmtDomain : APP_DEFAULT_MGMT_DOMAIN,
                  (unsigned)p_in->qrepPort,
                  (qlen != 0u) ? p_in->qrepDomain : APP_DEFAULT_QREP_DOMAIN,
                  (unsigned long)p_in->meterBaudOverride);
@@ -1571,7 +1579,7 @@ void App_DeviceConfigInfo(void)
                  (app_net_classify_host(net.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)net.servicePort,
                  (unsigned)net.mgmtPort,
-                 (net.mgmtDomain[0] != '\0') ? net.mgmtDomain : "(svc)",
+                 (net.mgmtDomain[0] != '\0') ? net.mgmtDomain : APP_DEFAULT_MGMT_DOMAIN,
                  (unsigned)net.qrepPort, net.qrepDomain,
                  (unsigned long)net.meterBaudOverride);
     }

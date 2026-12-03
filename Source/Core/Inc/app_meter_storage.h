@@ -307,12 +307,9 @@ uint16_t    App_DeviceConfigGetMgmtPort(void);
 uint16_t    App_DeviceConfigGetQrepPort(void);
 const char *App_DeviceConfigGetQrepDomain(void);
 
-/* [DEVCFG-MGMT 2026-12-03] 관제(mgmt) 서버 호스트.
- *  저장값이 비어 있으면 서비스 도메인(App_DeviceConfigGetServerDomain)을 그대로 돌려준다.
- *  관제/서비스를 같은 서버로 쓰는 장치는 아무 설정도 필요 없다. */
+/* [DEVCFG-MGMT-INDEP 2026-12-03] 관제(mgmt) 서버 호스트 — 서비스 도메인과 **독립**.
+ *  서비스 도메인을 바꿔도 관제 주소는 변하지 않는다. 기본값은 APP_DEFAULT_MGMT_DOMAIN. */
 const char *App_DeviceConfigGetMgmtDomain(void);
-/* 관제 호스트가 서비스 도메인을 상속 중인지(1=상속). PC 툴/로그 표시용. */
-uint8_t     App_DeviceConfigMgmtDomainInherited(void);
 uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).

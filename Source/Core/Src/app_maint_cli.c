@@ -81,7 +81,7 @@ typedef enum
     MCLI_F_MGMT_PORT,           /* [DEVCFG-NET] mgmt UDP 포트 */
     MCLI_F_QREP_PORT,           /* [DEVCFG-NET] 품질리포트 UDP 포트 */
     MCLI_F_QREP_DOMAIN,           /* [DEVCFG-QREP] 품질리포트 전용 호스트 */
-    MCLI_F_MGMT_DOMAIN,         /* [DEVCFG-MGMT] 관제 전용 호스트 (auto=서비스 도메인 상속) */
+    MCLI_F_MGMT_DOMAIN,         /* [DEVCFG-MGMT-INDEP] 관제 전용 호스트 (서비스와 독립) */
     MCLI_F_METER_BAUD,          /* [DEVCFG-NET] 계량기 baud 강제값 (0=자동) */
     MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
@@ -439,10 +439,7 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
 
         case MCLI_F_MGMT_DOMAIN:
-            (void)snprintf(buf, sizeof(buf), "OK %s\r\n",
-                           (App_DeviceConfigMgmtDomainInherited() == APP_TRUE)
-                               ? "auto"
-                               : App_DeviceConfigGetMgmtDomain());
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetMgmtDomain());
             break;
 
         case MCLI_F_SERVICE_PORT:
@@ -640,9 +637,7 @@ static void McliEmitConfig(uint8_t cat)
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "qrep_domain=%s\r\n", net.qrepDomain);
             McliWrite(buf);
-            (void)snprintf(buf, sizeof(buf), "mgmt_domain=%s\r\n",
-                           (App_DeviceConfigMgmtDomainInherited() == APP_TRUE)
-                               ? "auto" : net.mgmtDomain);
+            (void)snprintf(buf, sizeof(buf), "mgmt_domain=%s\r\n", net.mgmtDomain);
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "meter_baud=%lu\r\n", (unsigned long)net.meterBaudOverride);
             McliWrite(buf);
@@ -828,7 +823,8 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         return;
     }
 
-    /* [DEVCFG-MGMT 2026-12-03] 관제 전용 호스트. "auto" 는 서비스 도메인 상속(기본). */
+    /* [DEVCFG-MGMT-INDEP 2026-12-03] 관제 전용 호스트 — 서비스 도메인과 독립.
+     * 편의를 위해 "auto" 는 공장 기본값(APP_DEFAULT_MGMT_DOMAIN)으로 되돌리는 별칭으로 둔다. */
     if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_MGMT_DOMAIN)
     {
         AppDevCfgNet_t net;
@@ -836,7 +832,12 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         App_DeviceConfigGetNet(&net);
         (void)memset(net.mgmtDomain, 0, sizeof(net.mgmtDomain));
 
-        if (strcmp(p_val, "auto") != 0)
+        if (strcmp(p_val, "auto") == 0)
+        {
+            (void)memcpy(net.mgmtDomain, APP_DEFAULT_MGMT_DOMAIN,
+                         strlen(APP_DEFAULT_MGMT_DOMAIN));
+        }
+        else
         {
             if ((strlen(p_val) == 0u) || (strlen(p_val) >= (size_t)APP_DEVCFG_DOMAIN_LEN))
             {
