@@ -69,6 +69,7 @@ typedef enum
     MCLI_F_NIGHT_START,
     MCLI_F_NIGHT_END,
     MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
+    MCLI_F_METER_KIND,          /* [METER-KIND] 지원 계량기 종류 (0=meter, 1=sc1xx) */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
@@ -91,6 +92,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "reporting_h",      1u, MCLI_F_REPORTING_H      },
     { "spread_h",         1u, MCLI_F_SPREAD_H         },
     { "serial_no",        1u, MCLI_F_SERIAL_NO        },
+    { "meter_kind",       1u, MCLI_F_METER_KIND        },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED      },
     { "night_only",       1u, MCLI_F_NIGHT_ONLY       },
     { "night_start",      1u, MCLI_F_NIGHT_START      },
@@ -139,7 +141,7 @@ static void McliUartClose(void)
     (void)HAL_UART_AbortReceive(APP_UART_METER_HANDLE);
     (void)HAL_UART_DeInit(APP_UART_METER_HANDLE);
 
-    APP_UART_METER_HANDLE->Init.BaudRate     = APP_METER_BAUDRATE;
+    APP_UART_METER_HANDLE->Init.BaudRate     = APP_METER_BAUDRATE_FOR_KIND(App_DeviceConfigGetMeterKind());
     APP_UART_METER_HANDLE->Init.WordLength   = UART_WORDLENGTH_8B;
     APP_UART_METER_HANDLE->Init.StopBits     = UART_STOPBITS_1;
     APP_UART_METER_HANDLE->Init.Parity       = UART_PARITY_NONE;
@@ -336,6 +338,11 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightEndHour);
             break;
 
+        case MCLI_F_METER_KIND:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n",
+                           App_DeviceConfigMeterKindName(dev.meterKind));
+            break;
+
         case MCLI_F_BATT_MV:
             if (Battery_ReadVoltage_mV(&mv, &vdda) == HAL_OK)
             {
@@ -523,6 +530,42 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         else
         {
             McliWrite("ERR 3 bad_value\r\n");
+        }
+        return;
+    }
+
+    /* [METER-KIND 2026-12-03] 숫자(0/1)와 이름(meter/normal, sc1xx/sc1xxx) 모두 허용. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_METER_KIND)
+    {
+        uint8_t kind;
+        uint32_t tv = 0u;
+
+        if ((strcmp(p_val, "meter") == 0) || (strcmp(p_val, "normal") == 0))
+        {
+            kind = (uint8_t)APP_METER_KIND_NORMAL;
+        }
+        else if ((strcmp(p_val, "sc1xx") == 0) || (strcmp(p_val, "sc1xxx") == 0))
+        {
+            kind = (uint8_t)APP_METER_KIND_SC1XXX;
+        }
+        else if ((McliParseU32(p_val, &tv) != 0u) && (tv <= 1u))
+        {
+            kind = (uint8_t)tv;
+        }
+        else
+        {
+            McliWrite("ERR 3 bad_value\r\n"); return;
+        }
+
+        if (App_DeviceConfigSetMeterKind(kind) == APP_STATUS_OK)
+        {
+            McliWrite("OK\r\n");
+            APP_LOGN("MCLI", "[MeterKind] set %s -> next meter probe applies",
+                     App_DeviceConfigMeterKindName(kind));
+        }
+        else
+        {
+            McliWrite("ERR 9 save\r\n");
         }
         return;
     }

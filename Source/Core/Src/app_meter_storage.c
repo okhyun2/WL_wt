@@ -919,6 +919,7 @@ static AppConfigSlotRegion_t g_appDeviceConfigRegion =
 
 void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
 {
+    p_config->meterKind = (uint8_t)APP_METER_KIND_NORMAL;   /* [METER-KIND] 기본 = meter */
     if (p_config == NULL) { return; }
 
     (void)memset(p_config, 0, sizeof(*p_config));
@@ -1315,6 +1316,61 @@ AppStatus_t App_DeviceConfigGetCachedRsrp(int16_t *p_rsrpDbm, uint32_t *p_dayKey
         *p_dayKey = (uint32_t)dev.app.rsrpDayKey;
     }
     return APP_STATUS_OK;
+}
+
+/* ============================================================
+ *  [METER-KIND 2026-12-03] 지원 계량기 종류 (런타임 선택/저장)
+ * ============================================================ */
+#define APP_METER_KIND_CACHE_INVALID   (0xFFu)
+
+static uint8_t s_appMeterKindCache = APP_METER_KIND_CACHE_INVALID;
+
+const char *App_DeviceConfigMeterKindName(uint8_t kind)
+{
+    return (kind == (uint8_t)APP_METER_KIND_SC1XXX) ? "sc1xx" : "meter";
+}
+
+uint8_t App_DeviceConfigGetMeterKind(void)
+{
+    AppDeviceConfig_t dev;
+
+    if (s_appMeterKindCache == APP_METER_KIND_CACHE_INVALID)
+    {
+        s_appMeterKindCache = (uint8_t)APP_METER_KIND_NORMAL;   /* 기본값 */
+        (void)memset(&dev, 0, sizeof(dev));
+        if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
+            (dev.meterKind <= (uint8_t)APP_METER_KIND_SC1XXX))
+        {
+            s_appMeterKindCache = dev.meterKind;
+        }
+    }
+    return s_appMeterKindCache;
+}
+
+AppStatus_t App_DeviceConfigSetMeterKind(uint8_t kind)
+{
+    AppDeviceConfig_t dev;
+    AppStatus_t status;
+
+    if (kind > (uint8_t)APP_METER_KIND_SC1XXX)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    status = App_DeviceConfigLoad(&dev);
+    if (status != APP_STATUS_OK)
+    {
+        /* 슬롯이 없으면 기본값으로 시작해 새로 저장한다. */
+        App_DeviceConfigSetDefaults(&dev);
+    }
+    dev.meterKind = kind;
+    status = App_DeviceConfigSave(&dev);
+    if (status == APP_STATUS_OK)
+    {
+        s_appMeterKindCache = kind;
+    }
+    return status;
 }
 
 void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)

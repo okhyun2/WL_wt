@@ -112,14 +112,21 @@ static uint8_t App_FsmTxScheduleBypassDebugGuards(void)
 #endif
 }
 
-#if defined(SUPPORT_METER_NORMAL)
-#define APP_FSM_BOOT_METER_SRC_TYPE   APP_METER_STORAGE_SRC_DIGITAL_UART
-#define APP_FSM_BOOT_METER_TYPE       APP_METER_STORAGE_METER_TYPE_DIGITAL_UART
-#elif defined(SUPPORT_METER_SC1xxx)
-#define APP_FSM_BOOT_METER_SRC_TYPE   APP_METER_STORAGE_SRC_SC1XXX
-#define APP_FSM_BOOT_METER_TYPE       APP_METER_STORAGE_METER_TYPE_SC1XXX
-#endif
+/* [METER-KIND 2026-12-03] 저장된 계량기 종류에 따른 저장 레코드 타입. */
+static uint8_t App_FsmBootMeterSrcType(void)
+{
+    return (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+           ? (uint8_t)APP_METER_STORAGE_SRC_SC1XXX
+           : (uint8_t)APP_METER_STORAGE_SRC_DIGITAL_UART;
+}
 
+static uint8_t App_FsmBootMeterType(void)
+{
+    return (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+           ? (uint8_t)APP_METER_STORAGE_METER_TYPE_SC1XXX
+           : (uint8_t)APP_METER_STORAGE_METER_TYPE_DIGITAL_UART;
+}
+ 
 #define APP_FSM_TX_SERVICE_SLOT_OFFSET_MS     (3u * 60000u)
 #define APP_FSM_TX_MGMT_SLOT_OFFSET_MS        (8u * 60000u)
 #define APP_FSM_TX_METER_PROXIMITY_GUARD_MS   (2u * 60000u)
@@ -273,9 +280,32 @@ static void App_FsmNfcWakeupCallback(NFC_WakeupEvent_t event)
     APP_LOGD("FSM", "trace nfc wake cb event=%s", App_FsmNfcGetWakeEventName(event));
 }
 
+/* [METER-KIND 2026-12-03] 저장된 계량기 종류에 맞춰 UART baud 를 적용한다.
+ *  NORMAL(기본)이면 현재 baud 와 같으므로 아무 것도 하지 않는다(기존 동작 불변). */
+static AppStatus_t App_FsmMeterApplyKindBaud(void)
+{
+    uint32_t want = (uint32_t)APP_METER_BAUDRATE_FOR_KIND(App_DeviceConfigGetMeterKind());
+
+    if ((uint32_t)APP_UART_METER_HANDLE->Init.BaudRate == want)
+    {
+        return APP_STATUS_OK;
+    }
+
+    APP_UART_METER_HANDLE->Init.BaudRate = want;
+    if (HAL_UART_Init(APP_UART_METER_HANDLE) != HAL_OK)
+    {
+        APP_LOGW("FSM", "[[MeterKind]] meter uart baud %lu init failed", (unsigned long)want);
+        return APP_STATUS_UART_TIMEOUT;
+    }
+    APP_LOGN("FSM", "[[MeterKind]] meter uart baud -> %lu (%s)", (unsigned long)want,
+             App_DeviceConfigMeterKindName(App_DeviceConfigGetMeterKind()));
+    return APP_STATUS_OK;
+}
+
 static AppStatus_t App_FsmMeterReinitUart(uint32_t settleDelayMs)
 {
     APP_RETURN_IF_FALSE(APP_UART_METER_HANDLE->Instance == USART2, APP_STATUS_HW_HANDLE_INVALID);
+    (void)App_FsmMeterApplyKindBaud();
 
     App_GpioLpRestoreMeterUartPins();
 
@@ -361,14 +391,84 @@ static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag)
 
 static AppStatus_t App_FsmMeterProbeAndStore(void)
 {
-#if defined(SUPPORT_METER_NORMAL)
+    /* [METER-KIND] 런타임 분기: 저장값이 SC1XXX 이면 아래 블록 수행 */
+    if (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+    {
+    uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
+    uint8_t storageEnabledPrev;
+    AppStatus_t status;
+    uint32_t elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[MeterWake]]");
+
+    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter probe start (since NBIOT power-off done=%lu ms)",
+             (unsigned long)elapsedSincePowerOffDoneMs);
+
+    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+    HAL_Delay(125u);
+    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+    HAL_Delay(125u);
+    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+    HAL_Delay(125u);
+    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+    HAL_Delay(125u);
+    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+    HAL_Delay(300u);
+ 
+    status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
+    if (status != APP_STATUS_OK)
+    {
+        APP_LOGW("FSM", "[[MeterWake]] uart reinit failed status=%ld -> store placeholder record",
+                 (long)status);
+        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        return status;
+    }
+
+    status = App_FsmMeterReceiveBlocking(meterReply,
+                                         APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
+                                         APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
+
+    HAL_Delay(100u);
+    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+    if (status != APP_STATUS_OK)
+    {
+        APP_LOGW("FSM", "[[MeterWake]] uart rx failed/timeout status=%ld -> store placeholder record",
+                 (long)status);
+        /* [DIAG-BITS] TX0_MON 판독: 단선(HIGH 정적)=bit12, 불량(ACTIVE)=bit13 */
+        if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
+        {
+            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
+        }
+        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        return status;
+    }
+
+    App_LogHexDump(APP_LOG_LEVEL_DEBUG,
+                   "FSM",
+                   (const uint8_t *)meterReply,
+                   APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+
+    storageEnabledPrev = App_MeterIsStorageEnabled();
+    App_MeterSetStorageEnabled(APP_TRUE);
+    status = App_MeterSC1xxxProcessReceivedData((const uint8_t *)meterReply,
+                                                APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+    App_MeterSetStorageEnabled(storageEnabledPrev);
+    if (status != APP_STATUS_OK)
+    {
+        APP_LOGW("FSM", "[[MeterWake]] process received data reported status=%ld", (long)status);
+        return status;
+    }
+
+    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter record stored");
+    return APP_STATUS_OK;
+    }
     static const uint8_t meterWakeFrame[] = { 0x10, 0x5B, 0x01, 0x5C, 0x16 };
     uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
     uint8_t storageEnabledPrev;
     AppStatus_t status;
     uint32_t elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[MeterWake]]");
+
     APP_LOGN("FSM", "[[MeterWake]] scheduled meter probe start (since NBIOT power-off done=%lu ms)",
              (unsigned long)elapsedSincePowerOffDoneMs);
+
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
     HAL_Delay(100u);
 
@@ -378,7 +478,7 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
         APP_LOGW("FSM", "[[MeterWake]] uart reinit failed status=%ld -> store placeholder record",
                  (long)status);
-        (void)App_MeterStorePlaceholderRecord(APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
         /* FSM 사이클은 계속 진행하되, 자가진단/컴포넌트 상태에는 실제 실패
          * 원인을 전달해야 하므로 성공으로 덮어쓰지 않는다. */
         return status;
@@ -391,7 +491,7 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
     {
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
         APP_LOGW("FSM", "[[MeterWake]] uart tx failed -> store placeholder record");
-        (void)App_MeterStorePlaceholderRecord(APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
         return APP_STATUS_UART_TX_FAILED;
     }
 
@@ -410,7 +510,7 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
         {
             App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
         }
-        (void)App_MeterStorePlaceholderRecord(APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
         return status;
     }
 
@@ -436,74 +536,6 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
 
     APP_LOGN("FSM", "[[MeterWake]] scheduled meter record stored");
     return APP_STATUS_OK;
-#elif defined(SUPPORT_METER_SC1xxx)
-    uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
-    uint8_t storageEnabledPrev;
-    AppStatus_t status;
-    uint32_t elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[MeterWake]]");
-
-    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter probe start (since NBIOT power-off done=%lu ms)",
-             (unsigned long)elapsedSincePowerOffDoneMs);
-
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(300u);
-
-    status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] uart reinit failed status=%ld -> store placeholder record",
-                 (long)status);
-        (void)App_MeterStorePlaceholderRecord(APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
-        return status;
-    }
-
-    status = App_FsmMeterReceiveBlocking(meterReply,
-                                         APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
-                                         APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
-    HAL_Delay(100u);
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] uart rx failed/timeout status=%ld -> store placeholder record",
-                 (long)status);
-        /* [DIAG-BITS] TX0_MON 판독: 단선(HIGH 정적)=bit12, 불량(ACTIVE)=bit13 */
-        if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
-        {
-            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
-        }
-        (void)App_MeterStorePlaceholderRecord(APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
-        return status;
-    }
-
-    App_LogHexDump(APP_LOG_LEVEL_DEBUG,
-                   "FSM",
-                   (const uint8_t *)meterReply,
-                   APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
-
-    storageEnabledPrev = App_MeterIsStorageEnabled();
-    App_MeterSetStorageEnabled(APP_TRUE);
-    status = App_MeterSC1xxxProcessReceivedData((const uint8_t *)meterReply,
-                                                APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
-    App_MeterSetStorageEnabled(storageEnabledPrev);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] process received data reported status=%ld", (long)status);
-        return status;
-    }
-
-    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter record stored");
-    return APP_STATUS_OK;
-#else
-    return APP_STATUS_INVALID_PARAM;
-#endif
 }
 
 /* [[PROBE-TAG]] 로그 태그를 호출자가 지정한다.
@@ -516,8 +548,75 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
 AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                                      AppMeterStorageRecord_t *p_liveRecord)
 {
-#if defined(SUPPORT_METER_NORMAL)
-    static const uint8_t meterWakeFrame[] = { 0x10, 0x5B, 0x01, 0x5C, 0x16 };
+    /* [METER-KIND] 런타임 분기: 저장값이 SC1XXX 이면 아래 블록 수행 */
+    if (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+    {
+        uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
+        AppStatus_t status;
+        uint32_t elapsedSincePowerOffDoneMs;
+
+        const char *p_tag;
+        APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
+        p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
+        elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
+        APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
+                 (unsigned long)elapsedSincePowerOffDoneMs);
+
+        App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(300u);
+
+        status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
+                     (long)status);
+            return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        }
+
+        status = App_FsmMeterReceiveBlocking(meterReply,
+                                             APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
+                                             APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
+
+        HAL_Delay(100u);
+        App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
+                     (long)status);
+            /* [DIAG-BITS] TX0_MON 판독 결과 저장 */
+            if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
+            {
+                App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
+            }
+            return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        }
+
+        App_LogHexDump(APP_LOG_LEVEL_DEBUG,
+                       "FSM",
+                       (const uint8_t *)meterReply,
+                       APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+
+        status = App_MeterSC1xxxBuildLiveRecordFromReceivedData((const uint8_t *)meterReply,
+                                                                APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
+                                                                p_liveRecord);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "%s build live record failed status=%ld -> build placeholder live record", p_tag,
+                     (long)status);
+            return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        }
+        APP_LOGN("FSM", "%s first SC1xxx meter record prepared for service+mgmt send (not stored)", p_tag);
+        return APP_STATUS_OK;
+    }
+    static const uint8_t meterWakeFrame[] = {0x10, 0x5B, 0x01, 0x5C, 0x16};
     uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
     AppStatus_t status;
     uint32_t elapsedSincePowerOffDoneMs;
@@ -538,7 +637,7 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
         APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
     }
 
     if (HAL_UART_Transmit(APP_UART_METER_HANDLE,
@@ -548,13 +647,12 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     {
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
         APP_LOGW("FSM", "%s uart tx failed -> build placeholder live record", p_tag);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
     }
 
     status = App_FsmMeterReceiveBlocking(meterReply,
                                          APP_SELFTEST_UART_METER_NORMAL_EXPECTED_RX_MIN_LEN,
                                          APP_SELFTEST_UART_REPLY_METER_NORMAL_TIMEOUT_MS);
-
     HAL_Delay(100u);
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
     if (status != APP_STATUS_OK)
@@ -564,9 +662,9 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
         /* [DIAG-BITS] TX0_MON 판독 결과 저장 */
         if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
         {
-            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
+            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
         }
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
     }
 
     App_LogHexDump(APP_LOG_LEVEL_DEBUG,
@@ -581,82 +679,10 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     {
         APP_LOGW("FSM", "%s build live record failed status=%ld -> build placeholder live record", p_tag,
                  (long)status);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
+        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
     }
     APP_LOGN("FSM", "%s first meter record prepared for service+mgmt send (not stored)", p_tag);
     return APP_STATUS_OK;
-#elif defined(SUPPORT_METER_SC1xxx)
-    uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
-    AppStatus_t status;
-    uint32_t elapsedSincePowerOffDoneMs;
-
-    const char *p_tag;
-    APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
-    p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
-    elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
-    APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
-             (unsigned long)elapsedSincePowerOffDoneMs);
-
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(300u);
-
-    status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
-                 (long)status);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
-    }
-
-    status = App_FsmMeterReceiveBlocking(meterReply,
-                                         APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
-                                         APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
-    HAL_Delay(100u);
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
-                 (long)status);
-        /* [DIAG-BITS] TX0_MON 판독 결과 저장 */
-        if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
-        {
-            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
-        }
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
-    }
-
-    App_LogHexDump(APP_LOG_LEVEL_DEBUG,
-                   "FSM",
-                   (const uint8_t *)meterReply,
-                   APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
-
-    status = App_MeterSC1xxxBuildLiveRecordFromReceivedData((const uint8_t *)meterReply,
-                                                            APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
-                                                            p_liveRecord);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "%s build live record failed status=%ld -> build placeholder live record", p_tag,
-                 (long)status);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, APP_FSM_BOOT_METER_SRC_TYPE, APP_FSM_BOOT_METER_TYPE);
-    }
-    APP_LOGN("FSM", "%s first SC1xxx meter record prepared for service+mgmt send (not stored)", p_tag);
-    return APP_STATUS_OK;
-#else
-    const char *p_tag;
-    APP_RETURN_IF_FALSE(p_liveRecord != NULL, APP_STATUS_INVALID_PARAM);
-    p_tag = (p_logTag != NULL) ? p_logTag : "[[BootLiveTx]]";
-    return App_MeterBuildPlaceholderRecord(p_liveRecord,
-                                            APP_METER_STORAGE_SRC_DIGITAL_UART,
-                                            APP_METER_STORAGE_METER_TYPE_DIGITAL_UART);
-#endif
 }
 
 static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
@@ -730,7 +756,6 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
         (void)App_NBIoTServicePlatformWakeTrack(deleteOnServiceTx);
     }
 
-
     return APP_STATUS_OK;
 }
 
@@ -790,10 +815,10 @@ AppStatus_t App_NfcInit(void)
     return APP_STATUS_OK;
 }
 
-#define APP_FSM_NFC_PT_WAIT_TIMEOUT_MS     300U
-#define APP_FSM_NFC_PT_WAIT_POLL_MS        10U
-#define APP_FSM_NFC_PT_READ_TIMEOUT_MS     300U
-#define APP_FSM_NFC_PT_READ_POLL_MS        10U
+#define APP_FSM_NFC_PT_WAIT_TIMEOUT_MS 300U
+#define APP_FSM_NFC_PT_WAIT_POLL_MS 10U
+#define APP_FSM_NFC_PT_READ_TIMEOUT_MS 300U
+#define APP_FSM_NFC_PT_READ_POLL_MS 10U
 
 static AppStatus_t App_FsmNfcWaitPtRxReady(uint8_t *p_status0,
                                            uint8_t *p_status1)
@@ -846,15 +871,21 @@ static AppStatus_t App_FsmNfcWaitPtRxReady(uint8_t *p_status0,
         }
 
         APP_LOGD("FSM", "trace nfc pt wait: status0=0x%02X status1=0x%02X loop=%lu elapsed=%lums",
-                  (unsigned int)status0,
+                 (unsigned int)status0,
                  (unsigned int)status1,
                  (unsigned long)loopCount,
                  (unsigned long)(HAL_GetTick() - startTick));
 
         if ((status0 & NFC_STATUS0_SYNCH_BLOCK_WRITE) != 0U)
         {
-            if (p_status0 != NULL) { *p_status0 = status0; }
-            if (p_status1 != NULL) { *p_status1 = status1; }
+            if (p_status0 != NULL)
+            {
+                *p_status0 = status0;
+            }
+            if (p_status1 != NULL)
+            {
+                *p_status1 = status1;
+            }
 
             APP_LOGD("FSM", "trace nfc pt ready: sync-write observed status0=0x%02X status1=0x%02X elapsed=%lums loops=%lu fail0=%lu fail1=%lu field=%u vcc=%u i2c_locked=%u",
                      (unsigned int)status0,
@@ -869,18 +900,24 @@ static AppStatus_t App_FsmNfcWaitPtRxReady(uint8_t *p_status0,
 
             /* clear */
             NFC_NTP53321_WriteSessionReg(&g_nfcTagHandle,
-                                          NFC_SESSION_STATUS_ADDR,
-                                          0U,
-                                          0x18,
-                                          0x00);
+                                         NFC_SESSION_STATUS_ADDR,
+                                         0U,
+                                         0x18,
+                                         0x00);
             return APP_STATUS_OK;
         }
 
         HAL_Delay(APP_FSM_NFC_PT_WAIT_POLL_MS);
     } while ((HAL_GetTick() - startTick) < APP_FSM_NFC_PT_WAIT_TIMEOUT_MS);
 
-    if (p_status0 != NULL) { *p_status0 = status0; }
-    if (p_status1 != NULL) { *p_status1 = status1; }
+    if (p_status0 != NULL)
+    {
+        *p_status0 = status0;
+    }
+    if (p_status1 != NULL)
+    {
+        *p_status1 = status1;
+    }
 
     APP_LOGD("FSM", "trace nfc pt wait timeout: status0=0x%02X status1=0x%02X elapsed=%lums loops=%lu fail0=%lu fail1=%lu field=%u vcc=%u sync_wr=%u sync_rd=%u vcc_boot=%u nfc_boot=%u i2c_locked=%u",
              (unsigned int)status0,
@@ -930,7 +967,7 @@ static AppStatus_t App_FsmNfcWriteIndicateResponse(uint8_t prefix, uint8_t addr,
 
 static AppStatus_t App_FsmNfcHandlePingRequest(uint16_t startBlock, uint8_t blockLen)
 {
-    static const uint8_t kPingResponse[4] = { NFC_PING_RESP_PREFIX, 0x00u, 0x00u, 0x00u };
+    static const uint8_t kPingResponse[4] = {NFC_PING_RESP_PREFIX, 0x00u, 0x00u, 0x00u};
     const uint8_t responseBlockLen = 1u;
     AppStatus_t ackStatus;
     NFC_Result_t ret;
@@ -1143,7 +1180,7 @@ static AppStatus_t App_FsmNfcHandleIndicatedCommand(AppNfcSeoulProcessResult_t *
         if ((raw[0] == NFC_APP_CTRL_CMD_CLASS) &&
             ((raw[1] == NFC_APP_CTRL_GROUP_NB_CONTROL) ||
              (raw[1] == NFC_APP_CTRL_GROUP_DIAGNOSIS) ||
-             (raw[1] == NFC_APP_CTRL_GROUP_PARAMETER) ))
+             (raw[1] == NFC_APP_CTRL_GROUP_PARAMETER)))
         {
             NFC_CMD_Result_t cmdStatus;
 
@@ -1178,22 +1215,21 @@ static AppStatus_t App_FsmNfcHandleIndicatedCommand(AppNfcSeoulProcessResult_t *
     return APP_STATUS_OK;
 }
 
-
 static uint8_t App_FsmNfcIsNonFatalCmdResult(NFC_CMD_Result_t cmdStatus)
 {
     switch (cmdStatus)
     {
-        case NFC_CMD_RESULT_OK:
-        case NFC_CMD_RESULT_FAIL:
-        case NFC_CMD_RESULT_NOT_AUTH:
-        case NFC_CMD_RESULT_INVALID_CMD:
-        case NFC_CMD_RESULT_INVALID_LEN:
-        case NFC_CMD_RESULT_INVALID_MAGIC:
-        case NFC_CMD_RESULT_NO_PERM:
-        case NFC_CMD_RESULT_INVALID_PARAM:
-            return APP_TRUE;
-        default:
-            return APP_FALSE;
+    case NFC_CMD_RESULT_OK:
+    case NFC_CMD_RESULT_FAIL:
+    case NFC_CMD_RESULT_NOT_AUTH:
+    case NFC_CMD_RESULT_INVALID_CMD:
+    case NFC_CMD_RESULT_INVALID_LEN:
+    case NFC_CMD_RESULT_INVALID_MAGIC:
+    case NFC_CMD_RESULT_NO_PERM:
+    case NFC_CMD_RESULT_INVALID_PARAM:
+        return APP_TRUE;
+    default:
+        return APP_FALSE;
     }
 }
 
@@ -1235,25 +1271,37 @@ static AppStatus_t App_FsmNfcWaitPtReadAck(uint8_t *p_status0,
 
         if ((status0 & NFC_STATUS0_SYNCH_BLOCK_READ) != 0U)
         {
-            if (p_status0 != NULL) { *p_status0 = status0; }
-            if (p_status1 != NULL) { *p_status1 = status1; }
+            if (p_status0 != NULL)
+            {
+                *p_status0 = status0;
+            }
+            if (p_status1 != NULL)
+            {
+                *p_status1 = status1;
+            }
             APP_LOGD("FSM", "trace nfc pt ack: sync-read observed status0=0x%02X",
                      (unsigned int)status0);
 
             /* clear */
             NFC_NTP53321_WriteSessionReg(&g_nfcTagHandle,
-                                          NFC_SESSION_STATUS_ADDR,
-                                          0U,
-                                          0x18,
-                                          0x00);
+                                         NFC_SESSION_STATUS_ADDR,
+                                         0U,
+                                         0x18,
+                                         0x00);
             return APP_STATUS_OK;
         }
 
         HAL_Delay(APP_FSM_NFC_PT_READ_POLL_MS);
     } while ((HAL_GetTick() - startTick) < APP_FSM_NFC_PT_READ_TIMEOUT_MS);
 
-    if (p_status0 != NULL) { *p_status0 = status0; }
-    if (p_status1 != NULL) { *p_status1 = status1; }
+    if (p_status0 != NULL)
+    {
+        *p_status0 = status0;
+    }
+    if (p_status1 != NULL)
+    {
+        *p_status1 = status1;
+    }
 
     APP_LOGW("FSM", "trace nfc pt ack timeout: status0=0x%02X status1=0x%02X",
              (unsigned int)status0,
@@ -1345,7 +1393,7 @@ static AppStatus_t App_FsmNfcProcessWakeEvent(void)
     {
         g_appFsmNfcBusyReplyPending = APP_TRUE;
         g_appFsmNfcAwakeBusyOneShot = APP_TRUE;
-        App_NfcSeoulBusyLiteSet(APP_TRUE);   /* 응답은 하되 스냅샷/프로브 생략 */
+        App_NfcSeoulBusyLiteSet(APP_TRUE); /* 응답은 하되 스냅샷/프로브 생략 */
         APP_LOGI("FSM", "trace nfc awake-origin tag -> busy lite reply session (1 frame, no NBIoT)");
     }
 
@@ -1459,7 +1507,7 @@ void App_FsmNfcEdIrqHandler(void)
     }
 
     g_nfcIrqPending = APP_TRUE;
-    g_nfcWakeEvent = NFC_WAKEUP_EVENT_ED_PIN;   /* backup latch */
+    g_nfcWakeEvent = NFC_WAKEUP_EVENT_ED_PIN; /* backup latch */
     g_appFsmNfcStopOriginPending = startedFromStop;
     g_appFsmNfcDropAwakeTagPending = (startedFromStop == APP_TRUE) ? APP_FALSE : APP_TRUE;
 
@@ -1508,11 +1556,16 @@ static const char *App_FsmGetDecisionNameInternal(AppFsmDecision_t decision)
 {
     switch (decision)
     {
-        case APP_FSM_DECISION_BOOT:         return "BOOT";
-        case APP_FSM_DECISION_RUN_ACTIVE:   return "RUN_ACTIVE";
-        case APP_FSM_DECISION_ALLOW_IDLE:   return "ALLOW_IDLE";
-        case APP_FSM_DECISION_REQUIRE_SAFE: return "REQUIRE_SAFE";
-        default:                            return "UNKNOWN";
+    case APP_FSM_DECISION_BOOT:
+        return "BOOT";
+    case APP_FSM_DECISION_RUN_ACTIVE:
+        return "RUN_ACTIVE";
+    case APP_FSM_DECISION_ALLOW_IDLE:
+        return "ALLOW_IDLE";
+    case APP_FSM_DECISION_REQUIRE_SAFE:
+        return "REQUIRE_SAFE";
+    default:
+        return "UNKNOWN";
     }
 }
 
@@ -1520,10 +1573,14 @@ static const char *App_FsmNfcGetWakeEventName(NFC_WakeupEvent_t event)
 {
     switch (event)
     {
-        case NFC_WAKEUP_EVENT_ED_PIN:  return "ED_PIN";
-        case NFC_WAKEUP_EVENT_RTC:     return "RTC";
-        case NFC_WAKEUP_EVENT_UNKNOWN: return "UNKNOWN";
-        default:                       return "UNSPEC";
+    case NFC_WAKEUP_EVENT_ED_PIN:
+        return "ED_PIN";
+    case NFC_WAKEUP_EVENT_RTC:
+        return "RTC";
+    case NFC_WAKEUP_EVENT_UNKNOWN:
+        return "UNKNOWN";
+    default:
+        return "UNSPEC";
     }
 }
 
@@ -1531,12 +1588,18 @@ static const char *App_FsmNfcGetDriverStateName(NFC_DriverState_t state)
 {
     switch (state)
     {
-        case NFC_STATE_UNINITIALIZED: return "UNINITIALIZED";
-        case NFC_STATE_IDLE:          return "IDLE";
-        case NFC_STATE_ACTIVE:        return "ACTIVE";
-        case NFC_STATE_STOP:          return "STOP";
-        case NFC_STATE_ERROR:         return "ERROR";
-        default:                      return "UNKNOWN";
+    case NFC_STATE_UNINITIALIZED:
+        return "UNINITIALIZED";
+    case NFC_STATE_IDLE:
+        return "IDLE";
+    case NFC_STATE_ACTIVE:
+        return "ACTIVE";
+    case NFC_STATE_STOP:
+        return "STOP";
+    case NFC_STATE_ERROR:
+        return "ERROR";
+    default:
+        return "UNKNOWN";
     }
 }
 
@@ -1544,13 +1607,20 @@ static const char *App_FsmNfcGetAuthStateName(NFC_AUTH_State_t state)
 {
     switch (state)
     {
-        case NFC_AUTH_STATE_IDLE:          return "IDLE";
-        case NFC_AUTH_STATE_CONNECTING:    return "CONNECTING";
-        case NFC_AUTH_STATE_CHALLENGING:   return "CHALLENGING";
-        case NFC_AUTH_STATE_VERIFYING:     return "VERIFYING";
-        case NFC_AUTH_STATE_AUTHENTICATED: return "AUTHENTICATED";
-        case NFC_AUTH_STATE_FAILED:        return "FAILED";
-        default:                           return "UNKNOWN";
+    case NFC_AUTH_STATE_IDLE:
+        return "IDLE";
+    case NFC_AUTH_STATE_CONNECTING:
+        return "CONNECTING";
+    case NFC_AUTH_STATE_CHALLENGING:
+        return "CHALLENGING";
+    case NFC_AUTH_STATE_VERIFYING:
+        return "VERIFYING";
+    case NFC_AUTH_STATE_AUTHENTICATED:
+        return "AUTHENTICATED";
+    case NFC_AUTH_STATE_FAILED:
+        return "FAILED";
+    default:
+        return "UNKNOWN";
     }
 }
 
@@ -1558,51 +1628,51 @@ static uint8_t App_FsmIsValidState(uint8_t state)
 {
     switch (state)
     {
-        case APP_FSM_STATE_INIT:
-        case APP_FSM_STATE_BOOT:
-        case APP_FSM_STATE_IDLE:
-        case APP_FSM_STATE_DEBUG_POLL:
-        case APP_FSM_STATE_HOUSEKEEPING_INIT:
-        case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
-        case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
-        case APP_FSM_STATE_POWER_INIT:
-        case APP_FSM_STATE_POWER_WAIT_REQUEST:
-        case APP_FSM_STATE_METER_INIT:
-        case APP_FSM_STATE_METER_WAIT_TRIGGER:
-        case APP_FSM_STATE_METER_SEND_REQUEST:
-        case APP_FSM_STATE_METER_PARSE_REPLY:
-        case APP_FSM_STATE_NFC_INIT:
-        case APP_FSM_STATE_NFC_WAIT_EVENT:
-        case APP_FSM_STATE_NFC_EXCHANGE:
-        case APP_FSM_STATE_NFC_RELEASE:
-        case APP_FSM_STATE_AUX_INIT:
-        case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
-        case APP_FSM_STATE_AUX_READ_RESULT:
-        case APP_FSM_STATE_NBIOT_INIT:
-        case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
-        case APP_FSM_STATE_NBIOT_POWER_ON:
-        case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
-        case APP_FSM_STATE_SERVER_INIT:
-        case APP_FSM_STATE_SERVER_PREPARE_PACKET:
-        case APP_FSM_STATE_SERVER_REQUEST_SEND:
-        case APP_FSM_STATE_RTC_INIT:
-        case APP_FSM_STATE_RTC_WAKE_SERVICE:
-        case APP_FSM_STATE_RTC_APPLY_SYNC:
-        case APP_FSM_STATE_RTC_READY:
-        case APP_FSM_STATE_LPTIM_INIT:
-        case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
-        case APP_FSM_STATE_LPTIM_APPLY_SYNC:
-        case APP_FSM_STATE_LPTIM_READY:
-        case APP_FSM_STATE_WATCHDOG_INIT:
-        case APP_FSM_STATE_WATCHDOG_FEED:
-        case APP_FSM_STATE_STORAGE_INIT:
-        case APP_FSM_STATE_STORAGE_SERVICE:
-        case APP_FSM_STATE_STORAGE_RELEASE:
-        case APP_FSM_STATE_FAULT:
-            return APP_TRUE;
+    case APP_FSM_STATE_INIT:
+    case APP_FSM_STATE_BOOT:
+    case APP_FSM_STATE_IDLE:
+    case APP_FSM_STATE_DEBUG_POLL:
+    case APP_FSM_STATE_HOUSEKEEPING_INIT:
+    case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
+    case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
+    case APP_FSM_STATE_POWER_INIT:
+    case APP_FSM_STATE_POWER_WAIT_REQUEST:
+    case APP_FSM_STATE_METER_INIT:
+    case APP_FSM_STATE_METER_WAIT_TRIGGER:
+    case APP_FSM_STATE_METER_SEND_REQUEST:
+    case APP_FSM_STATE_METER_PARSE_REPLY:
+    case APP_FSM_STATE_NFC_INIT:
+    case APP_FSM_STATE_NFC_WAIT_EVENT:
+    case APP_FSM_STATE_NFC_EXCHANGE:
+    case APP_FSM_STATE_NFC_RELEASE:
+    case APP_FSM_STATE_AUX_INIT:
+    case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
+    case APP_FSM_STATE_AUX_READ_RESULT:
+    case APP_FSM_STATE_NBIOT_INIT:
+    case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
+    case APP_FSM_STATE_NBIOT_POWER_ON:
+    case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+    case APP_FSM_STATE_SERVER_INIT:
+    case APP_FSM_STATE_SERVER_PREPARE_PACKET:
+    case APP_FSM_STATE_SERVER_REQUEST_SEND:
+    case APP_FSM_STATE_RTC_INIT:
+    case APP_FSM_STATE_RTC_WAKE_SERVICE:
+    case APP_FSM_STATE_RTC_APPLY_SYNC:
+    case APP_FSM_STATE_RTC_READY:
+    case APP_FSM_STATE_LPTIM_INIT:
+    case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
+    case APP_FSM_STATE_LPTIM_APPLY_SYNC:
+    case APP_FSM_STATE_LPTIM_READY:
+    case APP_FSM_STATE_WATCHDOG_INIT:
+    case APP_FSM_STATE_WATCHDOG_FEED:
+    case APP_FSM_STATE_STORAGE_INIT:
+    case APP_FSM_STATE_STORAGE_SERVICE:
+    case APP_FSM_STATE_STORAGE_RELEASE:
+    case APP_FSM_STATE_FAULT:
+        return APP_TRUE;
 
-        default:
-            return APP_FALSE;
+    default:
+        return APP_FALSE;
     }
 }
 
@@ -1610,19 +1680,32 @@ static const char *App_FsmGetComponentNameInternal(AppFsmComponentId_t id)
 {
     switch (id)
     {
-        case APP_FSM_COMPONENT_DEBUG:        return "debug";
-        case APP_FSM_COMPONENT_HOUSEKEEPING: return "housekeeping";
-        case APP_FSM_COMPONENT_POWER:        return "power";
-        case APP_FSM_COMPONENT_METER:        return "meter";
-        case APP_FSM_COMPONENT_NFC:          return "nfc";
-        case APP_FSM_COMPONENT_AUX:          return "aux";
-        case APP_FSM_COMPONENT_NBIOT:        return "nbiot";
-        case APP_FSM_COMPONENT_SERVER:       return "server";
-        case APP_FSM_COMPONENT_RTC:          return "rtc";
-        case APP_FSM_COMPONENT_LPTIM:        return "lptim";
-        case APP_FSM_COMPONENT_WATCHDOG:     return "watchdog";
-        case APP_FSM_COMPONENT_STORAGE:      return "storage";
-        default:                             return "unknown";
+    case APP_FSM_COMPONENT_DEBUG:
+        return "debug";
+    case APP_FSM_COMPONENT_HOUSEKEEPING:
+        return "housekeeping";
+    case APP_FSM_COMPONENT_POWER:
+        return "power";
+    case APP_FSM_COMPONENT_METER:
+        return "meter";
+    case APP_FSM_COMPONENT_NFC:
+        return "nfc";
+    case APP_FSM_COMPONENT_AUX:
+        return "aux";
+    case APP_FSM_COMPONENT_NBIOT:
+        return "nbiot";
+    case APP_FSM_COMPONENT_SERVER:
+        return "server";
+    case APP_FSM_COMPONENT_RTC:
+        return "rtc";
+    case APP_FSM_COMPONENT_LPTIM:
+        return "lptim";
+    case APP_FSM_COMPONENT_WATCHDOG:
+        return "watchdog";
+    case APP_FSM_COMPONENT_STORAGE:
+        return "storage";
+    default:
+        return "unknown";
     }
 }
 
@@ -1630,19 +1713,32 @@ static uint32_t App_FsmGetComponentInterval(AppFsmComponentId_t id)
 {
     switch (id)
     {
-        case APP_FSM_COMPONENT_DEBUG:        return APP_FSM_DEBUG_POLL_PERIOD_MS;
-        case APP_FSM_COMPONENT_HOUSEKEEPING: return APP_FSM_HOUSEKEEPING_PERIOD_MS;
-        case APP_FSM_COMPONENT_POWER:        return 0u;
-        case APP_FSM_COMPONENT_METER:        return APP_FSM_METER_PERIOD_MS;
-        case APP_FSM_COMPONENT_NFC:          return APP_FSM_NFC_PERIOD_MS;
-        case APP_FSM_COMPONENT_AUX:          return APP_FSM_AUX_PERIOD_MS;
-        case APP_FSM_COMPONENT_NBIOT:        return APP_FSM_NBIOT_PERIOD_MS;
-        case APP_FSM_COMPONENT_SERVER:       return APP_FSM_SERVER_PERIOD_MS;
-        case APP_FSM_COMPONENT_RTC:          return APP_FSM_RTC_PERIOD_MS;
-        case APP_FSM_COMPONENT_LPTIM:        return APP_FSM_LPTIM_PERIOD_MS;
-        case APP_FSM_COMPONENT_WATCHDOG:     return APP_FSM_WATCHDOG_PERIOD_MS;
-        case APP_FSM_COMPONENT_STORAGE:      return APP_FSM_STORAGE_PERIOD_MS;
-        default:                             return 0u;
+    case APP_FSM_COMPONENT_DEBUG:
+        return APP_FSM_DEBUG_POLL_PERIOD_MS;
+    case APP_FSM_COMPONENT_HOUSEKEEPING:
+        return APP_FSM_HOUSEKEEPING_PERIOD_MS;
+    case APP_FSM_COMPONENT_POWER:
+        return 0u;
+    case APP_FSM_COMPONENT_METER:
+        return APP_FSM_METER_PERIOD_MS;
+    case APP_FSM_COMPONENT_NFC:
+        return APP_FSM_NFC_PERIOD_MS;
+    case APP_FSM_COMPONENT_AUX:
+        return APP_FSM_AUX_PERIOD_MS;
+    case APP_FSM_COMPONENT_NBIOT:
+        return APP_FSM_NBIOT_PERIOD_MS;
+    case APP_FSM_COMPONENT_SERVER:
+        return APP_FSM_SERVER_PERIOD_MS;
+    case APP_FSM_COMPONENT_RTC:
+        return APP_FSM_RTC_PERIOD_MS;
+    case APP_FSM_COMPONENT_LPTIM:
+        return APP_FSM_LPTIM_PERIOD_MS;
+    case APP_FSM_COMPONENT_WATCHDOG:
+        return APP_FSM_WATCHDOG_PERIOD_MS;
+    case APP_FSM_COMPONENT_STORAGE:
+        return APP_FSM_STORAGE_PERIOD_MS;
+    default:
+        return 0u;
     }
 }
 
@@ -1686,11 +1782,11 @@ static uint8_t App_FsmTraceCompEnabled(AppFsmComponentId_t id)
 #else
     switch (id)
     {
-        case APP_FSM_COMPONENT_NFC:
-        case APP_FSM_COMPONENT_NBIOT:
-            return 1u;
-        default:
-            return 0u;
+    case APP_FSM_COMPONENT_NFC:
+    case APP_FSM_COMPONENT_NBIOT:
+        return 1u;
+    default:
+        return 0u;
     }
 #endif
 }
@@ -1743,60 +1839,60 @@ static void App_FsmSignalEventForState(uint8_t nextState)
     componentId = APP_FSM_COMPONENT_COUNT;
     switch (nextState)
     {
-        case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
-        case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
-            componentId = APP_FSM_COMPONENT_HOUSEKEEPING;
-            break;
+    case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
+    case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
+        componentId = APP_FSM_COMPONENT_HOUSEKEEPING;
+        break;
 
-        case APP_FSM_STATE_POWER_WAIT_REQUEST:
-            componentId = APP_FSM_COMPONENT_POWER;
-            break;
+    case APP_FSM_STATE_POWER_WAIT_REQUEST:
+        componentId = APP_FSM_COMPONENT_POWER;
+        break;
 
-        case APP_FSM_STATE_METER_WAIT_TRIGGER:
-        case APP_FSM_STATE_METER_SEND_REQUEST:
-        case APP_FSM_STATE_METER_PARSE_REPLY:
-            componentId = APP_FSM_COMPONENT_METER;
-            break;
+    case APP_FSM_STATE_METER_WAIT_TRIGGER:
+    case APP_FSM_STATE_METER_SEND_REQUEST:
+    case APP_FSM_STATE_METER_PARSE_REPLY:
+        componentId = APP_FSM_COMPONENT_METER;
+        break;
 
-        case APP_FSM_STATE_NFC_WAIT_EVENT:
-        case APP_FSM_STATE_NFC_EXCHANGE:
-        case APP_FSM_STATE_NFC_RELEASE:
-            componentId = APP_FSM_COMPONENT_NFC;
-            break;
+    case APP_FSM_STATE_NFC_WAIT_EVENT:
+    case APP_FSM_STATE_NFC_EXCHANGE:
+    case APP_FSM_STATE_NFC_RELEASE:
+        componentId = APP_FSM_COMPONENT_NFC;
+        break;
 
-        case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
-        case APP_FSM_STATE_AUX_READ_RESULT:
-            componentId = APP_FSM_COMPONENT_AUX;
-            break;
+    case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
+    case APP_FSM_STATE_AUX_READ_RESULT:
+        componentId = APP_FSM_COMPONENT_AUX;
+        break;
 
-        case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
-        case APP_FSM_STATE_NBIOT_POWER_ON:
-        case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
-            componentId = APP_FSM_COMPONENT_NBIOT;
-            break;
+    case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
+    case APP_FSM_STATE_NBIOT_POWER_ON:
+    case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+        componentId = APP_FSM_COMPONENT_NBIOT;
+        break;
 
-        case APP_FSM_STATE_SERVER_PREPARE_PACKET:
-        case APP_FSM_STATE_SERVER_REQUEST_SEND:
-            componentId = APP_FSM_COMPONENT_SERVER;
-            break;
+    case APP_FSM_STATE_SERVER_PREPARE_PACKET:
+    case APP_FSM_STATE_SERVER_REQUEST_SEND:
+        componentId = APP_FSM_COMPONENT_SERVER;
+        break;
 
-        case APP_FSM_STATE_RTC_WAKE_SERVICE:
-        case APP_FSM_STATE_RTC_APPLY_SYNC:
-        case APP_FSM_STATE_RTC_READY:
-            componentId = APP_FSM_COMPONENT_RTC;
-            break;
+    case APP_FSM_STATE_RTC_WAKE_SERVICE:
+    case APP_FSM_STATE_RTC_APPLY_SYNC:
+    case APP_FSM_STATE_RTC_READY:
+        componentId = APP_FSM_COMPONENT_RTC;
+        break;
 
-        case APP_FSM_STATE_WATCHDOG_INIT:
-        case APP_FSM_STATE_WATCHDOG_FEED:
-            componentId = APP_FSM_COMPONENT_WATCHDOG;
-            break;
+    case APP_FSM_STATE_WATCHDOG_INIT:
+    case APP_FSM_STATE_WATCHDOG_FEED:
+        componentId = APP_FSM_COMPONENT_WATCHDOG;
+        break;
 
-        case APP_FSM_STATE_STORAGE_INIT:
-            componentId = APP_FSM_COMPONENT_STORAGE;
-            break;
+    case APP_FSM_STATE_STORAGE_INIT:
+        componentId = APP_FSM_COMPONENT_STORAGE;
+        break;
 
-        default:
-            break;
+    default:
+        break;
     }
 
     if ((uint32_t)componentId >= (uint32_t)APP_FSM_COMPONENT_COUNT)
@@ -1880,124 +1976,158 @@ static uint8_t App_FsmMapComponentToState(AppFsmComponentId_t id)
 
     switch (id)
     {
-        case APP_FSM_COMPONENT_HOUSEKEEPING:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_HOUSEKEEPING_INIT:     return APP_FSM_STATE_HOUSEKEEPING_INIT;
-                case APP_FSM_STATE_HOUSEKEEPING_ROTATE:   return APP_FSM_STATE_HOUSEKEEPING_ROTATE;
-                case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
-                default:                                  return APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT;
-            }
-
-        case APP_FSM_COMPONENT_POWER:
-            return (p_component->state == APP_FSM_STATE_POWER_INIT) ? APP_FSM_STATE_POWER_INIT : APP_FSM_STATE_POWER_WAIT_REQUEST;
-
-        case APP_FSM_COMPONENT_METER:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_METER_INIT:           return APP_FSM_STATE_METER_INIT;
-                case APP_FSM_STATE_METER_SEND_REQUEST:   return APP_FSM_STATE_METER_SEND_REQUEST;
-                case APP_FSM_STATE_METER_PARSE_REPLY:    return APP_FSM_STATE_METER_PARSE_REPLY;
-                case APP_FSM_STATE_METER_WAIT_TRIGGER:
-                default:                                 return APP_FSM_STATE_METER_WAIT_TRIGGER;
-            }
-
-        case APP_FSM_COMPONENT_NFC:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_NFC_INIT:            return APP_FSM_STATE_NFC_INIT;
-                case APP_FSM_STATE_NFC_EXCHANGE:        return APP_FSM_STATE_NFC_EXCHANGE;
-                case APP_FSM_STATE_NFC_WAIT_EVENT:      return APP_FSM_STATE_NFC_WAIT_EVENT;
-                case APP_FSM_STATE_NFC_RELEASE:
-                default:                                return APP_FSM_STATE_NFC_RELEASE;
-            }
-			
-       case APP_FSM_COMPONENT_AUX:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_AUX_INIT:            return APP_FSM_STATE_AUX_INIT;
-                case APP_FSM_STATE_AUX_READ_RESULT:     return APP_FSM_STATE_AUX_READ_RESULT;
-                case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
-                default:                                return APP_FSM_STATE_AUX_TRIGGER_MEASURE;
-            }
-			
-        case APP_FSM_COMPONENT_NBIOT:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_NBIOT_INIT:          return APP_FSM_STATE_NBIOT_INIT;
-                case APP_FSM_STATE_NBIOT_POWER_ON:      return APP_FSM_STATE_NBIOT_POWER_ON;
-                case APP_FSM_STATE_NBIOT_EXCHANGE_AT:   return APP_FSM_STATE_NBIOT_EXCHANGE_AT;
-                case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
-                default:                                return APP_FSM_STATE_NBIOT_DECIDE_WAKE;
-            }
-
-        case APP_FSM_COMPONENT_SERVER:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_SERVER_INIT:             return APP_FSM_STATE_SERVER_INIT;
-                case APP_FSM_STATE_SERVER_REQUEST_SEND:     return APP_FSM_STATE_SERVER_REQUEST_SEND;
-                case APP_FSM_STATE_SERVER_PREPARE_PACKET:
-                default:                                    return APP_FSM_STATE_SERVER_PREPARE_PACKET;
-            }
-
-        case APP_FSM_COMPONENT_RTC:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_RTC_INIT:                return APP_FSM_STATE_RTC_INIT;
-                case APP_FSM_STATE_RTC_WAKE_SERVICE:        return APP_FSM_STATE_RTC_WAKE_SERVICE;
-                case APP_FSM_STATE_RTC_APPLY_SYNC:          return APP_FSM_STATE_RTC_APPLY_SYNC;
-                case APP_FSM_STATE_RTC_READY:
-                default:                                    return APP_FSM_STATE_RTC_READY;
-            }
-
-        case APP_FSM_COMPONENT_LPTIM:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_LPTIM_INIT:                return APP_FSM_STATE_LPTIM_INIT;
-                case APP_FSM_STATE_LPTIM_APPLY_SYNC:          return APP_FSM_STATE_LPTIM_APPLY_SYNC;
-                case APP_FSM_STATE_LPTIM_READY:               return APP_FSM_STATE_LPTIM_READY;
-                case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
-                default:                                    return APP_FSM_STATE_LPTIM_WAKE_SERVICE;
-            }
-
-        case APP_FSM_COMPONENT_WATCHDOG:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_WATCHDOG_INIT:               return APP_FSM_STATE_WATCHDOG_INIT;
-                case APP_FSM_STATE_WATCHDOG_FEED:               return APP_FSM_STATE_WATCHDOG_FEED;
-                default:                                    return APP_FSM_STATE_WATCHDOG_FEED;
-            }
-
-        case APP_FSM_COMPONENT_STORAGE:
-            switch (p_component->state)
-            {
-                case APP_FSM_STATE_STORAGE_INIT:               return APP_FSM_STATE_STORAGE_INIT;
-                case APP_FSM_STATE_STORAGE_SERVICE:            return APP_FSM_STATE_STORAGE_SERVICE;
-                case APP_FSM_STATE_STORAGE_RELEASE:
-                default:                                    return APP_FSM_STATE_STORAGE_RELEASE;
-            }
-
-
+    case APP_FSM_COMPONENT_HOUSEKEEPING:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_HOUSEKEEPING_INIT:
+            return APP_FSM_STATE_HOUSEKEEPING_INIT;
+        case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
+            return APP_FSM_STATE_HOUSEKEEPING_ROTATE;
+        case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
         default:
-            return APP_FSM_STATE_FAULT;
+            return APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT;
+        }
+
+    case APP_FSM_COMPONENT_POWER:
+        return (p_component->state == APP_FSM_STATE_POWER_INIT) ? APP_FSM_STATE_POWER_INIT : APP_FSM_STATE_POWER_WAIT_REQUEST;
+
+    case APP_FSM_COMPONENT_METER:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_METER_INIT:
+            return APP_FSM_STATE_METER_INIT;
+        case APP_FSM_STATE_METER_SEND_REQUEST:
+            return APP_FSM_STATE_METER_SEND_REQUEST;
+        case APP_FSM_STATE_METER_PARSE_REPLY:
+            return APP_FSM_STATE_METER_PARSE_REPLY;
+        case APP_FSM_STATE_METER_WAIT_TRIGGER:
+        default:
+            return APP_FSM_STATE_METER_WAIT_TRIGGER;
+        }
+
+    case APP_FSM_COMPONENT_NFC:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_NFC_INIT:
+            return APP_FSM_STATE_NFC_INIT;
+        case APP_FSM_STATE_NFC_EXCHANGE:
+            return APP_FSM_STATE_NFC_EXCHANGE;
+        case APP_FSM_STATE_NFC_WAIT_EVENT:
+            return APP_FSM_STATE_NFC_WAIT_EVENT;
+        case APP_FSM_STATE_NFC_RELEASE:
+        default:
+            return APP_FSM_STATE_NFC_RELEASE;
+        }
+
+    case APP_FSM_COMPONENT_AUX:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_AUX_INIT:
+            return APP_FSM_STATE_AUX_INIT;
+        case APP_FSM_STATE_AUX_READ_RESULT:
+            return APP_FSM_STATE_AUX_READ_RESULT;
+        case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
+        default:
+            return APP_FSM_STATE_AUX_TRIGGER_MEASURE;
+        }
+
+    case APP_FSM_COMPONENT_NBIOT:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_NBIOT_INIT:
+            return APP_FSM_STATE_NBIOT_INIT;
+        case APP_FSM_STATE_NBIOT_POWER_ON:
+            return APP_FSM_STATE_NBIOT_POWER_ON;
+        case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+            return APP_FSM_STATE_NBIOT_EXCHANGE_AT;
+        case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
+        default:
+            return APP_FSM_STATE_NBIOT_DECIDE_WAKE;
+        }
+
+    case APP_FSM_COMPONENT_SERVER:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_SERVER_INIT:
+            return APP_FSM_STATE_SERVER_INIT;
+        case APP_FSM_STATE_SERVER_REQUEST_SEND:
+            return APP_FSM_STATE_SERVER_REQUEST_SEND;
+        case APP_FSM_STATE_SERVER_PREPARE_PACKET:
+        default:
+            return APP_FSM_STATE_SERVER_PREPARE_PACKET;
+        }
+
+    case APP_FSM_COMPONENT_RTC:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_RTC_INIT:
+            return APP_FSM_STATE_RTC_INIT;
+        case APP_FSM_STATE_RTC_WAKE_SERVICE:
+            return APP_FSM_STATE_RTC_WAKE_SERVICE;
+        case APP_FSM_STATE_RTC_APPLY_SYNC:
+            return APP_FSM_STATE_RTC_APPLY_SYNC;
+        case APP_FSM_STATE_RTC_READY:
+        default:
+            return APP_FSM_STATE_RTC_READY;
+        }
+
+    case APP_FSM_COMPONENT_LPTIM:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_LPTIM_INIT:
+            return APP_FSM_STATE_LPTIM_INIT;
+        case APP_FSM_STATE_LPTIM_APPLY_SYNC:
+            return APP_FSM_STATE_LPTIM_APPLY_SYNC;
+        case APP_FSM_STATE_LPTIM_READY:
+            return APP_FSM_STATE_LPTIM_READY;
+        case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
+        default:
+            return APP_FSM_STATE_LPTIM_WAKE_SERVICE;
+        }
+
+    case APP_FSM_COMPONENT_WATCHDOG:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_WATCHDOG_INIT:
+            return APP_FSM_STATE_WATCHDOG_INIT;
+        case APP_FSM_STATE_WATCHDOG_FEED:
+            return APP_FSM_STATE_WATCHDOG_FEED;
+        default:
+            return APP_FSM_STATE_WATCHDOG_FEED;
+        }
+
+    case APP_FSM_COMPONENT_STORAGE:
+        switch (p_component->state)
+        {
+        case APP_FSM_STATE_STORAGE_INIT:
+            return APP_FSM_STATE_STORAGE_INIT;
+        case APP_FSM_STATE_STORAGE_SERVICE:
+            return APP_FSM_STATE_STORAGE_SERVICE;
+        case APP_FSM_STATE_STORAGE_RELEASE:
+        default:
+            return APP_FSM_STATE_STORAGE_RELEASE;
+        }
+
+    default:
+        return APP_FSM_STATE_FAULT;
     }
 }
 
 static AppStatus_t App_FsmFindDuePeriodicState(uint8_t *p_state)
 {
     static const AppFsmComponentId_t periodicOrder[] =
-    {
-        //APP_FSM_COMPONENT_POWER,
-        APP_FSM_COMPONENT_HOUSEKEEPING,
-        //APP_FSM_COMPONENT_METER,
-        APP_FSM_COMPONENT_NFC,
-        //APP_FSM_COMPONENT_AUX,
-        //APP_FSM_COMPONENT_NBIOT,
-        //APP_FSM_COMPONENT_SERVER,
-        //APP_FSM_COMPONENT_RTC
-        //APP_FSM_COMPONENT_LPTIM
-        APP_FSM_COMPONENT_WATCHDOG
-        //APP_FSM_COMPONENT_STORAGE
+        {
+            // APP_FSM_COMPONENT_POWER,
+            APP_FSM_COMPONENT_HOUSEKEEPING,
+            // APP_FSM_COMPONENT_METER,
+            APP_FSM_COMPONENT_NFC,
+            // APP_FSM_COMPONENT_AUX,
+            // APP_FSM_COMPONENT_NBIOT,
+            // APP_FSM_COMPONENT_SERVER,
+            // APP_FSM_COMPONENT_RTC
+            // APP_FSM_COMPONENT_LPTIM
+            APP_FSM_COMPONENT_WATCHDOG
+            // APP_FSM_COMPONENT_STORAGE
     };
     uint32_t index;
 
@@ -2019,23 +2149,23 @@ static uint8_t App_FsmMeterScheduleDaysInMonth(uint16_t year, uint8_t month)
 {
     switch (month)
     {
-        case 1u:
-        case 3u:
-        case 5u:
-        case 7u:
-        case 8u:
-        case 10u:
-        case 12u:
-            return 31u;
-        case 4u:
-        case 6u:
-        case 9u:
-        case 11u:
-            return 30u;
-        case 2u:
-            return (((year % 4u) == 0u) && (((year % 100u) != 0u) || ((year % 400u) == 0u))) ? 29u : 28u;
-        default:
-            return 31u;
+    case 1u:
+    case 3u:
+    case 5u:
+    case 7u:
+    case 8u:
+    case 10u:
+    case 12u:
+        return 31u;
+    case 4u:
+    case 6u:
+    case 9u:
+    case 11u:
+        return 30u;
+    case 2u:
+        return (((year % 4u) == 0u) && (((year % 100u) != 0u) || ((year % 400u) == 0u))) ? 29u : 28u;
+    default:
+        return 31u;
     }
 }
 
@@ -2129,15 +2259,15 @@ static AppStatus_t App_FsmSchedulePlanNextAbsolute(const AppDateTime_t *p_now,
     APP_RETURN_IF_FALSE(App_MeterServerOptionsIsPeriodSupported(periodHours) == APP_TRUE, APP_STATUS_INVALID_PARAM);
 
     dueTime = *p_now;
-    #ifdef APP_DEBUG_METER_PERIOD_MS 
+#ifdef APP_DEBUG_METER_PERIOD_MS
     periodMs = APP_DEBUG_METER_PERIOD_MS;
-    #else
+#else
     periodMs = App_FsmGetRuntimeMeterPeriodMs();
     if (periodMs == 0u)
     {
         periodMs = (uint32_t)periodHours * 3600000u;
     }
-    #endif // APP_DEBUG_METER_PERIOD_MS 
+#endif // APP_DEBUG_METER_PERIOD_MS
     nowMsOfDay = App_FsmMeterScheduleMsOfDay(p_now);
     nextMs = ((nowMsOfDay / periodMs) + 1u) * periodMs;
 
@@ -2187,8 +2317,8 @@ static AppStatus_t App_FsmScheduleAddMs(uint32_t baseDateKey,
 }
 
 static AppStatus_t App_FsmTxScheduleCalcPeriodMs(uint8_t periodHours,
-                                                  uint32_t debugPeriodMs,
-                                                  uint32_t *p_periodMs)
+                                                 uint32_t debugPeriodMs,
+                                                 uint32_t *p_periodMs)
 {
     APP_RETURN_IF_FALSE(p_periodMs != NULL, APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE(periodHours > 0u, APP_STATUS_INVALID_PARAM);
@@ -2552,7 +2682,7 @@ static AppStatus_t App_FsmMeterScheduleConsumeDueNow(void)
 #else
     dueSlotKey = (g_appFsmMeterSchedule.nextDueDateKey * 100u) +
                  (g_appFsmMeterSchedule.nextDueMsOfDay / ((uint32_t)g_appFsmMeterSchedule.periodHours * 3600000u));
-#endif // APP_DEBUG_METER_PERIOD_MS 
+#endif // APP_DEBUG_METER_PERIOD_MS
     if (dueSlotKey == g_appFsmMeterSchedule.lastDispatchedSlotKey)
     {
         return APP_STATUS_OK;
@@ -2607,7 +2737,7 @@ static AppStatus_t App_FsmTxScheduleLoadSpreadMaxMs(uint32_t *p_spreadMaxMs)
     *p_spreadMaxMs = App_MeterServerOptionsGetReportingSpreadMs(&options);
     return APP_STATUS_OK;
 }
- 
+
 /* [MGMT-SCHEDULE] dateKey(YYYYMMDD)에 하루를 더한다(월/연도 경계 처리). */
 /* [MGMT-WINDOW] 마지막 전송(due 소비)일 기록 - QREP lastDays와 동일 역할. */
 
@@ -2615,14 +2745,16 @@ static uint32_t App_FsmMgmtTxScheduleAddOneDay(uint32_t dateKey)
 {
     static const uint8_t monthDays[12] = {31u, 28u, 31u, 30u, 31u, 30u,
                                           31u, 31u, 30u, 31u, 30u, 31u};
-    uint32_t year  = dateKey / 10000u;
+    uint32_t year = dateKey / 10000u;
     uint32_t month = (dateKey / 100u) % 100u;
-    uint32_t day   = dateKey % 100u;
+    uint32_t day = dateKey % 100u;
     uint32_t monthLen;
-    uint8_t  leap;
+    uint8_t leap;
 
     leap = ((((year % 4u) == 0u) && ((year % 100u) != 0u)) ||
-            ((year % 400u) == 0u)) ? 1u : 0u;
+            ((year % 400u) == 0u))
+               ? 1u
+               : 0u;
     monthLen = monthDays[(month - 1u) % 12u];
     if ((month == 2u) && (leap == 1u))
     {
@@ -2697,7 +2829,6 @@ static void App_FsmTxScheduleDisableContext(AppFsmTxScheduleContext_t *p_schedul
     p_schedule->currentJitterMs = 0u;
 }
 
-
 /* ============================================================
  * [QREP-UNIFY] 지정일 윈도우 시작 due 공용 산출 (QREP/mgmt 동일 알고리즘)
  *  - due = 다음 지정일(INTERVAL_DAYS/DAY_PARITY)의 윈도우 시작 시각
@@ -2728,7 +2859,8 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
      * 더해 다수 단말의 동시 wake/동시 접속을 분산한다. salt가 스케줄마다 다르면
      * mgmt/QREP 발화도 서로 어긋난다. 매일 동일 값(멱등)이라 상태 불필요. */
     spreadMs = ((App_ClockGetDeviceUidHash() ^ spreadSalt) %
-                ((spreadMaxMs / 1000u) + 1u)) * 1000u;
+                ((spreadMaxMs / 1000u) + 1u)) *
+               1000u;
 
     for (checked = 0u; checked < 3u; checked++)
     {
@@ -2737,7 +2869,9 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
         if (intervalDays >= 2u)
         {
             isDueDay = (((uint32_t)dueTime.day % 2u) ==
-                        (uint32_t)dayParity) ? APP_TRUE : APP_FALSE;
+                        (uint32_t)dayParity)
+                           ? APP_TRUE
+                           : APP_FALSE;
         }
 
         if (isDueDay == APP_TRUE)
@@ -2755,7 +2889,7 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
              * now >= 오늘 due이면 내일로 넘어감 - catch-up 억제는 유지. */
             if (checked > 0u)
             {
-                dueTime.hour   = windowStartHour;
+                dueTime.hour = windowStartHour;
                 dueTime.minute = 0u;
                 dueTime.second = 0u;
             }
@@ -2767,7 +2901,7 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
                 AppDateTime_t todayNow;
 
                 (void)memcpy(&todayWin, &dueTime, sizeof(AppDateTime_t));
-                todayWin.hour   = windowStartHour;
+                todayWin.hour = windowStartHour;
                 todayWin.minute = 0u;
                 todayWin.second = 0u;
                 /* 판정용 오늘 due 사전 계산 (윈도우 시작 + 기기 고정 스프레드) */
@@ -2775,10 +2909,10 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
                                      todayWin.hour * 3600000u,
                                      spreadMs,
                                      &todayDay, &todaySpreadMs);
-                todayWin.year   = (uint16_t)(todayDay / 10000u);
-                todayWin.month  = (uint8_t)((todayDay / 100u) % 100u);
-                todayWin.day    = (uint8_t)(todayDay % 100u);
-                todayWin.hour   = (uint8_t)((todaySpreadMs / 3600000u) % 24u);
+                todayWin.year = (uint16_t)(todayDay / 10000u);
+                todayWin.month = (uint8_t)((todayDay / 100u) % 100u);
+                todayWin.day = (uint8_t)(todayDay % 100u);
+                todayWin.hour = (uint8_t)((todaySpreadMs / 3600000u) % 24u);
                 todayWin.minute = (uint8_t)((todaySpreadMs % 3600000u) / 60000u);
                 todayWin.second = (uint8_t)((todaySpreadMs % 60000u) / 1000u);
 
@@ -2797,10 +2931,10 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
                     day = ((uint32_t)dueTime.year * 10000u) + ((uint32_t)dueTime.month * 100u) +
                           (uint32_t)dueTime.day;
                     day = App_FsmMgmtTxScheduleAddOneDay(day);
-                    dueTime.year   = (uint16_t)(day / 10000u);
-                    dueTime.month  = (uint8_t)((day / 100u) % 100u);
-                    dueTime.day    = (uint8_t)(day % 100u);
-                    dueTime.hour   = 0u;
+                    dueTime.year = (uint16_t)(day / 10000u);
+                    dueTime.month = (uint8_t)((day / 100u) % 100u);
+                    dueTime.day = (uint8_t)(day % 100u);
+                    dueTime.hour = 0u;
                     dueTime.minute = 0u;
                     dueTime.second = 0u;
                     /* 아래 공통 다음-날 이동 대신 바로 다음 루프 체크로 넘어가지 않고
@@ -2808,7 +2942,7 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
                     continue;
                 }
 
-                dueTime.hour   = windowStartHour;
+                dueTime.hour = windowStartHour;
                 dueTime.minute = 0u;
                 dueTime.second = 0u;
             }
@@ -2818,10 +2952,10 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
                                  dueTime.hour * 3600000u,
                                  spreadMs,
                                  &day, &spreadMs);
-            dueTime.year   = (uint16_t)(day / 10000u);
-            dueTime.month  = (uint8_t)((day / 100u) % 100u);
-            dueTime.day    = (uint8_t)(day % 100u);
-            dueTime.hour   = (uint8_t)((spreadMs / 3600000u) % 24u);
+            dueTime.year = (uint16_t)(day / 10000u);
+            dueTime.month = (uint8_t)((day / 100u) % 100u);
+            dueTime.day = (uint8_t)(day % 100u);
+            dueTime.hour = (uint8_t)((spreadMs / 3600000u) % 24u);
             dueTime.minute = (uint8_t)((spreadMs % 3600000u) / 60000u);
             dueTime.second = (uint8_t)((spreadMs % 60000u) / 1000u);
             *p_dueTime = dueTime;
@@ -2832,10 +2966,10 @@ static AppStatus_t App_FsmCalcNextDayWindowDue(AppDateTime_t *p_dueTime,
         day = ((uint32_t)dueTime.year * 10000u) + ((uint32_t)dueTime.month * 100u) +
               (uint32_t)dueTime.day;
         day = App_FsmMgmtTxScheduleAddOneDay(day);
-        dueTime.year   = (uint16_t)(day / 10000u);
-        dueTime.month  = (uint8_t)((day / 100u) % 100u);
-        dueTime.day    = (uint8_t)(day % 100u);
-        dueTime.hour   = 0u;
+        dueTime.year = (uint16_t)(day / 10000u);
+        dueTime.month = (uint8_t)((day / 100u) % 100u);
+        dueTime.day = (uint8_t)(day % 100u);
+        dueTime.hour = 0u;
         dueTime.minute = 0u;
         dueTime.second = 0u;
     }
@@ -2850,7 +2984,7 @@ AppStatus_t App_FsmGetNextQrepDueTime(AppDateTime_t *p_dueTime)
                                        (uint8_t)APP_QUALITY_REPORT_INTERVAL_DAYS,
                                        (uint8_t)APP_QUALITY_REPORT_DAY_PARITY,
                                        (uint8_t)APP_QUALITY_REPORT_WINDOW_START_HOUR,
-                                       0x51524550u,   /* "QREP" */
+                                       0x51524550u, /* "QREP" */
                                        APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS);
 }
 
@@ -2863,7 +2997,7 @@ static AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime)
                                        (uint8_t)APP_MGMT_TX_INTERVAL_DAYS,
                                        (uint8_t)APP_MGMT_TX_DAY_PARITY,
                                        (uint8_t)APP_MGMT_TX_WINDOW_START_HOUR,
-                                       0x4D475454u,   /* "MGTT" */
+                                       0x4D475454u, /* "MGTT" */
                                        APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS);
 }
 
@@ -2905,7 +3039,7 @@ static uint8_t App_FsmMgmtTxScheduleWindowDue(void)
     nowDateKey = App_FsmMeterScheduleDateKey(&now);
     if (g_appFsmMgmtTxLastFiredDateKey == nowDateKey)
     {
-        return APP_FALSE;   /* 오늘 이미 발화 */
+        return APP_FALSE; /* 오늘 이미 발화 */
     }
 
     spreadMaxSeconds = (uint32_t)(APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS / 1000u);
@@ -2938,7 +3072,7 @@ static void App_FsmMgmtTxScheduleMarkFired(void)
 #endif /* (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE) */
 
 #if defined(APP_DEBUG_METER_PERIOD_MS) && \
-    defined(APP_DEBUG_TX_PERIOD_MS) && \
+    defined(APP_DEBUG_TX_PERIOD_MS) &&    \
     defined(APP_DEBUG_MGMT_TX_PERIOD_MS)
 static AppStatus_t App_FsmTxScheduleAnchorFromNowCommon(AppFsmTxScheduleContext_t *p_schedule,
                                                         uint8_t periodHours,
@@ -2964,15 +3098,15 @@ static AppStatus_t App_FsmTxScheduleAnchorFromNowCommon(AppFsmTxScheduleContext_
     nowDateKey = App_FsmMeterScheduleDateKey(&now);
     nowMsOfDay = App_FsmMeterScheduleMsOfDay(&now);
 
-    p_schedule->initialized           = APP_TRUE;
-    p_schedule->enabled               = APP_TRUE;
-    p_schedule->periodHours           = periodHours;
-    p_schedule->rtcReadyLogged        = APP_TRUE;
-    p_schedule->offsetApplied         = APP_TRUE;
-    p_schedule->baseSlotOffsetMs      = 0u;
-    p_schedule->fixedOffsetMs         = 0u;
+    p_schedule->initialized = APP_TRUE;
+    p_schedule->enabled = APP_TRUE;
+    p_schedule->periodHours = periodHours;
+    p_schedule->rtcReadyLogged = APP_TRUE;
+    p_schedule->offsetApplied = APP_TRUE;
+    p_schedule->baseSlotOffsetMs = 0u;
+    p_schedule->fixedOffsetMs = 0u;
     p_schedule->configuredSpreadMaxMs = 0u;
-    p_schedule->currentJitterMs       = 0u;
+    p_schedule->currentJitterMs = 0u;
     p_schedule->lastDispatchedDateKey = 0u;
     p_schedule->lastDispatchedMsOfDay = 0u;
 
@@ -3213,9 +3347,18 @@ static uint8_t App_FsmTxScheduleApplyNightOnlyGate(const char *p_tag)
         return APP_TRUE;
     }
 
-    if (App_MeterServerOptionsLoad(&opt) == APP_STATUS_INVALID_PARAM) { return APP_TRUE; }
-    if (opt.nightOnly != APP_TRUE) { return APP_TRUE; }
-    if (RTC_GetTime(&now) != APP_STATUS_OK) { return APP_TRUE; }
+    if (App_MeterServerOptionsLoad(&opt) == APP_STATUS_INVALID_PARAM)
+    {
+        return APP_TRUE;
+    }
+    if (opt.nightOnly != APP_TRUE)
+    {
+        return APP_TRUE;
+    }
+    if (RTC_GetTime(&now) != APP_STATUS_OK)
+    {
+        return APP_TRUE;
+    }
 
     if ((now.hour >= opt.nightStartHour) && (now.hour < opt.nightEndHour))
     {
@@ -3246,19 +3389,19 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
 
     if (opt.nightOnly != APP_TRUE)
     {
-        return APP_STATUS_INVALID_PARAM;   /* 야간전용 꺼짐 -> 창 없음 */
+        return APP_STATUS_INVALID_PARAM; /* 야간전용 꺼짐 -> 창 없음 */
     }
 
     startSec = (uint32_t)opt.nightStartHour * 3600u;
-    endSec   = (uint32_t)opt.nightEndHour   * 3600u;
+    endSec = (uint32_t)opt.nightEndHour * 3600u;
     if (endSec <= startSec)
     {
-        endSec += 86400u;                  /* 자정 넘김 창(예: 23~02) */
+        endSec += 86400u; /* 자정 넘김 창(예: 23~02) */
     }
     windowSec = endSec - startSec;
     if (windowSec == 0u)
     {
-        return APP_STATUS_INVALID_PARAM;   /* 폭 0 창 -> 나눗셈 방지 */
+        return APP_STATUS_INVALID_PARAM; /* 폭 0 창 -> 나눗셈 방지 */
     }
 
     status = RTC_GetTime(&now);
@@ -3273,7 +3416,8 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
     /* [NIGHT-SPREAD] 창 시작 정각 고정 -> 창 내부 결정적 분산.
      * 같은 단말/같은 날짜는 항상 같은 시각, 단말끼리는 UID 해시로 갈린다. */
     offsetSec = (App_ClockGetDeviceUidHash() ^
-                 (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) % windowSec;
+                 (App_FsmMeterScheduleDateKey(&now) * 2654435761u)) %
+                windowSec;
     targetSec = startSec + offsetSec;
     if (targetSec >= 86400u)
     {
@@ -3281,10 +3425,10 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
         App_FsmMeterScheduleAddOneDay(&now);
     }
 
-    now.hour   = (uint8_t)(targetSec / 3600u);
+    now.hour = (uint8_t)(targetSec / 3600u);
     now.minute = (uint8_t)((targetSec % 3600u) / 60u);
     now.second = (uint8_t)((targetSec % 3600u) % 60u);
- 
+
     *p_dateKey = App_FsmMeterScheduleDateKey(&now);
     *p_msOfDay = App_FsmMeterScheduleMsOfDay(&now);
 
@@ -3307,14 +3451,14 @@ static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due)
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     status = App_FsmTxScheduleCheckDueCommon(&g_appFsmTxSchedule,
-                                         p_due,
-                                         "[[ServiceTxSchedule]]",
+                                             p_due,
+                                             "[[ServiceTxSchedule]]",
 #ifdef APP_DEBUG_TX_PERIOD_MS
-                                         APP_DEBUG_TX_PERIOD_MS
+                                             APP_DEBUG_TX_PERIOD_MS
 #else
-                                         App_FsmGetRuntimeServiceTxPeriodMs()
+                                             App_FsmGetRuntimeServiceTxPeriodMs()
 #endif
-                                         );
+    );
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
@@ -3339,7 +3483,7 @@ static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due)
                          (unsigned long)((nightMsOfDay % 3600000u) / 60000u));
 
                 g_appFsmTxSchedule.nextDueDateKey = nightDateKey;
-                g_appFsmTxSchedule.nextDueMsOfDay  = nightMsOfDay;
+                g_appFsmTxSchedule.nextDueMsOfDay = nightMsOfDay;
             }
         }
     }
@@ -3421,7 +3565,7 @@ static AppStatus_t App_FsmTxScheduleConsumeDueNowCommon(AppFsmTxScheduleContext_
                      (unsigned long)((nightMsOfDay % 3600000u) / 60000u));
 
             p_schedule->nextDueDateKey = nightDateKey;
-            p_schedule->nextDueMsOfDay  = nightMsOfDay;
+            p_schedule->nextDueMsOfDay = nightMsOfDay;
         }
     }
 #endif
@@ -3456,14 +3600,14 @@ static AppStatus_t App_FsmTxScheduleConsumeDueNow(uint8_t *p_consumed)
     }
 
     return App_FsmTxScheduleConsumeDueNowCommon(&g_appFsmTxSchedule,
-                                              p_consumed,
-                                              "[[ServiceTxSchedule]]",
+                                                p_consumed,
+                                                "[[ServiceTxSchedule]]",
 #ifdef APP_DEBUG_TX_PERIOD_MS
-                                              APP_DEBUG_TX_PERIOD_MS
+                                                APP_DEBUG_TX_PERIOD_MS
 #else
-                                              App_FsmGetRuntimeServiceTxPeriodMs()
+                                                App_FsmGetRuntimeServiceTxPeriodMs()
 #endif
-                                              );
+    );
 }
 
 static AppStatus_t App_FsmTxScheduleDelayHoursFromNowCommon(AppFsmTxScheduleContext_t *p_schedule,
@@ -3516,13 +3660,14 @@ static void App_FsmTxScheduleApplyRetryJitter(void)
     uint32_t jitterMs;
 
     if ((g_appFsmTxSchedule.initialized != APP_TRUE) ||
-        (g_appFsmTxSchedule.enabled     != APP_TRUE))
+        (g_appFsmTxSchedule.enabled != APP_TRUE))
     {
         return;
     }
 
     jitterMs = ((App_ClockGetDeviceUidHash() ^ 0x52545259u) %
-                (uint32_t)APP_POLICY_REPORT_SPREAD_MAX_SEC) * 1000u;
+                (uint32_t)APP_POLICY_REPORT_SPREAD_MAX_SEC) *
+               1000u;
     if (jitterMs == 0u)
     {
         return;
@@ -3580,7 +3725,9 @@ uint8_t App_FsmUsimHoldIsActive(void)
 uint8_t App_FsmUsimHoldIsPermanent(void)
 {
     return ((g_appFsmUsimHold.active == APP_TRUE) &&
-            (g_appFsmUsimHold.permanent == APP_TRUE)) ? 1u : 0u;
+            (g_appFsmUsimHold.permanent == APP_TRUE))
+               ? 1u
+               : 0u;
 }
 
 /* [[SUSPEND-HOLD]] hold 만료 시각 공개 조회 - 슬립 경로의 hold-aware AlarmB 무장용.
@@ -3630,8 +3777,8 @@ AppStatus_t App_FsmUsimHoldGetNextWake(AppDateTime_t *p_dueTime)
         return APP_STATUS_NOT_INITIALIZED;
     }
 
-    nowDateKey  = App_FsmMeterScheduleDateKey(&now);
-    nowMsOfDay  = App_FsmMeterScheduleMsOfDay(&now);
+    nowDateKey = App_FsmMeterScheduleDateKey(&now);
+    nowMsOfDay = App_FsmMeterScheduleMsOfDay(&now);
     keepDateKey = nowDateKey;
     keepMsOfDay = nowMsOfDay;
 
@@ -3648,8 +3795,8 @@ AppStatus_t App_FsmUsimHoldGetNextWake(AppDateTime_t *p_dueTime)
          (g_appFsmUsimHold.holdUntilMsOfDay <= keepMsOfDay)))
     {
         return App_FsmScheduleComposeDateTime(g_appFsmUsimHold.holdUntilDateKey,
-                                             g_appFsmUsimHold.holdUntilMsOfDay,
-                                             p_dueTime);
+                                              g_appFsmUsimHold.holdUntilMsOfDay,
+                                              p_dueTime);
     }
 
     return App_FsmScheduleComposeDateTime(keepDateKey, keepMsOfDay, p_dueTime);
@@ -3923,7 +4070,7 @@ static void App_FsmExecuteResetBoot(void)
     }
 }
 
-#if 0 //optimize for del
+#if 0 // optimize for del
 static AppStatus_t App_FsmHandleFatalLowPower(const char *p_reason, AppStatus_t fatalStatus)
 {
     AppStatus_t powerOffStatus;
@@ -4008,144 +4155,159 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
 
     switch (currentState)
     {
-        case APP_FSM_STATE_BOOT:
-            App_FsmMarkComponent(APP_FSM_COMPONENT_DEBUG, APP_FSM_STATE_DEBUG_POLL, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_AUX, APP_FSM_STATE_AUX_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+    case APP_FSM_STATE_BOOT:
+        App_FsmMarkComponent(APP_FSM_COMPONENT_DEBUG, APP_FSM_STATE_DEBUG_POLL, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_AUX, APP_FSM_STATE_AUX_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
 
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_DEBUG_POLL, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_HOUSEKEEPING_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_POWER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NFC_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_AUX_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_RTC_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_LPTIM_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_WATCHDOG_INIT, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_DEBUG_POLL, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_HOUSEKEEPING_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_POWER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NFC_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_AUX_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_RTC_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_LPTIM_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_WATCHDOG_INIT, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_INIT, APP_FALSE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
 
-            App_FsmSetDecision(APP_FSM_DECISION_BOOT);
-            break;
+        App_FsmSetDecision(APP_FSM_DECISION_BOOT);
+        break;
 
-        case APP_FSM_STATE_DEBUG_POLL:
-            APP_RETURN_IF_FALSE(App_FsmServiceDebugConsole() == APP_STATUS_OK, APP_STATUS_UART_RX_FAILED);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_DEBUG_POLL:
+        APP_RETURN_IF_FALSE(App_FsmServiceDebugConsole() == APP_STATUS_OK, APP_STATUS_UART_RX_FAILED);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_HOUSEKEEPING_INIT:
-            App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_HOUSEKEEPING_INIT:
+        App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_HouseKeepingSnapshot() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_ROTATE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_HouseKeepingSnapshot() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_ROTATE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
-            //Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_HOUSEKEEPING, APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_POWER_INIT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_PowerInit() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_WAIT_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_POWER_INIT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_PowerInit() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_WAIT_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_POWER_WAIT_REQUEST:
-            if (commandParam0 == (uint32_t)APP_FSM_CONTROL_RESET_BOOT)
+    case APP_FSM_STATE_POWER_WAIT_REQUEST:
+        if (commandParam0 == (uint32_t)APP_FSM_CONTROL_RESET_BOOT)
+        {
+            App_FsmExecuteResetBoot();
+        }
+        App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_WAIT_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_METER_INIT:
+        App_MeterInit();
+
+        App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_WAIT_TRIGGER, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_METER_WAIT_TRIGGER:
+        p_component = App_FsmGetComponentMutable(APP_FSM_COMPONENT_METER);
+        if ((p_component != NULL) && (p_component->eventPending == APP_TRUE))
+        {
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_SEND_REQUEST, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_SEND_REQUEST, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        }
+        else
+        {
+            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_SEND_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        }
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_METER_SEND_REQUEST:
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_PARSE_REPLY, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_PARSE_REPLY, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_METER_PARSE_REPLY:
+    {
+        AppStatus_t meterStatus;
+        AppStatus_t periodicSelfTestStatus = APP_STATUS_OK;
+#if (APP_SELFDIAG_PERIODIC_ON_METER_WAKE_ENABLE == APP_TRUE)
+        static uint32_t s_selfDiagLastRunDateKey = 0u;
+        AppDateTime_t selfDiagNow;
+        uint32_t selfDiagCurrentDateKey;
+        uint8_t selfDiagForceEveryWake;
+#endif
+
+        meterStatus = App_FsmMeterProbeAndStore();
+        if (meterStatus != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "[[MeterWake]] scheduled meter probe failed status=%ld", (long)meterStatus);
+        }
+
+#if (APP_SELFDIAG_PERIODIC_ON_METER_WAKE_ENABLE == APP_TRUE)
+        /* [[EPC TEST3]] 자가진단 고장 재현 시험 중에는 하루 1회 제한을 우회하여
+           매 웨이크업마다 즉시 결과를 확인할 수 있도록 한다. */
+#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
+        selfDiagForceEveryWake = APP_TRUE;
+#else
+        selfDiagForceEveryWake = APP_FALSE;
+#endif
+
+        if ((selfDiagForceEveryWake == APP_TRUE) || (RTC_GetTime(&selfDiagNow) != APP_STATUS_OK))
+        {
+            if (selfDiagForceEveryWake == APP_TRUE)
             {
-                App_FsmExecuteResetBoot();
-            }
-            App_FsmMarkComponent(APP_FSM_COMPONENT_POWER, APP_FSM_STATE_POWER_WAIT_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_METER_INIT:
-            App_MeterInit();
-
-            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_WAIT_TRIGGER, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_METER_WAIT_TRIGGER:
-            p_component = App_FsmGetComponentMutable(APP_FSM_COMPONENT_METER);
-            if ((p_component != NULL) && (p_component->eventPending == APP_TRUE))
-            {
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_SEND_REQUEST, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_SEND_REQUEST, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+                APP_LOGN("FSM", "[[MeterWake]] periodic self-test forced every wake (TEST3 mode)");
             }
             else
             {
-                App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_SEND_REQUEST, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+                APP_LOGW("FSM", "[[MeterWake]] RTC_GetTime failed, forcing periodic self-test as fallback");
             }
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
 
-        case APP_FSM_STATE_METER_SEND_REQUEST:
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_PARSE_REPLY, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_PARSE_REPLY, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_METER_PARSE_REPLY:
+            periodicSelfTestStatus = App_SelfTestRunPeriodicMeterWakeSequence(meterStatus);
+            if (periodicSelfTestStatus != APP_STATUS_OK)
+            {
+                APP_LOGW("FSM", "[[MeterWake]] periodic self-test reported fault(s) status=%ld",
+                         (long)periodicSelfTestStatus);
+            }
+        }
+        else
         {
-            AppStatus_t meterStatus;
-            AppStatus_t periodicSelfTestStatus = APP_STATUS_OK;
-#if (APP_SELFDIAG_PERIODIC_ON_METER_WAKE_ENABLE == APP_TRUE)
-            static uint32_t s_selfDiagLastRunDateKey = 0u;
-            AppDateTime_t selfDiagNow;
-            uint32_t selfDiagCurrentDateKey;
-            uint8_t selfDiagForceEveryWake;
-#endif
+            selfDiagCurrentDateKey = ((uint32_t)selfDiagNow.year * 10000u) + ((uint32_t)selfDiagNow.month * 100u) + (uint32_t)selfDiagNow.day;
 
-            meterStatus = App_FsmMeterProbeAndStore();
-            if (meterStatus != APP_STATUS_OK)
+            if (selfDiagCurrentDateKey != s_selfDiagLastRunDateKey)
             {
-                APP_LOGW("FSM", "[[MeterWake]] scheduled meter probe failed status=%ld", (long)meterStatus);
-            }
-
-#if (APP_SELFDIAG_PERIODIC_ON_METER_WAKE_ENABLE == APP_TRUE)
-            /* [[EPC TEST3]] 자가진단 고장 재현 시험 중에는 하루 1회 제한을 우회하여
-               매 웨이크업마다 즉시 결과를 확인할 수 있도록 한다. */
-#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
-            selfDiagForceEveryWake = APP_TRUE;
-#else
-            selfDiagForceEveryWake = APP_FALSE;
-#endif
-
-            if ((selfDiagForceEveryWake == APP_TRUE) || (RTC_GetTime(&selfDiagNow) != APP_STATUS_OK))
-            {
-                if (selfDiagForceEveryWake == APP_TRUE)
-                {
-                    APP_LOGN("FSM", "[[MeterWake]] periodic self-test forced every wake (TEST3 mode)");
-                }
-                else
-                {
-                    APP_LOGW("FSM", "[[MeterWake]] RTC_GetTime failed, forcing periodic self-test as fallback");
-                }
+                s_selfDiagLastRunDateKey = selfDiagCurrentDateKey;
 
                 periodicSelfTestStatus = App_SelfTestRunPeriodicMeterWakeSequence(meterStatus);
                 if (periodicSelfTestStatus != APP_STATUS_OK)
@@ -4156,687 +4318,672 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             }
             else
             {
-                selfDiagCurrentDateKey = ((uint32_t)selfDiagNow.year * 10000u)
-                                        + ((uint32_t)selfDiagNow.month * 100u)
-                                        + (uint32_t)selfDiagNow.day;
-
-                if (selfDiagCurrentDateKey != s_selfDiagLastRunDateKey)
-                {
-                    s_selfDiagLastRunDateKey = selfDiagCurrentDateKey;
-
-                    periodicSelfTestStatus = App_SelfTestRunPeriodicMeterWakeSequence(meterStatus);
-                    if (periodicSelfTestStatus != APP_STATUS_OK)
-                    {
-                        APP_LOGW("FSM", "[[MeterWake]] periodic self-test reported fault(s) status=%ld",
-                                 (long)periodicSelfTestStatus);
-                    }
-                }
-                else
-                {
-                    APP_LOGN("FSM", "[[MeterWake]] periodic self-test skipped (already run today, dateKey=%lu)",
-                             (unsigned long)selfDiagCurrentDateKey);
-                }
+                APP_LOGN("FSM", "[[MeterWake]] periodic self-test skipped (already run today, dateKey=%lu)",
+                         (unsigned long)selfDiagCurrentDateKey);
             }
-#else
-            (void)periodicSelfTestStatus; /* self-diag 상시 모니터링 비활성화 빌드에서 미사용 경고 방지 */
-#endif
-
-            g_appFsmRtcMeterWakePending = APP_FALSE;
-            App_FsmMarkComponent(APP_FSM_COMPONENT_METER,
-                                 APP_FSM_STATE_METER_INIT,
-                                 APP_FALSE,
-                                 APP_FALSE,
-                                 meterStatus);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
-            /* [TX-AFTER-METER 2026-11-26] 충돌 wake 예약: 검침 결과(성공/실패)와 무관하게
-             * 전송 경로로 이어간다. 검침 실패가 통신까지 막지 않게 하기 위함이며, 실패 시에도
-             * 저장된 이전 레코드로 전송을 계속하는 기존 정책을 그대로 쓴다. */
-            if (g_appFsmTxAfterMeterPending == APP_TRUE)
-            {
-                g_appFsmTxAfterMeterPending = APP_FALSE;
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK,
-                                    APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[AlarmCollision]] meter done (st=%ld) -> continue tx path in same wake",
-                         (long)meterStatus);
-            }
-#endif
-            break;
         }
+#else
+        (void)periodicSelfTestStatus; /* self-diag 상시 모니터링 비활성화 빌드에서 미사용 경고 방지 */
+#endif
 
-        case APP_FSM_STATE_NFC_INIT:
-            App_SystemPrepareNfcStandbyForStop();
+        g_appFsmRtcMeterWakePending = APP_FALSE;
+        App_FsmMarkComponent(APP_FSM_COMPONENT_METER,
+                             APP_FSM_STATE_METER_INIT,
+                             APP_FALSE,
+                             APP_FALSE,
+                             meterStatus);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
+        /* [TX-AFTER-METER 2026-11-26] 충돌 wake 예약: 검침 결과(성공/실패)와 무관하게
+         * 전송 경로로 이어간다. 검침 실패가 통신까지 막지 않게 하기 위함이며, 실패 시에도
+         * 저장된 이전 레코드로 전송을 계속하는 기존 정책을 그대로 쓴다. */
+        if (g_appFsmTxAfterMeterPending == APP_TRUE)
+        {
+            g_appFsmTxAfterMeterPending = APP_FALSE;
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK,
+                                APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[AlarmCollision]] meter done (st=%ld) -> continue tx path in same wake",
+                     (long)meterStatus);
+        }
+#endif
+        break;
+    }
 
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_WAIT_EVENT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_NFC_INIT:
+        App_SystemPrepareNfcStandbyForStop();
 
-        case APP_FSM_STATE_NFC_WAIT_EVENT:
-            p_component = App_FsmGetComponentMutable(APP_FSM_COMPONENT_NFC);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_WAIT_EVENT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-            APP_LOGN("FSM", "[[Nfc]] wait irq=%u wake=%s comp_evt=%u",
+    case APP_FSM_STATE_NFC_WAIT_EVENT:
+        p_component = App_FsmGetComponentMutable(APP_FSM_COMPONENT_NFC);
+
+        APP_LOGN("FSM", "[[Nfc]] wait irq=%u wake=%s comp_evt=%u",
+                 (unsigned int)g_nfcIrqPending,
+                 App_FsmNfcGetWakeEventName(g_nfcWakeEvent),
+                 (unsigned int)((p_component != NULL) ? p_component->eventPending : 0u));
+
+        if (g_nfcIrqPending == APP_TRUE)
+        {
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NFC_EXCHANGE, APP_TRUE, 0u) == APP_STATUS_OK,
+                                APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC,
+                                 APP_FSM_STATE_NFC_EXCHANGE,
+                                 APP_TRUE,
+                                 APP_FALSE,
+                                 APP_STATUS_OK);
+
+            APP_LOGD("FSM", "trace nfc exchange queued irq=%u wake=%s",
                      (unsigned int)g_nfcIrqPending,
-                     App_FsmNfcGetWakeEventName(g_nfcWakeEvent),
-                     (unsigned int)((p_component != NULL) ? p_component->eventPending : 0u));
-
-            if (g_nfcIrqPending == APP_TRUE)
+                     App_FsmNfcGetWakeEventName(g_nfcWakeEvent));
+        }
+        else
+        {
+            if ((p_component != NULL) && (p_component->eventPending == APP_TRUE))
             {
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NFC_EXCHANGE, APP_TRUE, 0u) == APP_STATUS_OK,
-                                    APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NFC,
-                                     APP_FSM_STATE_NFC_EXCHANGE,
-                                     APP_TRUE,
-                                     APP_FALSE,
-                                     APP_STATUS_OK);
-
-                APP_LOGD("FSM", "trace nfc exchange queued irq=%u wake=%s",
+                APP_LOGD("FSM", "trace nfc defer exchange: component evt only irq=%u wake=%s",
                          (unsigned int)g_nfcIrqPending,
                          App_FsmNfcGetWakeEventName(g_nfcWakeEvent));
             }
-            else
-            {
-                if ((p_component != NULL) && (p_component->eventPending == APP_TRUE))
-                {
-                    APP_LOGD("FSM", "trace nfc defer exchange: component evt only irq=%u wake=%s",
-                             (unsigned int)g_nfcIrqPending,
-                             App_FsmNfcGetWakeEventName(g_nfcWakeEvent));
-                }
 
-                (void)App_NfcSeoulServiceTestMode();
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NFC,
-                                     APP_FSM_STATE_NFC_WAIT_EVENT,
-                                     APP_FALSE,
-                                     APP_FALSE,
-                                     APP_STATUS_OK);
-            }
-
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_NFC_EXCHANGE:
-            APP_RETURN_IF_FALSE(App_FsmNfcProcessWakeEvent() == APP_STATUS_OK, APP_STATUS_FATAL);
-            //Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_WAIT_EVENT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_NFC_RELEASE:
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-
-        case APP_FSM_STATE_AUX_INIT:
-            if (SHT40_Init(APP_I2C_AUX_HANDLE) != HAL_OK)
-            {
-                APP_LOGD("AUX", "SHT3 fail!");
-            }
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_AUX_READ_RESULT, 0u, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_AUX_READ_RESULT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_AuxReadResult() == APP_STATUS_OK, APP_STATUS_FAIL);
-            */
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_NBIOT_INIT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_NbiotInit() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
-        {
-            uint8_t serviceDue = APP_FALSE;
-            uint8_t mgmtDue = APP_FALSE;
-            uint8_t holdBlocked = APP_FALSE;
-
-            APP_RETURN_IF_FALSE(App_FsmUsimHoldGateNbiotWake(&holdBlocked) == APP_STATUS_OK, APP_STATUS_FATAL);
-            if (holdBlocked == APP_TRUE)
-            {
-                g_appFsmWakeCollectionPending = APP_FALSE;
-                g_appFsmTxAfterMeterPending = APP_FALSE;
-                g_appFsmRtcTxWakePending = APP_FALSE;
-                g_appFsmRtcServiceTxWakePending = APP_FALSE;
-                g_appFsmRtcMgmtTxWakePending = APP_FALSE;
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-                App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-                break;
-            }
-
-            /* [ALARM-PRIORITY 2026-11-10] NFC 태깅 연속 웨이크 중에도 만료된
-             * service/mgmt 스케줄을 즉시 발화한다(알람 우선).
-             * 실측(11-09 17:04~20:03): NFC_ED 14초 루프 ~100분 동안 AlarmB(tx) 발화가
-             * 무효화되어 due(18:11:47)가 1h53m 지연되었다(데이터 배출은 mgmt 정기 due가 담당).
-             * 기존은 g_appFsmFirstAttachCycleDone == APP_TRUE 일 때만 CheckDue를
-             * 호출했으므로 첫 사이클 미완료 구간에서 만료가 봉인됐다.
-             * CheckDue는 항상 수행하고, due가 없을 때만 first-attach 게이트를
-             * 적용한다(스킵 로그에 사유를 남겨 재발 시 즉시 식별). */
-            if (g_appFsmRtcTxWakePending != APP_TRUE)
-            {
-                APP_RETURN_IF_FALSE(App_FsmTxScheduleCheckDue(&serviceDue) == APP_STATUS_OK, APP_STATUS_FATAL);
-                {
-                    /* [MGMT-FIXED] 무상태 mgmt due 판정 - 캐시 CheckDue 대체 */
-                    AppDateTime_t mgmtDueTime;
-                    AppDateTime_t mgmtNow;
-                    AppStatus_t mgmtSt = App_FsmGetNextMgmtDueTime(&mgmtDueTime);
-                    APP_RETURN_IF_FALSE((mgmtSt == APP_STATUS_OK) || (mgmtSt == APP_STATUS_NOT_INITIALIZED), mgmtSt);
-                    if ((mgmtSt == APP_STATUS_OK) && (RTC_GetTime(&mgmtNow) == APP_STATUS_OK))
-                    {
-                        if (App_FsmScheduleIsDueOrPast(App_FsmMeterScheduleDateKey(&mgmtDueTime),
-                                                       App_FsmMeterScheduleMsOfDay(&mgmtDueTime),
-                                                       App_FsmMeterScheduleDateKey(&mgmtNow),
-                                                       App_FsmMeterScheduleMsOfDay(&mgmtNow)) == APP_TRUE)
-                        {
-                            mgmtDue = APP_TRUE;
-                        }
-                    }
-                }
-
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
-                /* [MGMT-WINDOW-DUE 2026-11-26] AlarmB 를 거치지 않는 wake(NFC 등)도 창 안이면
-                 * mgmt 를 태운다. 라우팅에서 이미 소비된 날은 dedupe 로 여기서 걸러진다. */
-                if ((mgmtDue != APP_TRUE) && (App_FsmMgmtTxScheduleWindowDue() == APP_TRUE))
-                {
-                    mgmtDue = APP_TRUE;
-                    /* [[MGMT-CONSUME-ON-SUCCESS]] 소비는 전송 성공 후로 미룬다. */
-                    g_appFsmMgmtTxFirePending = APP_TRUE;
-                    APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day) -> consume deferred until tx OK",
-                             (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
-                             (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
-                }
-#endif
-
-                if (g_appFsmMgmtTxCarryPendingAfterAbort == APP_TRUE)
-                {
-                    mgmtDue = APP_TRUE;
-                    g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
-                    g_appFsmMgmtTxFirePending = APP_TRUE;   /* [[MGMT-CONSUME-ON-SUCCESS]] */
-                    APP_LOGW("FSM", "[[MgmtTxSchedule]] revive skipped mgmt once on next wake after high-cost abort");
-                }
-
-                if ((serviceDue != APP_TRUE) && (mgmtDue != APP_TRUE))
-                {
-                    /* [ALARM-PRIORITY v2 2026-11-10] 부팅 첫 사이클(first-attach)이
-                     * 끝나기 전에는 due가 없어도 NBIOT_POWER_ON으로 진행해야 한다.
-                     * v1의 무조건 break가 부팅 attach 사이클을 씹는 회귀(실측 11-10
-                     * 부팅 로그: BootRoutine 큐잉 후 skip -> STOP, attach 0회).
-                     * first-attach 미완료 시에는 원래 동작대로 fall-through 한다. */
-                    if (g_appFsmFirstAttachCycleDone == APP_TRUE)
-                    {
-                        g_appFsmWakeCollectionPending = APP_FALSE;
-                        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-                        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-                        {
-                            AppDateTime_t svcDue;
-                            AppDateTime_t txDue;
-                            uint8_t svcOk = (App_FsmGetNextTxDueTime(&svcDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
-                            uint8_t txOk = (App_FsmGetNextMgmtDueTime(&txDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
-                            APP_LOGN("FSM",
-                                     "[[TxSchedule]] skip attach/send before due | service next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | mgmt next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu",
-                                     (svcOk == APP_TRUE) ? "ok" : "n/a",
-                                     (unsigned long)svcDue.year, (unsigned long)svcDue.month, (unsigned long)svcDue.day,
-                                     (unsigned long)svcDue.hour, (unsigned long)svcDue.minute, (unsigned long)svcDue.second,
-                                     (txOk == APP_TRUE) ? "ok" : "n/a",
-                                     (unsigned long)txDue.year, (unsigned long)txDue.month, (unsigned long)txDue.day,
-                                     (unsigned long)txDue.hour, (unsigned long)txDue.minute, (unsigned long)txDue.second);
-                        }
-                        break;
-                    }
-                    /* else: first-attach cycle pending -> fall through to boot cycle */
-                }
-                else
-                {
-                    /* due가 있으면 first-attach 여부 무관 pendings 세팅(기존 로직) */
-                }
-
-                g_appFsmRtcServiceTxWakePending = serviceDue;
-                g_appFsmRtcMgmtTxWakePending = mgmtDue;
-                g_appFsmRtcTxWakePending = ((serviceDue == APP_TRUE) || (mgmtDue == APP_TRUE)) ? APP_TRUE : APP_FALSE;
-            }
-
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_POWER_ON, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_POWER_ON, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+            (void)App_NfcSeoulServiceTestMode();
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NFC,
+                                 APP_FSM_STATE_NFC_WAIT_EVENT,
+                                 APP_FALSE,
+                                 APP_FALSE,
+                                 APP_STATUS_OK);
         }
 
-        case APP_FSM_STATE_NBIOT_POWER_ON:
-            (void)App_SystemSetNbiotPowered(APP_TRUE);
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_EXCHANGE_AT, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_EXCHANGE_AT, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+    case APP_FSM_STATE_NFC_EXCHANGE:
+        APP_RETURN_IF_FALSE(App_FsmNfcProcessWakeEvent() == APP_STATUS_OK, APP_STATUS_FATAL);
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_WAIT_EVENT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_NFC_RELEASE:
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NFC, APP_FSM_STATE_NFC_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+
+    case APP_FSM_STATE_AUX_INIT:
+        if (SHT40_Init(APP_I2C_AUX_HANDLE) != HAL_OK)
         {
-            uint8_t isBootResetTrack = (g_appFsmFirstAttachCycleDone != APP_TRUE) ? APP_TRUE : APP_FALSE;
-            /* [SERVICE-UNSENT-ONLY 2026-11-27] service 는 저장소를 삭제하지 않는다.
-             * service = 직전 전송 이후 새 레코드(unsent)만 전송 + 전송 표시,
-             * mgmt   = 적재분 전체 전송 + 삭제.  (사용자 정의 역할 분담)
-             * 종전 service 는 전량 전송 + DeleteOldest 였고, 겹침 wake 에서 service 가
-             * 먼저 전량을 지워 mgmt 가 보낼 레코드를 없앴다(실측 11-27 14:21:20:
-             * cnt=4 -> service 전송 -> mgmt cnt=0(skip) -> mgmt 0발). */
-            uint8_t deleteOnServiceTx = APP_FALSE;
-            AppStatus_t trackStatus;
+            APP_LOGD("AUX", "SHT3 fail!");
+        }
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-#if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
-            if ((isBootResetTrack != APP_TRUE) && (g_appFsmWakeCollectionPending == APP_TRUE))
-            {
-                APP_LOGN("FSM", "[[WakeRoutine]] collect device data before attach");
-                APP_RETURN_IF_FALSE(App_SystemRunWakeDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
-                g_appFsmWakeCollectionPending = APP_FALSE;
-            }
-#endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
+    case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_AUX_READ_RESULT, 0u, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-#ifdef SUPPORT_SELFTEST
-            if (isBootResetTrack == APP_TRUE)
-            {
-                APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track before selftest");
-            }
-#else
-            if (isBootResetTrack == APP_TRUE)
-            {
-                APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track");
-            }
-#endif
+    case APP_FSM_STATE_AUX_READ_RESULT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_AuxReadResult() == APP_STATUS_OK, APP_STATUS_FAIL);
+        */
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-            if (isBootResetTrack == APP_TRUE)
-            {
-                //start cold-boot reset/provision flow
-                trackStatus = App_NBIoTColdBootResetTrack();
+    case APP_FSM_STATE_NBIOT_INIT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_NbiotInit() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-                /* [SIM-GUARD] 유심 교체 감지 -> EEPROM 초기화.
-                 * 호출 위치를 selftest ifdef 밖 / attach 성패 판정 앞에 둔다:
-                 *   ① 비-selftest 빌드에서도 반드시 수행
-                 *   ② 정지/해지 유심은 attach 가 실패해 trackStatus != OK 로 조기 반환되므로,
-                 *      그 앞에서 호출해야 교체가 감지된다.
-                 * ICCID 는 App_NbiotSyncPlatformParams() 가 attach 이전에 AT+NCCID? 로
-                 * 이미 확보한다(로컬 SIM 파일 판독이므로 네트워크 등록과 무관).
-                 * 확보 실패(유심 없음/모뎀 무응답)면 INIT_FAILED 로 아무것도 지우지 않는다. */
-                (void)App_SimIdentityGuardCheck();
+    case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
+    {
+        uint8_t serviceDue = APP_FALSE;
+        uint8_t mgmtDue = APP_FALSE;
+        uint8_t holdBlocked = APP_FALSE;
 
-                if (trackStatus != APP_STATUS_OK)
-                {
-                    return App_FsmHandleWakeupLowPower("boot reset track fail", trackStatus);
-                }
-
-#ifdef SUPPORT_SELFTEST
-                APP_LOGN("FSM", "[[BootTrack]] reset/provision success -> run full selftest");
-                APP_RETURN_IF_FALSE(App_SystemRunBootSelfTest() == APP_STATUS_OK, APP_STATUS_FATAL);
-#else
-#if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
-                APP_LOGN("FSM", "[[BootTrack]] reset/provision success -> collect device data");
-                APP_RETURN_IF_FALSE(App_SystemRunWakeDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
-#endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
-#endif /* SUPPORT_SELFTEST */
-
-                /* [[BootLiveTx]] 첫 부팅 강제 1회 전송 (mgmt 서버 전용).
-                 * App_NBIoTColdBootResetTrack() 안에서 이미 attach가 완료된 상태이므로
-                 * 별도 attach 호출 없이 바로 전송한다.
-                 * App_NBIoTTransmitMgmtLiveRecord()는 storage를 건드리지 않고
-                 * 정기 관제 전송(App_NBIoTTransmitMgmtUdp)과 동일한 서버/포트로 보낸다.
-                 * 계량기 프로브나 전송이 실패해도 부팅 시퀀스는 계속 진행한다(FATAL 아님).
-                 */
-                {
-                    AppMeterStorageRecord_t bootLiveRecord;
-                    AppStatus_t liveProbeStatus;
-                    AppStatus_t mgmtTxStatus;
-
-                    //Update DUT battery
-                    {
-                        uint32_t adc_vref = 0, adc_vbat = 0, vbat_mv = 0, vdda_mv = 0;
-                        HAL_StatusTypeDef adcHalStatus;
-
-                        APP_RETURN_IF_FALSE(APP_ADC_BATTERY_HANDLE->Instance == ADC1, APP_STATUS_HW_HANDLE_INVALID);
-                        adcHalStatus = Battery_ReadVoltage_Averaged_mV(&adc_vref, &adc_vbat, &vdda_mv, &vbat_mv);
-                        if (adcHalStatus == HAL_OK)
-                        {
-                            APP_LOGD("FSM", "ADC(vref:%lu, vbat:%lu) Volt(vdda:%lumV, vbat:%lumV)",
-                                     (unsigned long)adc_vref,
-                                     (unsigned long)adc_vbat,
-                                     (unsigned long)vdda_mv,
-                                     (unsigned long)vbat_mv);
-
-                            {
-                                uint8_t voltX10 = (uint8_t)((vbat_mv + 50u) / 100u);
-                                App_UpdateBatteryToOptions(voltX10, 0u);
-                            }
-                        }
-                        else
-                        {
-                            APP_LOGW("FSM", "[[BootLiveTx]] ADC read failed before mgmt send -> keep previous battery option");
-                        }
-                    }
-
-                    (void)memset(&bootLiveRecord, 0, sizeof(bootLiveRecord));
-                    liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
-
-                    if (liveProbeStatus != APP_STATUS_OK)
-                    {
-                        APP_LOGW("FSM", "[[BootLiveTx]] live meter probe failed status=%d, fallback to placeholder to force first send",
-                                 (int)liveProbeStatus);
-                        (void)App_MeterBuildPlaceholderRecord(&bootLiveRecord,
-                                                              APP_FSM_BOOT_METER_SRC_TYPE,
-                                                              APP_FSM_BOOT_METER_TYPE);
-                    }
-
-                    /* 부팅 전송도 플랫폼 등록 + service 플랫폼 TX를 함께 수행:
-                     * - 첫 부팅에 LwM2M 등록/전송을 검증해두면 이후 service 주기 실패 원인을
-                     *   부팅 1회에서 조기 확정할 수 있다.
-                     * - 등록 실패(CME 4 등)여도 service wake track이 mgmt piggyback을
-                     *   보장하므로(Combined diff) 데이터는 반드시 흐른다.
-                     * - mgmt 전송은 기존과 동일하게 항상 수행된다.
-                     */
-                    APP_LOGN("FSM", "[[BootLiveTx]] force first boot send (platform+mgmt)");
-
-                    g_appFsmNbiotBusyWindow = APP_TRUE;
-                    {
-                        AppStatus_t platformStatus;
-
-                        /* 부팅 wake에서만 piggyback 생략: 직후 자체 mgmt 전송이 담당.
-                         * 정기 service wake에는 영향 없도록 호출 후 즉시 해제. */
-                        (void)App_NBIoTSetBootPiggybackSkip(APP_TRUE);
-                        /* [BOOT-DUAL-TX] live(placeholder 포함) 레코드를 service
-                         * 플랫폼 TX에도 사용 -> 첫 부팅이 서비스/관제 양쪽 전송.
-                         * 레코드는 WakeTrack 내에서 1회 소비된다. */
-                        (void)App_NBIoTSetBootServiceLiveRecord(&bootLiveRecord);
-                        platformStatus = App_NBIoTServicePlatformWakeTrack(APP_FALSE);
-                        (void)App_NBIoTSetBootPiggybackSkip(APP_FALSE);
- 
-                        if (platformStatus != APP_STATUS_OK)
-                        {
-                            APP_LOGW("FSM", "[[BootLiveTx]] platform track failed status=%d -> mgmt UDP still follows", (int)platformStatus);
-                        }
-                    }
-
-                    mgmtTxStatus = App_NBIoTTransmitMgmtLiveRecord(&bootLiveRecord);
-                    g_appFsmNbiotBusyWindow = APP_FALSE;
-
-                    if (mgmtTxStatus != APP_STATUS_OK)
-                    {
-                        APP_LOGW("FSM", "[[BootLiveTx]] mgmt send failed status=%d",
-                                 (int)mgmtTxStatus);
-                    }
-#if defined(APP_DEBUG_METER_PERIOD_MS) && \
-    defined(APP_DEBUG_TX_PERIOD_MS) && \
-    defined(APP_DEBUG_MGMT_TX_PERIOD_MS)
-                    else
-                    {
-                        AppStatus_t anchorStatus;
-                        anchorStatus = App_FsmAnchorRegularTxSchedulesFromBootLiveTx();
-                        if (anchorStatus != APP_STATUS_OK)
-                        {
-                            APP_LOGW("FSM", "[[BootLiveTx]] debug re-anchor failed status=%d",
-                                     (int)anchorStatus);
-                        }
-                    }
-#endif
-                }
-            }
-            else
-            {
-                /*
-                 * wakeup 경로도 부팅 시와 완전히 동일한 NB-IoT 절차를 타도록 한다.
-                 * 기존 wake 전용 attach/fast-path 경로(App_NBIoTCarrierAttachMandatory +
-                 * App_FsmRunTxWakeTracks 진입 전 attach)를 사용하지 않고,
-                 * boot와 동일하게 cold-boot reset/provision track를 그대로 수행한다.
-                 */
-                APP_LOGN("FSM", "[[BootTrack]] wakeup -> run same cold-boot reset/provision track as board boot");
-
-                /* [mgmt-only wake] service 웨이크 보류 플래그가 모두 없으면 mgmt 전용
-                 * 웨이크로 보고 ColdBootResetTrack 내 provisioning/finalize
-                 * (bootstrap 등록 + EVTIND 대기)를 생략시킨다.
-                 * service/부팅/동시 due 웨이크는 플래그가 내려가 기존 풀 코스를 유지한다.
-                 * 플래그는 트랙 실행 후 즉시 해제해 다음 세션에 영향을 주지 않는다. */
-                (void)App_NBIoTSetMgmtOnlyWake(
-                    ((g_appFsmRtcServiceTxWakePending != APP_TRUE) &&
-                     (g_appFsmRtcTxWakePending        != APP_TRUE)) ? APP_TRUE : APP_FALSE);
-                trackStatus = App_NBIoTColdBootResetTrack();
-                if (trackStatus != APP_STATUS_OK)
-                {
-                    return App_FsmHandleWakeupLowPower("wake boot-aligned track fail", trackStatus);
-                }
-
-                g_appFsmNbiotBusyWindow = APP_TRUE;
-                (void)App_FsmRunTxWakeTracks(deleteOnServiceTx);
-                g_appFsmNbiotBusyWindow = APP_FALSE;
-                (void)App_NBIoTSetMgmtOnlyWake(APP_FALSE);
-            }
-
-            APP_RETURN_IF_FALSE(App_NBIoTCarrierPowerOffMandatory() == APP_STATUS_OK, APP_STATUS_FATAL);
-            App_FsmUsimHoldClear();
-            g_appFsmFirstAttachCycleDone = APP_TRUE;
+        APP_RETURN_IF_FALSE(App_FsmUsimHoldGateNbiotWake(&holdBlocked) == APP_STATUS_OK, APP_STATUS_FATAL);
+        if (holdBlocked == APP_TRUE)
+        {
+            g_appFsmWakeCollectionPending = APP_FALSE;
+            g_appFsmTxAfterMeterPending = APP_FALSE;
             g_appFsmRtcTxWakePending = APP_FALSE;
             g_appFsmRtcServiceTxWakePending = APP_FALSE;
             g_appFsmRtcMgmtTxWakePending = APP_FALSE;
-            g_appFsmTxAfterMeterPending = APP_FALSE;
-
             App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
             App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
             break;
         }
 
-        case APP_FSM_STATE_SERVER_INIT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_ServerInit() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_PREPARE_PACKET, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_SERVER_PREPARE_PACKET:
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_SERVER_REQUEST_SEND, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_REQUEST_SEND, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_SERVER_REQUEST_SEND:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_ServerRequestSend() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            //Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_RTC_INIT:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_RtcInit() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_WAKE_SERVICE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_RTC_WAKE_SERVICE:
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_RTC_APPLY_SYNC, 0u, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_APPLY_SYNC, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-
-        case APP_FSM_STATE_RTC_APPLY_SYNC:
+        /* [ALARM-PRIORITY 2026-11-10] NFC 태깅 연속 웨이크 중에도 만료된
+         * service/mgmt 스케줄을 즉시 발화한다(알람 우선).
+         * 실측(11-09 17:04~20:03): NFC_ED 14초 루프 ~100분 동안 AlarmB(tx) 발화가
+         * 무효화되어 due(18:11:47)가 1h53m 지연되었다(데이터 배출은 mgmt 정기 due가 담당).
+         * 기존은 g_appFsmFirstAttachCycleDone == APP_TRUE 일 때만 CheckDue를
+         * 호출했으므로 첫 사이클 미완료 구간에서 만료가 봉인됐다.
+         * CheckDue는 항상 수행하고, due가 없을 때만 first-attach 게이트를
+         * 적용한다(스킵 로그에 사유를 남겨 재발 시 즉시 식별). */
+        if (g_appFsmRtcTxWakePending != APP_TRUE)
         {
-            uint32_t rtcAlarmFlags;
+            APP_RETURN_IF_FALSE(App_FsmTxScheduleCheckDue(&serviceDue) == APP_STATUS_OK, APP_STATUS_FATAL);
+            {
+                /* [MGMT-FIXED] 무상태 mgmt due 판정 - 캐시 CheckDue 대체 */
+                AppDateTime_t mgmtDueTime;
+                AppDateTime_t mgmtNow;
+                AppStatus_t mgmtSt = App_FsmGetNextMgmtDueTime(&mgmtDueTime);
+                APP_RETURN_IF_FALSE((mgmtSt == APP_STATUS_OK) || (mgmtSt == APP_STATUS_NOT_INITIALIZED), mgmtSt);
+                if ((mgmtSt == APP_STATUS_OK) && (RTC_GetTime(&mgmtNow) == APP_STATUS_OK))
+                {
+                    if (App_FsmScheduleIsDueOrPast(App_FsmMeterScheduleDateKey(&mgmtDueTime),
+                                                   App_FsmMeterScheduleMsOfDay(&mgmtDueTime),
+                                                   App_FsmMeterScheduleDateKey(&mgmtNow),
+                                                   App_FsmMeterScheduleMsOfDay(&mgmtNow)) == APP_TRUE)
+                    {
+                        mgmtDue = APP_TRUE;
+                    }
+                }
+            }
 
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            rtcAlarmFlags = App_SystemConsumeRtcAlarmFlags();
-            if ((rtcAlarmFlags & WAKEUP_MASK_RTC_ALARM) != 0u)
+#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
+            /* [MGMT-WINDOW-DUE 2026-11-26] AlarmB 를 거치지 않는 wake(NFC 등)도 창 안이면
+             * mgmt 를 태운다. 라우팅에서 이미 소비된 날은 dedupe 로 여기서 걸러진다. */
+            if ((mgmtDue != APP_TRUE) && (App_FsmMgmtTxScheduleWindowDue() == APP_TRUE))
             {
-                APP_RETURN_IF_FALSE(App_FsmHandleRtcWakeRouting(rtcAlarmFlags) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+                mgmtDue = APP_TRUE;
+                /* [[MGMT-CONSUME-ON-SUCCESS]] 소비는 전송 성공 후로 미룬다. */
+                g_appFsmMgmtTxFirePending = APP_TRUE;
+                APP_LOGN("FSM", "[[MgmtTxSchedule]] due by window (%u~%u h, once per day) -> consume deferred until tx OK",
+                         (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
+                         (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
             }
-            else if (g_appFsmRtcTxWakePending == APP_TRUE)
-            {
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[AlarmCollision]] short deferred wake -> queue service/mgmt transmit path");
-            }
-            else if (g_appFsmWakeCollectionPending != APP_TRUE)
-            {
-#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
-                /*
-                 * [[EPC TEST3]] NB-IoT가 의도적으로 오동작하는 시나리오에서도
-                 * 매 웨이크업마다 자가진단 결과가 필요하다. RTC가 무효해 Alarm A/B가
-                 * 걸리지 않는 순수 WUT 웨이크업이라도, Alarm A(검침)와 동일하게
-                 * METER_WAIT_TRIGGER를 큐에 넣어 METER_PARSE_REPLY 안의 강제
-                 * 자가진단(App_SelfTestRunPeriodicMeterWakeSequence)이 반드시
-                 * 실행되도록 라우팅을 추가한다.
-                 *
-                 * 주의: App_FsmMeterScheduleConsumeDueNow()는 호출하지 않는다.
-                 * 이 함수는 App_FsmMeterScheduleEnsureInitialized() 내부에서
-                 * IsUpdatedRTC()가 FALSE면 즉시 APP_STATUS_NOT_INITIALIZED를 반환하고
-                 * 아무 것도 갱신하지 않으므로(스케줄 오염 없음) 굳이 호출할 필요가 없고,
-                 * 여기서는 오직 METER 상태 큐잉만으로 자가진단 트리거 역할을 한다.
-                 */
-                g_appFsmRtcMeterWakePending = APP_TRUE;
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[EPC TEST3]] WUT-only wake -> force METER_WAIT_TRIGGER for periodic self-test");
 #endif
-                g_appFsmWakeCollectionPending = APP_TRUE;
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[WakeRoutine]] RTC/WUT wake -> queue collect/attach/send/poweroff");
+
+            if (g_appFsmMgmtTxCarryPendingAfterAbort == APP_TRUE)
+            {
+                mgmtDue = APP_TRUE;
+                g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
+                g_appFsmMgmtTxFirePending = APP_TRUE; /* [[MGMT-CONSUME-ON-SUCCESS]] */
+                APP_LOGW("FSM", "[[MgmtTxSchedule]] revive skipped mgmt once on next wake after high-cost abort");
             }
-            // Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+
+            if ((serviceDue != APP_TRUE) && (mgmtDue != APP_TRUE))
+            {
+                /* [ALARM-PRIORITY v2 2026-11-10] 부팅 첫 사이클(first-attach)이
+                 * 끝나기 전에는 due가 없어도 NBIOT_POWER_ON으로 진행해야 한다.
+                 * v1의 무조건 break가 부팅 attach 사이클을 씹는 회귀(실측 11-10
+                 * 부팅 로그: BootRoutine 큐잉 후 skip -> STOP, attach 0회).
+                 * first-attach 미완료 시에는 원래 동작대로 fall-through 한다. */
+                if (g_appFsmFirstAttachCycleDone == APP_TRUE)
+                {
+                    g_appFsmWakeCollectionPending = APP_FALSE;
+                    App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+                    App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+                    {
+                        AppDateTime_t svcDue;
+                        AppDateTime_t txDue;
+                        uint8_t svcOk = (App_FsmGetNextTxDueTime(&svcDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+                        uint8_t txOk = (App_FsmGetNextMgmtDueTime(&txDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+                        APP_LOGN("FSM",
+                                 "[[TxSchedule]] skip attach/send before due | service next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | mgmt next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu",
+                                 (svcOk == APP_TRUE) ? "ok" : "n/a",
+                                 (unsigned long)svcDue.year, (unsigned long)svcDue.month, (unsigned long)svcDue.day,
+                                 (unsigned long)svcDue.hour, (unsigned long)svcDue.minute, (unsigned long)svcDue.second,
+                                 (txOk == APP_TRUE) ? "ok" : "n/a",
+                                 (unsigned long)txDue.year, (unsigned long)txDue.month, (unsigned long)txDue.day,
+                                 (unsigned long)txDue.hour, (unsigned long)txDue.minute, (unsigned long)txDue.second);
+                    }
+                    break;
+                }
+                /* else: first-attach cycle pending -> fall through to boot cycle */
+            }
+            else
+            {
+                /* due가 있으면 first-attach 여부 무관 pendings 세팅(기존 로직) */
+            }
+
+            g_appFsmRtcServiceTxWakePending = serviceDue;
+            g_appFsmRtcMgmtTxWakePending = mgmtDue;
+            g_appFsmRtcTxWakePending = ((serviceDue == APP_TRUE) || (mgmtDue == APP_TRUE)) ? APP_TRUE : APP_FALSE;
         }
 
-        case APP_FSM_STATE_RTC_READY:
-            App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_POWER_ON, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_POWER_ON, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+    }
 
-        case APP_FSM_STATE_LPTIM_INIT:
-            /* pseudo code*/
+    case APP_FSM_STATE_NBIOT_POWER_ON:
+        (void)App_SystemSetNbiotPowered(APP_TRUE);
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_EXCHANGE_AT, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_EXCHANGE_AT, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+    {
+        uint8_t isBootResetTrack = (g_appFsmFirstAttachCycleDone != APP_TRUE) ? APP_TRUE : APP_FALSE;
+        /* [SERVICE-UNSENT-ONLY 2026-11-27] service 는 저장소를 삭제하지 않는다.
+         * service = 직전 전송 이후 새 레코드(unsent)만 전송 + 전송 표시,
+         * mgmt   = 적재분 전체 전송 + 삭제.  (사용자 정의 역할 분담)
+         * 종전 service 는 전량 전송 + DeleteOldest 였고, 겹침 wake 에서 service 가
+         * 먼저 전량을 지워 mgmt 가 보낼 레코드를 없앴다(실측 11-27 14:21:20:
+         * cnt=4 -> service 전송 -> mgmt cnt=0(skip) -> mgmt 0발). */
+        uint8_t deleteOnServiceTx = APP_FALSE;
+        AppStatus_t trackStatus;
+
+#if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
+        if ((isBootResetTrack != APP_TRUE) && (g_appFsmWakeCollectionPending == APP_TRUE))
+        {
+            APP_LOGN("FSM", "[[WakeRoutine]] collect device data before attach");
+            APP_RETURN_IF_FALSE(App_SystemRunWakeDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
+            g_appFsmWakeCollectionPending = APP_FALSE;
+        }
+#endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
+
+#ifdef SUPPORT_SELFTEST
+        if (isBootResetTrack == APP_TRUE)
+        {
+            APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track before selftest");
+        }
+#else
+        if (isBootResetTrack == APP_TRUE)
+        {
+            APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track");
+        }
+#endif
+
+        if (isBootResetTrack == APP_TRUE)
+        {
+            // start cold-boot reset/provision flow
+            trackStatus = App_NBIoTColdBootResetTrack();
+
+            /* [SIM-GUARD] 유심 교체 감지 -> EEPROM 초기화.
+             * 호출 위치를 selftest ifdef 밖 / attach 성패 판정 앞에 둔다:
+             *   ① 비-selftest 빌드에서도 반드시 수행
+             *   ② 정지/해지 유심은 attach 가 실패해 trackStatus != OK 로 조기 반환되므로,
+             *      그 앞에서 호출해야 교체가 감지된다.
+             * ICCID 는 App_NbiotSyncPlatformParams() 가 attach 이전에 AT+NCCID? 로
+             * 이미 확보한다(로컬 SIM 파일 판독이므로 네트워크 등록과 무관).
+             * 확보 실패(유심 없음/모뎀 무응답)면 INIT_FAILED 로 아무것도 지우지 않는다. */
+            (void)App_SimIdentityGuardCheck();
+
+            if (trackStatus != APP_STATUS_OK)
+            {
+                return App_FsmHandleWakeupLowPower("boot reset track fail", trackStatus);
+            }
+
+#ifdef SUPPORT_SELFTEST
+            APP_LOGN("FSM", "[[BootTrack]] reset/provision success -> run full selftest");
+            APP_RETURN_IF_FALSE(App_SystemRunBootSelfTest() == APP_STATUS_OK, APP_STATUS_FATAL);
+#else
+#if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
+            APP_LOGN("FSM", "[[BootTrack]] reset/provision success -> collect device data");
+            APP_RETURN_IF_FALSE(App_SystemRunWakeDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
+#endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
+#endif /* SUPPORT_SELFTEST */
+
+            /* [[BootLiveTx]] 첫 부팅 강제 1회 전송 (mgmt 서버 전용).
+             * App_NBIoTColdBootResetTrack() 안에서 이미 attach가 완료된 상태이므로
+             * 별도 attach 호출 없이 바로 전송한다.
+             * App_NBIoTTransmitMgmtLiveRecord()는 storage를 건드리지 않고
+             * 정기 관제 전송(App_NBIoTTransmitMgmtUdp)과 동일한 서버/포트로 보낸다.
+             * 계량기 프로브나 전송이 실패해도 부팅 시퀀스는 계속 진행한다(FATAL 아님).
+             */
+            {
+                AppMeterStorageRecord_t bootLiveRecord;
+                AppStatus_t liveProbeStatus;
+                AppStatus_t mgmtTxStatus;
+
+                // Update DUT battery
+                {
+                    uint32_t adc_vref = 0, adc_vbat = 0, vbat_mv = 0, vdda_mv = 0;
+                    HAL_StatusTypeDef adcHalStatus;
+
+                    APP_RETURN_IF_FALSE(APP_ADC_BATTERY_HANDLE->Instance == ADC1, APP_STATUS_HW_HANDLE_INVALID);
+                    adcHalStatus = Battery_ReadVoltage_Averaged_mV(&adc_vref, &adc_vbat, &vdda_mv, &vbat_mv);
+                    if (adcHalStatus == HAL_OK)
+                    {
+                        APP_LOGD("FSM", "ADC(vref:%lu, vbat:%lu) Volt(vdda:%lumV, vbat:%lumV)",
+                                 (unsigned long)adc_vref,
+                                 (unsigned long)adc_vbat,
+                                 (unsigned long)vdda_mv,
+                                 (unsigned long)vbat_mv);
+
+                        {
+                            uint8_t voltX10 = (uint8_t)((vbat_mv + 50u) / 100u);
+                            App_UpdateBatteryToOptions(voltX10, 0u);
+                        }
+                    }
+                    else
+                    {
+                        APP_LOGW("FSM", "[[BootLiveTx]] ADC read failed before mgmt send -> keep previous battery option");
+                    }
+                }
+
+                (void)memset(&bootLiveRecord, 0, sizeof(bootLiveRecord));
+                liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
+
+                if (liveProbeStatus != APP_STATUS_OK)
+                {
+                    APP_LOGW("FSM", "[[BootLiveTx]] live meter probe failed status=%d, fallback to placeholder to force first send",
+                             (int)liveProbeStatus);
+                    (void)App_MeterBuildPlaceholderRecord(&bootLiveRecord,
+                                                          App_FsmBootMeterSrcType(),
+                                                          App_FsmBootMeterType());
+                }
+
+                /* 부팅 전송도 플랫폼 등록 + service 플랫폼 TX를 함께 수행:
+                 * - 첫 부팅에 LwM2M 등록/전송을 검증해두면 이후 service 주기 실패 원인을
+                 *   부팅 1회에서 조기 확정할 수 있다.
+                 * - 등록 실패(CME 4 등)여도 service wake track이 mgmt piggyback을
+                 *   보장하므로(Combined diff) 데이터는 반드시 흐른다.
+                 * - mgmt 전송은 기존과 동일하게 항상 수행된다.
+                 */
+                APP_LOGN("FSM", "[[BootLiveTx]] force first boot send (platform+mgmt)");
+
+                g_appFsmNbiotBusyWindow = APP_TRUE;
+                {
+                    AppStatus_t platformStatus;
+
+                    /* 부팅 wake에서만 piggyback 생략: 직후 자체 mgmt 전송이 담당.
+                     * 정기 service wake에는 영향 없도록 호출 후 즉시 해제. */
+                    (void)App_NBIoTSetBootPiggybackSkip(APP_TRUE);
+                    /* [BOOT-DUAL-TX] live(placeholder 포함) 레코드를 service
+                     * 플랫폼 TX에도 사용 -> 첫 부팅이 서비스/관제 양쪽 전송.
+                     * 레코드는 WakeTrack 내에서 1회 소비된다. */
+                    (void)App_NBIoTSetBootServiceLiveRecord(&bootLiveRecord);
+                    platformStatus = App_NBIoTServicePlatformWakeTrack(APP_FALSE);
+                    (void)App_NBIoTSetBootPiggybackSkip(APP_FALSE);
+
+                    if (platformStatus != APP_STATUS_OK)
+                    {
+                        APP_LOGW("FSM", "[[BootLiveTx]] platform track failed status=%d -> mgmt UDP still follows", (int)platformStatus);
+                    }
+                }
+
+                mgmtTxStatus = App_NBIoTTransmitMgmtLiveRecord(&bootLiveRecord);
+                g_appFsmNbiotBusyWindow = APP_FALSE;
+
+                if (mgmtTxStatus != APP_STATUS_OK)
+                {
+                    APP_LOGW("FSM", "[[BootLiveTx]] mgmt send failed status=%d",
+                             (int)mgmtTxStatus);
+                }
+#if defined(APP_DEBUG_METER_PERIOD_MS) && \
+    defined(APP_DEBUG_TX_PERIOD_MS) &&    \
+    defined(APP_DEBUG_MGMT_TX_PERIOD_MS)
+                else
+                {
+                    AppStatus_t anchorStatus;
+                    anchorStatus = App_FsmAnchorRegularTxSchedulesFromBootLiveTx();
+                    if (anchorStatus != APP_STATUS_OK)
+                    {
+                        APP_LOGW("FSM", "[[BootLiveTx]] debug re-anchor failed status=%d",
+                                 (int)anchorStatus);
+                    }
+                }
+#endif
+            }
+        }
+        else
+        {
             /*
-                do something;
-                APP_RETURN_IF_FALSE(App_RtcInit() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_WAKE_SERVICE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+             * wakeup 경로도 부팅 시와 완전히 동일한 NB-IoT 절차를 타도록 한다.
+             * 기존 wake 전용 attach/fast-path 경로(App_NBIoTCarrierAttachMandatory +
+             * App_FsmRunTxWakeTracks 진입 전 attach)를 사용하지 않고,
+             * boot와 동일하게 cold-boot reset/provision track를 그대로 수행한다.
+             */
+            APP_LOGN("FSM", "[[BootTrack]] wakeup -> run same cold-boot reset/provision track as board boot");
 
-        case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_LPTIM_APPLY_SYNC, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-            App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_APPLY_SYNC, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+            /* [mgmt-only wake] service 웨이크 보류 플래그가 모두 없으면 mgmt 전용
+             * 웨이크로 보고 ColdBootResetTrack 내 provisioning/finalize
+             * (bootstrap 등록 + EVTIND 대기)를 생략시킨다.
+             * service/부팅/동시 due 웨이크는 플래그가 내려가 기존 풀 코스를 유지한다.
+             * 플래그는 트랙 실행 후 즉시 해제해 다음 세션에 영향을 주지 않는다. */
+            (void)App_NBIoTSetMgmtOnlyWake(
+                ((g_appFsmRtcServiceTxWakePending != APP_TRUE) &&
+                 (g_appFsmRtcTxWakePending != APP_TRUE))
+                    ? APP_TRUE
+                    : APP_FALSE);
+            trackStatus = App_NBIoTColdBootResetTrack();
+            if (trackStatus != APP_STATUS_OK)
+            {
+                return App_FsmHandleWakeupLowPower("wake boot-aligned track fail", trackStatus);
+            }
 
-        case APP_FSM_STATE_LPTIM_APPLY_SYNC:
-            /* pseudo code*/
+            g_appFsmNbiotBusyWindow = APP_TRUE;
+            (void)App_FsmRunTxWakeTracks(deleteOnServiceTx);
+            g_appFsmNbiotBusyWindow = APP_FALSE;
+            (void)App_NBIoTSetMgmtOnlyWake(APP_FALSE);
+        }
+
+        APP_RETURN_IF_FALSE(App_NBIoTCarrierPowerOffMandatory() == APP_STATUS_OK, APP_STATUS_FATAL);
+        App_FsmUsimHoldClear();
+        g_appFsmFirstAttachCycleDone = APP_TRUE;
+        g_appFsmRtcTxWakePending = APP_FALSE;
+        g_appFsmRtcServiceTxWakePending = APP_FALSE;
+        g_appFsmRtcMgmtTxWakePending = APP_FALSE;
+        g_appFsmTxAfterMeterPending = APP_FALSE;
+
+        App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+    }
+
+    case APP_FSM_STATE_SERVER_INIT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_ServerInit() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_PREPARE_PACKET, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_SERVER_PREPARE_PACKET:
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_SERVER_REQUEST_SEND, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_REQUEST_SEND, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_SERVER_REQUEST_SEND:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_ServerRequestSend() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_SERVER, APP_FSM_STATE_SERVER_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_RTC_INIT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_RtcInit() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_WAKE_SERVICE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_RTC_WAKE_SERVICE:
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_RTC_APPLY_SYNC, 0u, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_APPLY_SYNC, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_RTC_APPLY_SYNC:
+    {
+        uint32_t rtcAlarmFlags;
+
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        rtcAlarmFlags = App_SystemConsumeRtcAlarmFlags();
+        if ((rtcAlarmFlags & WAKEUP_MASK_RTC_ALARM) != 0u)
+        {
+            APP_RETURN_IF_FALSE(App_FsmHandleRtcWakeRouting(rtcAlarmFlags) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        }
+        else if (g_appFsmRtcTxWakePending == APP_TRUE)
+        {
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[AlarmCollision]] short deferred wake -> queue service/mgmt transmit path");
+        }
+        else if (g_appFsmWakeCollectionPending != APP_TRUE)
+        {
+#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
             /*
-                do something;
-                APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            if (g_appFsmWakeCollectionPending != APP_TRUE)
-            {
-                g_appFsmWakeCollectionPending = APP_TRUE;
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[WakeRoutine]] LPTIM wake -> queue collect/attach/send/poweroff");
-            }
-            //Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
-        case APP_FSM_STATE_LPTIM_READY:
-            App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+             * [[EPC TEST3]] NB-IoT가 의도적으로 오동작하는 시나리오에서도
+             * 매 웨이크업마다 자가진단 결과가 필요하다. RTC가 무효해 Alarm A/B가
+             * 걸리지 않는 순수 WUT 웨이크업이라도, Alarm A(검침)와 동일하게
+             * METER_WAIT_TRIGGER를 큐에 넣어 METER_PARSE_REPLY 안의 강제
+             * 자가진단(App_SelfTestRunPeriodicMeterWakeSequence)이 반드시
+             * 실행되도록 라우팅을 추가한다.
+             *
+             * 주의: App_FsmMeterScheduleConsumeDueNow()는 호출하지 않는다.
+             * 이 함수는 App_FsmMeterScheduleEnsureInitialized() 내부에서
+             * IsUpdatedRTC()가 FALSE면 즉시 APP_STATUS_NOT_INITIALIZED를 반환하고
+             * 아무 것도 갱신하지 않으므로(스케줄 오염 없음) 굳이 호출할 필요가 없고,
+             * 여기서는 오직 METER 상태 큐잉만으로 자가진단 트리거 역할을 한다.
+             */
+            g_appFsmRtcMeterWakePending = APP_TRUE;
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[EPC TEST3]] WUT-only wake -> force METER_WAIT_TRIGGER for periodic self-test");
+#endif
+            g_appFsmWakeCollectionPending = APP_TRUE;
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[WakeRoutine]] RTC/WUT wake -> queue collect/attach/send/poweroff");
+        }
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+    }
 
-        case APP_FSM_STATE_WATCHDOG_INIT:
-            APP_LOGD("FSM", "state:%s", App_FsmGetStateName(currentState));
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_WATCHDOG_FEED, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); //eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_FEED, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_RTC_READY:
+        App_FsmMarkComponent(APP_FSM_COMPONENT_RTC, APP_FSM_STATE_RTC_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_WATCHDOG_FEED:
-            APP_LOGD("FSM", "state:%s", App_FsmGetStateName(currentState));
-            App_HwFeedEWD();
-            //Clear eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_FEED, APP_FALSE, APP_FALSE, APP_STATUS_OK); //release eventPending. can entry stop mode
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_LPTIM_INIT:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_RtcInit() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_WAKE_SERVICE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_STORAGE_INIT:
-            AppDeviceConfig_t cfg;
-            AppMeterServerFormatOptions_t opt;
+    case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_LPTIM_APPLY_SYNC, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+        App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_APPLY_SYNC, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-            if (App_DeviceConfigLoad(&cfg) == APP_STATUS_NOT_INITIALIZED)
-            {
-                App_DeviceConfigSave(&cfg);   /* [PROD-SLIM] 최초 1회만 기록(부팅 카운터 삭제) */
-            }
-            App_DeviceConfigDump(&cfg);
+    case APP_FSM_STATE_LPTIM_APPLY_SYNC:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        if (g_appFsmWakeCollectionPending != APP_TRUE)
+        {
+            g_appFsmWakeCollectionPending = APP_TRUE;
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[WakeRoutine]] LPTIM wake -> queue collect/attach/send/poweroff");
+        }
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+    case APP_FSM_STATE_LPTIM_READY:
+        App_FsmMarkComponent(APP_FSM_COMPONENT_LPTIM, APP_FSM_STATE_LPTIM_READY, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-            if (App_MeterServerOptionsLoad(&opt) == APP_STATUS_NOT_INITIALIZED)
-            {
-                App_MeterServerOptionsSave(&opt);
-            }
-            App_MeterServerOptionsDump(&opt);
+    case APP_FSM_STATE_WATCHDOG_INIT:
+        APP_LOGD("FSM", "state:%s", App_FsmGetStateName(currentState));
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_WATCHDOG_FEED, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); // eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_FEED, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_SERVICE, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); //eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_SERVICE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_WATCHDOG_FEED:
+        APP_LOGD("FSM", "state:%s", App_FsmGetStateName(currentState));
+        App_HwFeedEWD();
+        // Clear eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_WATCHDOG, APP_FSM_STATE_WATCHDOG_FEED, APP_FALSE, APP_FALSE, APP_STATUS_OK); // release eventPending. can entry stop mode
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
 
-        case APP_FSM_STATE_STORAGE_SERVICE:
-            /* pseudo code*/
-            /*
-                do something;
-                APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
-            */
-            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_RELEASE, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); //eventPending
-            App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+    case APP_FSM_STATE_STORAGE_INIT:
+        AppDeviceConfig_t cfg;
+        AppMeterServerFormatOptions_t opt;
 
-        case APP_FSM_STATE_STORAGE_RELEASE:
-            if (g_appFsmInitialBootRoutineQueued != APP_TRUE)
-            {
-                g_appFsmInitialBootRoutineQueued = APP_TRUE;
-                APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
-                App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-                APP_LOGN("FSM", "[[BootRoutine]] queue first attach/selftest/send/poweroff cycle");
-            }
-            App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
-            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-            break;
+        if (App_DeviceConfigLoad(&cfg) == APP_STATUS_NOT_INITIALIZED)
+        {
+            App_DeviceConfigSave(&cfg); /* [PROD-SLIM] 최초 1회만 기록(부팅 카운터 삭제) */
+        }
+        App_DeviceConfigDump(&cfg);
 
-        case APP_FSM_STATE_FAULT:
-            App_FsmSetDecision(APP_FSM_DECISION_REQUIRE_SAFE);
-            break;
+        if (App_MeterServerOptionsLoad(&opt) == APP_STATUS_NOT_INITIALIZED)
+        {
+            App_MeterServerOptionsSave(&opt);
+        }
+        App_MeterServerOptionsDump(&opt);
 
-        case APP_FSM_STATE_IDLE:
-        case APP_FSM_STATE_INIT:
-        default:
-            App_FsmSetDecision(APP_FSM_DECISION_ALLOW_IDLE);
-            break;
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_SERVICE, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); // eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_SERVICE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_STORAGE_SERVICE:
+        /* pseudo code*/
+        /*
+            do something;
+            APP_RETURN_IF_FALSE(App_RtcApplySync() == APP_STATUS_OK, APP_STATUS_FATAL);
+        */
+        APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_STORAGE_RELEASE, APP_TRUE, APP_FALSE) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL); // eventPending
+        App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_STORAGE_RELEASE:
+        if (g_appFsmInitialBootRoutineQueued != APP_TRUE)
+        {
+            g_appFsmInitialBootRoutineQueued = APP_TRUE;
+            APP_RETURN_IF_FALSE(App_FsmQueueStateBack(APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, 0u) == APP_STATUS_OK, APP_STATUS_MSGQ_FULL);
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_DECIDE_WAKE, APP_TRUE, APP_FALSE, APP_STATUS_OK);
+            APP_LOGN("FSM", "[[BootRoutine]] queue first attach/selftest/send/poweroff cycle");
+        }
+        App_FsmMarkComponent(APP_FSM_COMPONENT_STORAGE, APP_FSM_STATE_STORAGE_RELEASE, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+        App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+        break;
+
+    case APP_FSM_STATE_FAULT:
+        App_FsmSetDecision(APP_FSM_DECISION_REQUIRE_SAFE);
+        break;
+
+    case APP_FSM_STATE_IDLE:
+    case APP_FSM_STATE_INIT:
+    default:
+        App_FsmSetDecision(APP_FSM_DECISION_ALLOW_IDLE);
+        break;
     }
 
     return APP_STATUS_OK;
@@ -4925,12 +5072,14 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
      * app_nbiot.c App_NbiotQualityReportMaybeSend가 담당). */
     qrepStatus = App_FsmGetNextQrepDueTime(&qrepDueTime);
     APP_RETURN_IF_FALSE((qrepStatus == APP_STATUS_OK) ||
-                        (qrepStatus == APP_STATUS_NOT_INITIALIZED), qrepStatus);
+                            (qrepStatus == APP_STATUS_NOT_INITIALIZED),
+                        qrepStatus);
 
     /* [QREP-UNIFY] mgmt due도 QREP과 동일 - 무상태 즉석 계산 */
     mgmtDueStatus = App_FsmGetNextMgmtDueTime(&mgmtDueTime);
     APP_RETURN_IF_FALSE((mgmtDueStatus == APP_STATUS_OK) ||
-                        (mgmtDueStatus == APP_STATUS_NOT_INITIALIZED), mgmtDueStatus);
+                            (mgmtDueStatus == APP_STATUS_NOT_INITIALIZED),
+                        mgmtDueStatus);
 
     if ((serviceStatus != APP_STATUS_OK) && (mgmtDueStatus != APP_STATUS_OK) &&
 
@@ -5058,8 +5207,8 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
     {
         status = App_FsmMeterScheduleConsumeDueNow();
         APP_RETURN_IF_FALSE((status == APP_STATUS_OK) ||
-                            (status == APP_STATUS_MSGQ_EMPTY) ||
-                            (status == APP_STATUS_NOT_INITIALIZED),
+                                (status == APP_STATUS_MSGQ_EMPTY) ||
+                                (status == APP_STATUS_NOT_INITIALIZED),
                             status);
     }
 
@@ -5067,8 +5216,8 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
     {
         status = App_FsmTxScheduleConsumeDueNow(&serviceConsumed);
         APP_RETURN_IF_FALSE((status == APP_STATUS_OK) ||
-                            (status == APP_STATUS_MSGQ_EMPTY) ||
-                            (status == APP_STATUS_NOT_INITIALIZED),
+                                (status == APP_STATUS_MSGQ_EMPTY) ||
+                                (status == APP_STATUS_NOT_INITIALIZED),
                             status);
 
         /* [QREP-ONLY-WAKE] service/mgmt 어느 쪽 due도 아닌 AlarmB 발화는
@@ -5083,7 +5232,9 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
             {
 #if (APP_QUALITY_REPORT_INTERVAL_DAYS >= 2u)
                 qrepParityDay = (((uint32_t)qrepNow.day % 2u) ==
-                                 (uint32_t)APP_QUALITY_REPORT_DAY_PARITY) ? APP_TRUE : APP_FALSE;
+                                 (uint32_t)APP_QUALITY_REPORT_DAY_PARITY)
+                                    ? APP_TRUE
+                                    : APP_FALSE;
 #endif
                 if ((qrepParityDay == APP_TRUE) &&
                     ((uint32_t)qrepNow.hour >= (uint32_t)APP_QUALITY_REPORT_WINDOW_START_HOUR) &&
@@ -5131,7 +5282,9 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
             g_appFsmRtcServiceTxWakePending = ((serviceConsumed == APP_TRUE) || (mgmtConsumed == APP_TRUE)) ? APP_TRUE : APP_FALSE;
             g_appFsmRtcMgmtTxWakePending = mgmtWindowDue;
             g_appFsmRtcTxWakePending = ((g_appFsmRtcServiceTxWakePending == APP_TRUE) ||
-                                        (mgmtWindowDue == APP_TRUE)) ? APP_TRUE : APP_FALSE;
+                                        (mgmtWindowDue == APP_TRUE))
+                                           ? APP_TRUE
+                                           : APP_FALSE;
         }
 #else
         g_appFsmRtcServiceTxWakePending = serviceConsumed;
@@ -5257,7 +5410,7 @@ AppStatus_t App_FsmRun(void)
     }
     APP_RETURN_IF_FALSE(status == APP_STATUS_MSGQ_EMPTY, status);
 
-    if(App_FsmIsSignalEventPending())
+    if (App_FsmIsSignalEventPending())
     {
         APP_LOGD("FSM", "EventPending. don't stop allow");
         return App_SystemRequestLowPower(APP_FALSE);
@@ -5289,8 +5442,8 @@ AppStatus_t App_FsmQueueStateBack(uint8_t nextState, uint32_t eventParam, uint32
 AppStatus_t App_FsmRequestResetBoot(void)
 {
     return App_FsmQueueStateBack(APP_FSM_STATE_POWER_WAIT_REQUEST,
-                                  0u,
-                                  (uint32_t)APP_FSM_CONTROL_RESET_BOOT);
+                                 0u,
+                                 (uint32_t)APP_FSM_CONTROL_RESET_BOOT);
 }
 
 const AppFsmContext_t *App_FsmGetContext(void)
@@ -5322,48 +5475,90 @@ const char *App_FsmGetStateName(uint8_t state)
 {
     switch (state)
     {
-        case APP_FSM_STATE_INIT:                    return "INIT";
-        case APP_FSM_STATE_BOOT:                    return "BOOT";
-        case APP_FSM_STATE_IDLE:                    return "IDLE";
-        case APP_FSM_STATE_DEBUG_POLL:              return "DEBUG_POLL";
-        case APP_FSM_STATE_HOUSEKEEPING_INIT:       return "HOUSEKEEPING_INIT";
-        case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:   return "HOUSEKEEPING_SNAPSHOT";
-        case APP_FSM_STATE_HOUSEKEEPING_ROTATE:     return "HOUSEKEEPING_ROTATE";
-        case APP_FSM_STATE_POWER_INIT:              return "POWER_INIT";
-        case APP_FSM_STATE_POWER_WAIT_REQUEST:      return "POWER_WAIT_REQUEST";
-        case APP_FSM_STATE_METER_INIT:              return "METER_INIT";
-        case APP_FSM_STATE_METER_WAIT_TRIGGER:      return "METER_WAIT_TRIGGER";
-        case APP_FSM_STATE_METER_SEND_REQUEST:      return "METER_SEND_REQUEST";
-        case APP_FSM_STATE_METER_PARSE_REPLY:       return "METER_PARSE_REPLY";
-        case APP_FSM_STATE_NFC_INIT:                return "NFC_INIT";
-        case APP_FSM_STATE_NFC_WAIT_EVENT:          return "NFC_WAIT_EVENT";
-        case APP_FSM_STATE_NFC_EXCHANGE:            return "NFC_EXCHANGE";
-        case APP_FSM_STATE_NFC_RELEASE:             return "NFC_RELEASE";
-        case APP_FSM_STATE_AUX_INIT:                return "AUX_INIT";
-        case APP_FSM_STATE_AUX_TRIGGER_MEASURE:     return "AUX_TRIGGER_MEASURE";
-        case APP_FSM_STATE_AUX_READ_RESULT:         return "AUX_READ_RESULT";
-        case APP_FSM_STATE_NBIOT_INIT:              return "NBIOT_INIT";
-        case APP_FSM_STATE_NBIOT_DECIDE_WAKE:       return "NBIOT_DECIDE_WAKE";
-        case APP_FSM_STATE_NBIOT_POWER_ON:          return "NBIOT_POWER_ON";
-        case APP_FSM_STATE_NBIOT_EXCHANGE_AT:       return "NBIOT_EXCHANGE_AT";
-        case APP_FSM_STATE_SERVER_INIT:             return "SERVER_INIT";
-        case APP_FSM_STATE_SERVER_PREPARE_PACKET:   return "SERVER_PREPARE_PACKET";
-        case APP_FSM_STATE_SERVER_REQUEST_SEND:     return "SERVER_REQUEST_SEND";
-        case APP_FSM_STATE_RTC_INIT:                return "RTC_INIT";
-        case APP_FSM_STATE_RTC_WAKE_SERVICE:        return "RTC_WAKE_SERVICE";
-        case APP_FSM_STATE_RTC_APPLY_SYNC:          return "RTC_APPLY_SYNC";
-        case APP_FSM_STATE_RTC_READY:               return "RTC_READY";
-        case APP_FSM_STATE_LPTIM_INIT:              return "LPTIM_INIT";
-        case APP_FSM_STATE_LPTIM_WAKE_SERVICE:      return "LPTIM_WAKE_SERVICE";
-        case APP_FSM_STATE_LPTIM_APPLY_SYNC:        return "LPTIM_APPLY_SYNC";
-        case APP_FSM_STATE_LPTIM_READY:             return "LPTIM_READY";
-        case APP_FSM_STATE_WATCHDOG_INIT:           return "WATCHDOG_INIT";
-        case APP_FSM_STATE_WATCHDOG_FEED:           return "WATCHDOG_FEED";
-        case APP_FSM_STATE_STORAGE_INIT:            return "STORAGE_INIT";
-        case APP_FSM_STATE_STORAGE_SERVICE:         return "STORAGE_SERVICE";
-        case APP_FSM_STATE_STORAGE_RELEASE:         return "STORAGE_RELEASE";
-        case APP_FSM_STATE_FAULT:                   return "FAULT";
-        default:                                    return "UNKNOWN";
+    case APP_FSM_STATE_INIT:
+        return "INIT";
+    case APP_FSM_STATE_BOOT:
+        return "BOOT";
+    case APP_FSM_STATE_IDLE:
+        return "IDLE";
+    case APP_FSM_STATE_DEBUG_POLL:
+        return "DEBUG_POLL";
+    case APP_FSM_STATE_HOUSEKEEPING_INIT:
+        return "HOUSEKEEPING_INIT";
+    case APP_FSM_STATE_HOUSEKEEPING_SNAPSHOT:
+        return "HOUSEKEEPING_SNAPSHOT";
+    case APP_FSM_STATE_HOUSEKEEPING_ROTATE:
+        return "HOUSEKEEPING_ROTATE";
+    case APP_FSM_STATE_POWER_INIT:
+        return "POWER_INIT";
+    case APP_FSM_STATE_POWER_WAIT_REQUEST:
+        return "POWER_WAIT_REQUEST";
+    case APP_FSM_STATE_METER_INIT:
+        return "METER_INIT";
+    case APP_FSM_STATE_METER_WAIT_TRIGGER:
+        return "METER_WAIT_TRIGGER";
+    case APP_FSM_STATE_METER_SEND_REQUEST:
+        return "METER_SEND_REQUEST";
+    case APP_FSM_STATE_METER_PARSE_REPLY:
+        return "METER_PARSE_REPLY";
+    case APP_FSM_STATE_NFC_INIT:
+        return "NFC_INIT";
+    case APP_FSM_STATE_NFC_WAIT_EVENT:
+        return "NFC_WAIT_EVENT";
+    case APP_FSM_STATE_NFC_EXCHANGE:
+        return "NFC_EXCHANGE";
+    case APP_FSM_STATE_NFC_RELEASE:
+        return "NFC_RELEASE";
+    case APP_FSM_STATE_AUX_INIT:
+        return "AUX_INIT";
+    case APP_FSM_STATE_AUX_TRIGGER_MEASURE:
+        return "AUX_TRIGGER_MEASURE";
+    case APP_FSM_STATE_AUX_READ_RESULT:
+        return "AUX_READ_RESULT";
+    case APP_FSM_STATE_NBIOT_INIT:
+        return "NBIOT_INIT";
+    case APP_FSM_STATE_NBIOT_DECIDE_WAKE:
+        return "NBIOT_DECIDE_WAKE";
+    case APP_FSM_STATE_NBIOT_POWER_ON:
+        return "NBIOT_POWER_ON";
+    case APP_FSM_STATE_NBIOT_EXCHANGE_AT:
+        return "NBIOT_EXCHANGE_AT";
+    case APP_FSM_STATE_SERVER_INIT:
+        return "SERVER_INIT";
+    case APP_FSM_STATE_SERVER_PREPARE_PACKET:
+        return "SERVER_PREPARE_PACKET";
+    case APP_FSM_STATE_SERVER_REQUEST_SEND:
+        return "SERVER_REQUEST_SEND";
+    case APP_FSM_STATE_RTC_INIT:
+        return "RTC_INIT";
+    case APP_FSM_STATE_RTC_WAKE_SERVICE:
+        return "RTC_WAKE_SERVICE";
+    case APP_FSM_STATE_RTC_APPLY_SYNC:
+        return "RTC_APPLY_SYNC";
+    case APP_FSM_STATE_RTC_READY:
+        return "RTC_READY";
+    case APP_FSM_STATE_LPTIM_INIT:
+        return "LPTIM_INIT";
+    case APP_FSM_STATE_LPTIM_WAKE_SERVICE:
+        return "LPTIM_WAKE_SERVICE";
+    case APP_FSM_STATE_LPTIM_APPLY_SYNC:
+        return "LPTIM_APPLY_SYNC";
+    case APP_FSM_STATE_LPTIM_READY:
+        return "LPTIM_READY";
+    case APP_FSM_STATE_WATCHDOG_INIT:
+        return "WATCHDOG_INIT";
+    case APP_FSM_STATE_WATCHDOG_FEED:
+        return "WATCHDOG_FEED";
+    case APP_FSM_STATE_STORAGE_INIT:
+        return "STORAGE_INIT";
+    case APP_FSM_STATE_STORAGE_SERVICE:
+        return "STORAGE_SERVICE";
+    case APP_FSM_STATE_STORAGE_RELEASE:
+        return "STORAGE_RELEASE";
+    case APP_FSM_STATE_FAULT:
+        return "FAULT";
+    default:
+        return "UNKNOWN";
     }
 }
 

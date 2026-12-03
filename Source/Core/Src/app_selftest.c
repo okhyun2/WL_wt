@@ -6,6 +6,7 @@
 #include "app_hw.h"
 #include "app_gpio_lp.h"
 #include "app_meter.h"
+#include "app_meter_storage.h"
 #include "app_aux.h"
 #include "app_nbiot.h"
 #include "app_log.h"
@@ -997,11 +998,10 @@ static AppStatus_t App_SelfTestRunSequenceInternal(AppSelfTestSequenceKind_t kin
     {
         App_SelfTestRunCommonSteps(kBootPrefix,
                                    (uint32_t)(sizeof(kBootPrefix) / sizeof(kBootPrefix[0])));
-#if defined(SUPPORT_METER_NORMAL)
-        App_SelfTestRunItem(APP_SELFTEST_ITEM_METER_UART, App_SelfTestCheckMeterNormalUart);
-#elif defined(SUPPORT_METER_SC1xxx)
-        App_SelfTestRunItem(APP_SELFTEST_ITEM_METER_UART, App_SelfTestCheckMeterSC1xxxUart);
-#endif
+        /* [METER-KIND] 저장된 계량기 종류에 맞는 검사 함수 선택 */
+        App_SelfTestRunItem(APP_SELFTEST_ITEM_METER_UART,
+                            (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+                            ? App_SelfTestCheckMeterSC1xxxUart : App_SelfTestCheckMeterNormalUart);
         App_SelfTestRunItem((g_appSelfTestContext.items[APP_SELFTEST_ITEM_METER_UART].passed == APP_TRUE)
                                 ? APP_SELFTEST_ITEM_METER_UART_LINE
                                 : APP_SELFTEST_ITEM_METER_UART_LINE,
@@ -1018,11 +1018,10 @@ static AppStatus_t App_SelfTestRunSequenceInternal(AppSelfTestSequenceKind_t kin
     {
         APP_LOGN("SELF", "op-data start");
         App_SelfTestRunItemWithPolicy(APP_SELFTEST_ITEM_BATTERY_ADC, App_SelfTestCheckBatteryAdc, APP_FALSE);
-#if defined(SUPPORT_METER_NORMAL)
-        App_SelfTestRunItemWithPolicy(APP_SELFTEST_ITEM_METER_UART, App_SelfTestCheckMeterNormalUart, APP_FALSE);
-#elif defined(SUPPORT_METER_SC1xxx)
-        App_SelfTestRunItemWithPolicy(APP_SELFTEST_ITEM_METER_UART, App_SelfTestCheckMeterSC1xxxUart, APP_FALSE);
-#endif
+        App_SelfTestRunItemWithPolicy(APP_SELFTEST_ITEM_METER_UART,
+                                      (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
+                                      ? App_SelfTestCheckMeterSC1xxxUart : App_SelfTestCheckMeterNormalUart,
+                                      APP_FALSE);
         App_SelfTestRunItemWithPolicy(
             APP_SELFTEST_ITEM_METER_UART_LINE,
             (g_appSelfTestContext.items[APP_SELFTEST_ITEM_METER_UART].passed == APP_TRUE)

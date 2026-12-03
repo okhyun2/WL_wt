@@ -48,6 +48,16 @@ typedef enum
     APP_METER_STORAGE_SRC_SC1XXX = 1u,
 } AppMeterStorageSource_t;
 
+/* [METER-KIND 2026-12-03] 지원 계량기 종류 — 런타임 선택/저장(EEPROM device config).
+ *  종전에는 app_build_config.h 의 SUPPORT_METER_NORMAL / SUPPORT_METER_SC1xxx 로
+ *  컴파일 시점에 하나만 골랐다. 이제 두 종류를 모두 빌드에 포함하고, 기기별로
+ *  선택값을 저장해 부팅 때 읽는다. 기본값은 NORMAL(디지털 UART, 1200bps). */
+typedef enum
+{
+    APP_METER_KIND_NORMAL = 0u,   /* 0x01 DIGITAL_UART (기본) */
+    APP_METER_KIND_SC1XXX = 1u    /* 0x02 SC1000/1200 */
+} AppMeterKind_t;
+
 /* [DEV-SERIAL 2026-12-02] 외부에서 삽입하는 일련번호 6자리(ASCII 숫자).
  * 짧게 주입하면 앞자리를 '0' 으로 채운다(예: "1" -> 000001).
  * app.app.serialNo[] 배열 크기와 일치해야 한다. */
@@ -152,7 +162,8 @@ typedef union
             uint8_t  commFlags;        /* [41] */
         } nfc;                         /* 12B */
 
-        uint8_t reserved[6];           /* [42..47] 정렬 패딩 -> 총 48B */
+        uint8_t meterKind;             /* [42] AppMeterKind_t (0=NORMAL, 1=SC1XXX) */
+        uint8_t reserved[5];           /* [43..47] 정렬 패딩 -> 총 48B */
     };
 } AppDeviceConfig_t;
 
@@ -186,6 +197,13 @@ AppStatus_t App_DeviceConfigInit (void);
 AppStatus_t App_DeviceConfigLoad (AppDeviceConfig_t *p_config);
 AppStatus_t App_DeviceConfigSave (const AppDeviceConfig_t *p_config);
 AppStatus_t App_DeviceConfigClear(void);
+
+/* [METER-KIND 2026-12-03] 지원 계량기 종류 조회/저장.
+ *   - 조회는 부팅 후 첫 호출에서 1회만 EEPROM 을 읽고 RAM 캐시를 재사용한다.
+ *   - 미설정(0xFF/범위 밖)이나 읽기 실패는 기본값(NORMAL)으로 폴백한다. */
+uint8_t     App_DeviceConfigGetMeterKind(void);
+AppStatus_t App_DeviceConfigSetMeterKind(uint8_t kind);
+const char *App_DeviceConfigMeterKindName(uint8_t kind);
 
 /* [SIM-GUARD] 유심(USIM/ICCID) 변경 감지 시 EEPROM 전체 초기화.
  * 부팅 시 ICCID 확보 직후 1회 호출. 반환값:

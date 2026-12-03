@@ -15,6 +15,9 @@ extern "C" {
 #define APP_METER_BAUDRATE_NORMAL (1200)
 #define APP_METER_BAUDRATE_SC1xxx (600)
 #define APP_METER_BAUDRATE APP_METER_BAUDRATE_NORMAL
+/* [METER-KIND 2026-12-03] 런타임 선택값(AppMeterKind_t)에 따른 계량기 UART baud. */
+#define APP_METER_BAUDRATE_FOR_KIND(k) \
+    (((k) == 1u) ? APP_METER_BAUDRATE_SC1xxx : APP_METER_BAUDRATE_NORMAL)
 
 typedef enum {
     APP_METER_OK = 0,

@@ -297,10 +297,12 @@ extern "C" {
 #define SUPPORT_EEPROM
 #undef SUPPORT_FALASH
 
-//select support meter
-#define SUPPORT_METER_NORMAL
-#undef SUPPORT_METER_SC1xxx
-
+/* [METER-KIND 2026-12-03] 계량기 종류는 런타임 선택이다(EEPROM device config).
+ *  두 종류를 모두 빌드에 포함하고, 부팅 시 저장값으로 분기한다.
+ *  기본값 = APP_METER_KIND_NORMAL (디지털 UART 1200bps).
+ *  변경: MCLI `set meter_kind sc1xx` / `set meter_kind 1` (또는 `meter`/`0`). */
+#define APP_METER_KIND_DEFAULT              (0u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
+ 
 /* [TRACE-COMP-GATE] 주기 반복 컴포넌트의 trace comp 로그 게이트:
  * meter/rtc/housekeeping/watchdog 등 주기 세션마다 동일 전이 시퀀스를
  * 반복 출력해 13.4h 실측에서 로그의 ~9%(5,044/55,707)를 차지했다.
