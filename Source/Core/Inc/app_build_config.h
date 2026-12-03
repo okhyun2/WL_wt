@@ -178,8 +178,8 @@ extern "C" {
  
 #define NBIOT_SUPPORT_DNS
 #ifdef NBIOT_SUPPORT_DNS
-//#define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
-#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
+#define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
+//#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
 #define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
 #define APP_QUALITY_REPORT_HOST       "acorp2.iptime.org" //TODO test server
