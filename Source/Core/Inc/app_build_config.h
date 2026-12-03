@@ -204,6 +204,7 @@ extern "C" {
 #define APP_DEFAULT_SERVICE_PORT       APP_SERVICE_SERVER_PORT
 #define APP_DEFAULT_MGMT_PORT          APP_MGMT_SERVER_PORT
 #define APP_DEFAULT_QREP_PORT          APP_QUALITY_REPORT_PORT
+#define APP_DEFAULT_QREP_HOST          APP_QUALITY_REPORT_HOST
 
 /* BC95-GV board-aligned platform provisioning defaults */
 #define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"

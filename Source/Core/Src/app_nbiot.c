@@ -10834,7 +10834,12 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
 #ifdef NBIOT_SUPPORT_DNS
     if (App_NbiotIsIpv4Literal(p_host) == APP_TRUE)
     {
+        /* [NET-AUTODETECT 2026-12-03] 호스트가 IPv4 리터럴이면 DNS 를 건너뛴다.
+         * 종전에는 strncpy(n-1) 만 해 마지막 바이트가 NUL 이 아닐 수 있었다
+         * (최대 길이 15자 "255.255.255.255" 가 정확히 그 경우). 명시적으로 종료한다. */
         (void)strncpy(ipBuf, p_host, sizeof(ipBuf) - 1u);
+        ipBuf[sizeof(ipBuf) - 1u] = '\0';
+        APP_LOGN("NBIOT", "[[NetCfg]] host=%s mode=ip (DNS skipped)", p_host);
     }
     else if (App_NbiotDnsCacheLookup(p_host, ipBuf, sizeof(ipBuf)) == APP_TRUE)
     {
@@ -10871,8 +10876,12 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
 
     (void)strncpy(result.resolvedIp, ipBuf, sizeof(result.resolvedIp) - 1u);
 #else
-    (void)strcpy(ipBuf, p_host);
-    (void)strcpy(result.resolvedIp, ipBuf);
+    /* [NET-AUTODETECT] DNS 미지원 빌드: 호스트를 그대로 IP 로 사용한다. */
+    (void)strncpy(ipBuf, p_host, sizeof(ipBuf) - 1u);
+    ipBuf[sizeof(ipBuf) - 1u] = '\0';
+    (void)strncpy(result.resolvedIp, ipBuf, sizeof(result.resolvedIp) - 1u);
+    result.resolvedIp[sizeof(result.resolvedIp) - 1u] = '\0';
+    APP_LOGN("NBIOT", "[[NetCfg]] host=%s mode=ip (DNS build off)", p_host);
 #endif
 
     /* 2) Create socket (재시도) */
@@ -12401,7 +12410,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
 
     g_appBc95UdpSkipAckWait = APP_TRUE;
     status = App_Bc95AtUdpSendOnce("QREP",
-                                   APP_QUALITY_REPORT_HOST,
+                                   App_DeviceConfigGetQrepHost(),
                                    App_DeviceConfigGetQrepPort(),
                                    pkt,
                                    pktLen,
@@ -12430,7 +12439,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
                  (unsigned)now.hour, (unsigned)now.minute,
-                 APP_QUALITY_REPORT_HOST, (unsigned)App_DeviceConfigGetQrepPort());
+                 App_DeviceConfigGetQrepHost(), (unsigned)App_DeviceConfigGetQrepPort());
 
         /* [BUZZER-POLICY 2026-12-03] QREP 는 UDP 내부 경로가 아니라 직접 전송하므로
          * 여기서 서버 전송 부저를 울린다(service/mgmt 와 동일 정책). */

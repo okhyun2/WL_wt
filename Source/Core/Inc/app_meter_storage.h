@@ -140,7 +140,7 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
  * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
  * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
-#define APP_DEVCFG_VERSION                (3u)
+#define APP_DEVCFG_VERSION                (4u)
 
 /* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
 #define APP_DEVCFG_DOMAIN_LEN             (48u)
@@ -169,6 +169,7 @@ typedef struct
 typedef struct
 {
     char     serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* NUL 종료 보장 */
+    char     qrepHost[APP_DEVCFG_DOMAIN_LEN];      /* 품질리포트 전용 호스트 */
     uint16_t servicePort;                          /* 0 = 기본 */
     uint16_t mgmtPort;                             /* 0 = 기본 */
     uint16_t qrepPort;                             /* 0 = 기본 */
@@ -184,7 +185,7 @@ typedef union
     /* [DEVCFG-NET 2026-12-03] 64B -> 128B. 앞 64B 는 종전 레이아웃 그대로 두고
      * 64..127 에 서버 주소/포트·계량기 baud·통신 임계값을 배치한다.
      * 슬롯 stride 는 1024/4 = 256B 이므로 128B payload 는 여유 있게 들어간다. */
-    uint8_t raw[128];
+    uint8_t raw[176];
 
     struct
     {
@@ -237,13 +238,15 @@ typedef union
         int8_t  preAttachAbortRsrp;    /* [123] pre-attach 중단 RSRP (dBm) */
         int8_t  preAttachAbortRssi;    /* [124] pre-attach 중단 RSSI (dBm) */
         uint8_t netMarker;             /* [125] APP_DEVCFG_NET_MARKER */
-        uint8_t reservedNet[2];        /* [126..127] -> 총 128B */
+        uint8_t reservedNet[2];        /* [126..127] */
 
+        /* ===== [DEVCFG-QREP 2026-12-03] 128..175 : 품질리포트 전용 호스트 ===== */
+        uint8_t qrepHost[APP_DEVCFG_DOMAIN_LEN];      /* [128..175] -> 총 176B */
     };
 } AppDeviceConfig_t;
 
-/* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 128B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 128u) ? 1 : -1];
+/* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 176B 여야 한다. */
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 176u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -296,6 +299,7 @@ const char *App_DeviceConfigGetServerDomain(void);
 uint16_t    App_DeviceConfigGetServicePort(void);
 uint16_t    App_DeviceConfigGetMgmtPort(void);
 uint16_t    App_DeviceConfigGetQrepPort(void);
+const char *App_DeviceConfigGetQrepHost(void);
 uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).

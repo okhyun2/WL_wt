@@ -79,6 +79,7 @@ typedef enum
     MCLI_F_SERVICE_PORT,        /* [DEVCFG-NET] service UDP 포트 */
     MCLI_F_MGMT_PORT,           /* [DEVCFG-NET] mgmt UDP 포트 */
     MCLI_F_QREP_PORT,           /* [DEVCFG-NET] 품질리포트 UDP 포트 */
+    MCLI_F_QREP_HOST,           /* [DEVCFG-QREP] 품질리포트 전용 호스트 */
     MCLI_F_METER_BAUD,          /* [DEVCFG-NET] 계량기 baud 강제값 (0=자동) */
     MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
@@ -130,6 +131,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "service_port",     1u, MCLI_F_SERVICE_PORT,   MCLI_CAT_DEV },
     { "mgmt_port",        1u, MCLI_F_MGMT_PORT,      MCLI_CAT_DEV },
     { "qrep_port",        1u, MCLI_F_QREP_PORT,      MCLI_CAT_DEV },
+    { "qrep_host",        1u, MCLI_F_QREP_HOST,     MCLI_CAT_DEV },
     { "meter_baud",       1u, MCLI_F_METER_BAUD,     MCLI_CAT_DEV },
     { "rsrp_margin",      1u, MCLI_F_RSRP_MARGIN,    MCLI_CAT_DEV },
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
@@ -417,6 +419,10 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetServerDomain());
             break;
 
+        case MCLI_F_QREP_HOST:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetQrepHost());
+            break;
+
         case MCLI_F_SERVICE_PORT:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetServicePort());
             break;
@@ -610,6 +616,8 @@ static void McliEmitConfig(uint8_t cat)
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "qrep_port=%u\r\n", (unsigned)net.qrepPort);
             McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "qrep_host=%s\r\n", net.qrepHost);
+            McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "meter_baud=%lu\r\n", (unsigned long)net.meterBaudOverride);
             McliWrite(buf);
         }
@@ -798,6 +806,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
      * 개별 키 하나만 바꾸므로 현재 설정을 읽어 해당 항목만 교체한 뒤 통째로 저장한다. */
     switch (kMcliKeys[(uint8_t)keyIdx].field)
     {
+        case MCLI_F_QREP_HOST:
         case MCLI_F_SERVER_DOMAIN:
         case MCLI_F_SERVICE_PORT:
         case MCLI_F_MGMT_PORT:
@@ -809,14 +818,23 @@ static void McliHandleSet(const char *p_key, const char *p_val)
 
             App_DeviceConfigGetNet(&net);
 
-            if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVER_DOMAIN)
+            if ((kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVER_DOMAIN) ||
+                (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_HOST))
             {
                 if ((strlen(p_val) == 0u) || (strlen(p_val) >= (size_t)APP_DEVCFG_DOMAIN_LEN))
                 {
                     McliWrite("ERR 3 bad_value\r\n"); return;
                 }
-                (void)memset(net.serverDomain, 0, sizeof(net.serverDomain));
-                (void)memcpy(net.serverDomain, p_val, strlen(p_val));
+                if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVER_DOMAIN)
+                {
+                    (void)memset(net.serverDomain, 0, sizeof(net.serverDomain));
+                    (void)memcpy(net.serverDomain, p_val, strlen(p_val));
+                }
+                else
+                {
+                    (void)memset(net.qrepHost, 0, sizeof(net.qrepHost));
+                    (void)memcpy(net.qrepHost, p_val, strlen(p_val));
+                }
             }
             else
             {
