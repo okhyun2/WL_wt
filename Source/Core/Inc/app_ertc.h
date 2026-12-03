@@ -29,11 +29,21 @@ extern "C" {
 
 /** @brief RV-3032 register map (App-Manual Rev 1.3, section 3). */
 #define APP_ERTC_REG_EEPROM_PMU         (0xC0u) /* NCLKE is bit7; 0 = CLKOUT enabled */
+/* [MANUAL-VERIFIED 2026-12-03] 아래 주소는 RV-3032-C7 App-Manual Rev. 1.3
+ * (May 2023) §3.18/§3.19/§3.20 Register Definitions 와 대조해 일치 확인.
+ *   3Dh EEADDR / 3Eh EEDATA / 3Fh EECMD / C0h EEPROM PMU(NCLKE=bit7)
+ *   C2h Clkout1(HFD[7:0]) / C3h Clkout2(OS=bit7, FD[1:0])
+ * EECMD=11h 만 쓰는 경로에서는 EEADDR/EEDATA 가 필요 없다 — 11h 는 C0h~CAh
+ * RAM 미러 전체를 EEPROM 에 기록하기 때문이다(§3.18 EECMD 설명).
+ * 단, 11h/12h/21h/22h 실행 전에는 EERD=1(자동 리프레시 중지)과
+ * EEbusy=0(이전 전송 완료) 이 선행되어야 한다. */
 #define APP_ERTC_REG_EEPROM_CLKOUT1     (0xC2u) /* HFD[7:0], unused in XTAL mode */
 #define APP_ERTC_REG_EEPROM_CLKOUT2     (0xC3u) /* OS(bit7)=0, HFD[12:8], FD[1:0]=00 -> 32.768kHz */
 #define APP_ERTC_REG_EEADDR             (0x3Du) /* EEPROM address index */
 #define APP_ERTC_REG_EEDATA             (0x3Eu) /* EEPROM data */
-#define APP_ERTC_REG_EECMD              (0x3Fu) /* EEPROM command (11h = update all RAM->EEPROM) */
+#define APP_ERTC_REG_EECMD              (0x3Fu)
+#define APP_ERTC_REG_CONTROL1           (0x10u) /* EERD = bit2 (1 = auto refresh off) */
+#define APP_ERTC_REG_TEMP_LSB           (0x0Eu) /* bit3 EEF, bit2 EEbusy, bit1 CLKF, bit0 BSF */
 
 /* [[ERTC-TIME]] RV-3032-C7 clock/calendar registers (App-Manual Rev 1.3 sec 3.3/3.4):
  * 00h 100th Seconds(READ ONLY), 01h Seconds, 02h Minutes, 03h Hours,

@@ -64,6 +64,20 @@ extern "C" {
  *
  * [NXP NTP53x2 Datasheet Table 11 기준]
  * ============================================================ */
+/* [REGMAP-VERIFIED 2026-12-03] 아래 구성 메모리 주소 상수는 NXP NTP53x2
+ * Product data sheet Rev. 3.3 (2020-07-03) §8.1.3 Configuration memory 표와
+ * 1:1 대조해 값이 일치함을 확인했다 (CH 0x1008, CID 0x1009, NFC_GCH 0x100C,
+ * NFC_CCH 0x100D, NFC_AUTH_LIMIT 0x100E, I2C_KH 0x1030, I2C_PP 0x1031,
+ * I2C_AUTH_LIMIT 0x1032, I2C_PWD0..3 0x1033..0x1036, PWM_GPIO_CONFIG 0x1039,
+ * PWM0/1_ON_OFF 0x103A/0x103B, WDT_CONFIG 0x103C, EH_CONF/ED_CONF 0x103D,
+ * I2C_SLAVE_CONFIG 0x103E, SEC_CONF 0x103F, NFC_PPC 0x1058, lock 0x106A/0x108A,
+ * section lock 0x1092/0x1094, auth 0x1096..0x1099, STATUS 0x10A0, BLOCK_REG 0x10A2,
+ * Originality Signature 0x1000 = block 00h~07h §8.1.3.1).
+ *
+ * 이 블록은 "현재 코드가 쓰지 않는다"는 이유로 삭제하지 말 것 — #define 은
+ * 바이너리에 남지 않아 지워도 크기 이득이 없고, NFC 설정(비밀번호/락/PWM/WDT)을
+ * 다시 다룰 때 매뉴얼 대조 비용만 커진다. 일부 주소(0x1000/0x103C/0x103E/0x10A0)는
+ * .c 에 숫자 리터럴로도 등장하므로 이름이 유일한 추적 수단이다. */
 #define NFC_CONFIG_BASE_ADDR            0x1000U
 
 /* --- 구성 메모리 (POR 후 적용, EEPROM 저장) --- */
@@ -109,7 +123,6 @@ extern "C" {
  * 접근: WRITE REGISTER / READ REGISTER 전용
  *        패킷: [BL_AD1][BL_AD0][REGA][MASK][REGDAT]
  * ============================================================ */
-#define NFC_SESSION_BASE_ADDR           0x10A0U
 #define NFC_SESSION_END_ADDR            0x10AFU
 
 /* Block 0x10A0: STATUS_REG  (NFC: A0h)

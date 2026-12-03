@@ -20,6 +20,11 @@
 #define ERTC_CLKOUT2_OS_MASK            (0x80u) /* bit7: 0 = XTAL mode */
 #define ERTC_CLKOUT2_FD_MASK            (0x03u) /* bits[1:0]: 00 = 32.768kHz */
 #define ERTC_EECMD_UPDATE               (0x11u)
+#define ERTC_CTRL1_EERD_MASK            (0x04u) /* Control1(10h) bit2: 1 = auto refresh off */
+#define ERTC_TEMPLSB_EEBUSY_MASK        (0x04u) /* TempLSB(0Eh) bit2: 1 = EEPROM transfer in progress */
+#define ERTC_TEMPLSB_EEF_MASK           (0x08u) /* TempLSB(0Eh) bit3: 1 = EEPROM write failed */
+#define ERTC_TEMPLSB_FLAGS_MASK         (0x0Fu) /* TEMP[3:0] 보존, 플래그 4bit만 clear */
+#define ERTC_EEPROM_BUSY_TIMEOUT_MS     (100u)
 
 static AppStatus_t ErtcReadReg(uint8_t reg, uint8_t *p_out)
 {
@@ -35,6 +40,47 @@ static AppStatus_t ErtcWriteReg(uint8_t reg, uint8_t val)
     return (HAL_I2C_Master_Transmit(APP_I2C_RTC_HANDLE, ERTC_I2C_ADDR_8BIT,
                                     buf, 2u, ERTC_I2C_TIMEOUT_MS) == HAL_OK)
            ? APP_STATUS_OK : APP_STATUS_UART_TIMEOUT;
+}
+
+/* [EEPROM-FLOW 2026-12-03] App-Manual Rev.1.3 §3.18: EECMD(11h/12h/21h/22h) 실행 전
+ *  EERD=1(자동 리프레시 중지) + EEbusy=0(이전 전송 완료) 이 선행되어야 한다.
+ *  종전 코드는 이 두 조건 없이 11h 를 쏘았다. EERD=0 상태에서는 24시간 주기
+ *  자동 리프레시가 RAM 미러를 EEPROM 값으로 되돌릴 수 있어, 보정이 유실되거나
+ *  EEbusy 중 명령이 무시될 수 있다. */
+static AppStatus_t ErtcEepromBusyWait(uint32_t timeoutMs)
+{
+    uint32_t start = HAL_GetTick();
+    uint8_t  lsb   = 0u;
+
+    do
+    {
+        if (ErtcReadReg(APP_ERTC_REG_TEMP_LSB, &lsb) != APP_STATUS_OK)
+        {
+            return APP_STATUS_UART_TIMEOUT;
+        }
+        if ((lsb & ERTC_TEMPLSB_EEBUSY_MASK) == 0u)
+        {
+            return APP_STATUS_OK;
+        }
+    } while ((HAL_GetTick() - start) < timeoutMs);
+
+    APP_LOGW("ERTC", "EEPROM busy timeout (%lu ms)", (unsigned long)timeoutMs);
+    return APP_STATUS_UART_TIMEOUT;
+}
+
+/* 자동 리프레시(EERD) 설정/해제. 실패해도 치명적이지 않으므로 호출부에서 로그만 남긴다. */
+static AppStatus_t ErtcSetAutoRefresh(uint8_t enable)
+{
+    AppStatus_t status;
+    uint8_t ctrl1 = 0u;
+
+    status = ErtcReadReg(APP_ERTC_REG_CONTROL1, &ctrl1);
+    if (status != APP_STATUS_OK) { return status; }
+
+    if (enable != 0u) { ctrl1 = (uint8_t)(ctrl1 & (uint8_t)~ERTC_CTRL1_EERD_MASK); }
+    else              { ctrl1 = (uint8_t)(ctrl1 | ERTC_CTRL1_EERD_MASK); }
+
+    return ErtcWriteReg(APP_ERTC_REG_CONTROL1, ctrl1);
 }
 
 static uint8_t ErtcBcdToBin(uint8_t bcd)
@@ -158,6 +204,7 @@ AppStatus_t App_ErtcEnsureClkout32k(void)
     AppStatus_t status;
     uint8_t pmu = 0u;
     uint8_t clkout2 = 0u;
+    uint8_t eerdHeld = 0u;
 
     status = ErtcReadReg(APP_ERTC_REG_EEPROM_PMU, &pmu);
     if (status != APP_STATUS_OK) { return status; }
@@ -173,9 +220,34 @@ AppStatus_t App_ErtcEnsureClkout32k(void)
 
     APP_LOGW("ERTC", "CLKOUT not 32.768kHz default (PMU=0x%02X C3=0x%02X) -> EEPROM correction", pmu, clkout2);
 
-    /* EEPROM correction flow (sec 4.6.10): RAM edit already affects the active
-     * zone; persist via EECMD=11h (password-protected parts will NACK the
-     * command effect - reported as failure, LSE falls back to LSI). */
+    /* 1) EEPROM 명령 준비: 자동 리프레시 중지 + 이전 전송 완료 대기 */
+    status = ErtcSetAutoRefresh(0u);
+    if (status == APP_STATUS_OK)
+    {
+        status = ErtcEepromBusyWait(ERTC_EEPROM_BUSY_TIMEOUT_MS);
+    }
+    if (status != APP_STATUS_OK)
+    {
+        APP_LOGW("ERTC", "EERD/busy prep failed (status=%d) -> RAM only, EEPROM skip", (int)status);
+        eerdHeld = 0u;
+    }
+    else
+    {
+        eerdHeld = 1u;
+        {
+            uint8_t lsb = 0u;
+            if (ErtcReadReg(APP_ERTC_REG_TEMP_LSB, &lsb) == APP_STATUS_OK)
+            {
+                if ((lsb & ERTC_TEMPLSB_EEF_MASK) != 0u)
+                {
+                    APP_LOGW("ERTC", "EEF already set (previous write failed), clearing");
+                }
+                (void)ErtcWriteReg(APP_ERTC_REG_TEMP_LSB, (uint8_t)(lsb & (uint8_t)~ERTC_TEMPLSB_FLAGS_MASK));
+            }
+        }
+    }
+
+    /* 2) RAM 미러 수정(활성 존 즉시 반영) */
     if ((clkout2 & (ERTC_CLKOUT2_OS_MASK | ERTC_CLKOUT2_FD_MASK)) != 0u)
     {
         status = ErtcWriteReg(APP_ERTC_REG_EEPROM_CLKOUT2,
@@ -184,13 +256,41 @@ AppStatus_t App_ErtcEnsureClkout32k(void)
     }
     if ((pmu & ERTC_PMU_NCLKE_MASK) != 0u)
     {
-        status = ErtcWriteReg(APP_ERTC_REG_EEPROM_PMU,
-                              (uint8_t)(pmu & (uint8_t)~ERTC_PMU_NCLKE_MASK));
+        status = ErtcWriteReg(APP_ERTC_REG_EEPROM_PMU, (uint8_t)(pmu & (uint8_t)~ERTC_PMU_NCLKE_MASK));
         if (status != APP_STATUS_OK) { return status; }
     }
+
+    if (eerdHeld == 0u)
+    {
+        APP_LOGN("ERTC", "CLKOUT fixed in RAM only (EEPROM not written)");
+        return APP_STATUS_OK;
+    }
+
+    /* 3) EEPROM 커밋 후 완료 대기 + EEF 확인 */
     status = ErtcWriteReg(APP_ERTC_REG_EECMD, ERTC_EECMD_UPDATE);
     if (status != APP_STATUS_OK) { return status; }
 
+    status = ErtcEepromBusyWait(ERTC_EEPROM_BUSY_TIMEOUT_MS);
+    if (status == APP_STATUS_OK)
+    {
+        uint8_t lsb = 0u;
+        if (ErtcReadReg(APP_ERTC_REG_TEMP_LSB, &lsb) != APP_STATUS_OK)
+        {
+            status = APP_STATUS_UART_TIMEOUT;
+        }
+        else if ((lsb & ERTC_TEMPLSB_EEF_MASK) != 0u)
+        {
+            APP_LOGW("ERTC", "EEF set after EECMD=11h -> EEPROM write failed");
+            status = APP_STATUS_UART_TIMEOUT;
+        }
+        else
+        {
+            status = APP_STATUS_OK;
+        }
+    }
+    (void)ErtcSetAutoRefresh(1u);
+
+    if (status != APP_STATUS_OK) { return status; }
     APP_LOGN("ERTC", "CLKOUT corrected to 32.768kHz (EEPROM updated)");
     return APP_STATUS_OK;
 }
