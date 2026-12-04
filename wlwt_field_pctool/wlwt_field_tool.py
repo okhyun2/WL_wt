@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.19.0"
+APP_VERSION = "3.20.0"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -158,69 +158,92 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
                          Optional[List[str]], str]] = [
     # ── 운영 설정 (CFG OP) ─────────────────────────────
     ("metering_h",     "검침 주기",           "op", "combo", "시간", None, None,
-     ["0", "1", "2", "3", "4", "6", "12"], "0 = 자동"),
+     ["0", "1", "2", "3", "4", "6", "12"],
+     "0 = 자동 · 계량기를 읽어 저장하는 주기"),
     ("reporting_h",    "보고 주기",           "op", "combo", "시간", None, None,
-     ["0", "1", "2", "3", "4", "6", "12"], "0 = 검침 주기와 동일"),
+     ["0", "1", "2", "3", "4", "6", "12"],
+     "0 = 검침 주기와 동일 · 서버로 보고하는 주기"),
     ("spread_h",       "분산 간격",           "op", "combo", "시간", None, None,
-     ["0", "1", "2", "3", "4", "6"], "서버 동시 접속 분산 폭"),
+     ["0", "1", "2", "3", "4", "6"],
+     "보고 시각을 흩뿌리는 폭 · 서버 동시 접속 분산"),
 
     # ── 장치 설정 (CFG DEV) ────────────────────────────
     ("meter_kind",     "계량기 종류",         "dev", "combo", "", None, None,
-     ["meter", "sc1xx"], "다음 검침/probe 부터 적용"),
+     ["meter", "sc1xx"],
+     "meter = 일반(1200bps) · sc1xx = 600bps · 다음 검침부터 적용"),
     ("buzzer",         "부저",                "dev", "combo", "", None, None,
-     ["on", "off"], "NB-IoT 전송 성공 시 1회"),
-    # [OFFPEAK 2026-12-04] 펌웨어가 night_* -> offpeak_* 로 이름을 바꿨다.
-    # 극약전계에서 이 시간대에만 송신을 허용한다(0~23시, 종료는 미포함).
+     ["on", "off"],
+     "NB-IoT 전송 성공 시 1회 · 부팅음은 설정과 무관하게 동작"),
     # [OFFPEAK-MODE 2026-12-04] auto = 통신 상태에 따라 알고리즘이 결정, on/off = 강제
     ("offpeak_only",   "비혼잡 한정 송신",    "dev", "combo", "", None, None,
-     ["auto", "on", "off"], "auto = 통신 상태에 따라 자동"),
+     ["auto", "on", "off"],
+     "auto = 통신 상태에 따라 자동 · on = 강제 켬: 창 밖이면 송신 보류(서비스 주기 제한) "
+     "· off = 강제 끔: 창 무시하고 항상 송신(24시간 넘게 막히면 1회 강제 송신)"),
     ("offpeak_start",  "비혼잡 시간 시작",    "dev", "combo", "시", None, None,
-     [str(i) for i in range(0, 24)], "비혼잡 송신 허용 시작 시각"),
+     [str(i) for i in range(0, 24)],
+     "비혼잡 창 시작 시각(0~23) · on 일 때 이 시각부터 송신 허용"),
     ("offpeak_end",    "비혼잡 시간 종료",    "dev", "combo", "시", None, None,
-     [str(i) for i in range(0, 24)], "비혼잡 송신 허용 종료 시각(미포함)"),
+     [str(i) for i in range(0, 24)],
+     "비혼잡 창 종료 시각(미포함) · 시작과 같으면 저장 거부"),
     ("server_domain",  "서비스 서버",         "dev", "text", "", None, None, None,
-     "검침 데이터 UDP 대상 (도메인 또는 IPv4)"),
+     "검침 데이터 UDP 대상 (도메인 또는 IPv4) · 바꾸면 즉시 통신 두절 가능"),
     ("service_port",   "서비스 포트",         "dev", "int",  "", 1, 65535, None,
-     "서비스 UDP 포트"),
+     "서비스 UDP 포트 · 기본 7001"),
     # [MGMT-INDEP 2026-12-03] 관제 서버는 서비스 서버와 독립 운영(상속 없음).
     ("mgmt_domain",    "관제 서버",           "dev", "text", "", None, None, None,
-     "관제 UDP 대상 (도메인 또는 IPv4)"),
+     "관제 UDP 대상 (도메인 또는 IPv4) · 서비스 서버와 독립 · 기본 acorp2.iptime.org"),
     ("mgmt_port",      "관제 포트",           "dev", "int",  "", 1, 65535, None,
-     "관제 UDP 포트"),
+     "관제 UDP 포트 · 기본 6001"),
     ("qrep_domain",    "품질리포트 서버",     "dev", "text", "", None, None, None,
-     "품질리포트 UDP 대상 (도메인 또는 IPv4)"),
+     "품질리포트 UDP 대상 (도메인 또는 IPv4) · 비우면 기본값 사용"),
     ("qrep_port",      "품질리포트 포트",     "dev", "int",  "", 1, 65535, None,
-     "QREP UDP 포트"),
+     "품질리포트 UDP 포트 · 기본 50000"),
     # [PLATFORM-CFG 2026-12-04] AT+QLWSERVERIP(플랫폼 등록) 대상. EEPROM 저장.
     ("platform_domain", "플랫폼 등록 서버",   "dev", "text", "", None, None, None,
-     "플랫폼 등록 대상 (도메인 또는 IPv4)"),
+     "플랫폼 등록 대상 (도메인 또는 IPv4) · AT+QLWSERVERIP 에 사용 · 기본 lbk.onem2mstp.uplus.co.kr"),
     ("platform_port",   "플랫폼 등록 포트",   "dev", "int",  "", 1, 65535, None,
-     "플랫폼 등록 포트"),
+     "플랫폼 등록 포트 · AT+QLWSERVERIP 에 사용 · 기본 5783"),
     ("rsrp_weak",      "약전계 RSRP",         "dev", "int",  "dBm", -140, -40, None,
-     "이 값 이하 = 약전계"),
+     "이 값 이하 = 약전계 · 보고 주기를 자동으로 늘림"),
     ("rssi_weak",      "약전계 RSSI",         "dev", "int",  "dBm", -140, -40, None,
-     "RSRP 와 함께 판정"),
+     "RSRP 와 함께 판정 · 둘 중 하나만 걸려도 약전계"),
     ("rsrp_xweak",     "극약전계 RSRP",       "dev", "int",  "dBm", -140, -40, None,
-     "약전계보다 낮아야(더 음수) 함"),
+     "약전계보다 낮아야(더 음수) 함 · 극약전계 판정"),
     ("rsrp_margin",    "복귀 여유",           "dev", "int",  "dB", 0, 20, None,
-     "약전계 해제 히스테리시스"),
+     "약전계 해제 히스테리시스(dB) · 이만큼 좋아져야 복귀"),
     ("pre_abort_rsrp", "pre-attach 중단 RSRP", "dev", "int", "dBm", -140, -40, None,
-     "이 값 이하면 attach 중단"),
+     "이 값 이하면 attach 시도 중단 · 배터리 소모 절감"),
     ("pre_abort_rssi", "pre-attach 중단 RSSI", "dev", "int", "dBm", -140, -40, None,
-     "이 값 이하면 attach 중단"),
+     "이 값 이하면 attach 시도 중단 · 배터리 소모 절감"),
+    # [SNR-XWEAK 2026-12-04] 극약전계 SNR 임계값. 0 이 유효값이라 음수 전용 범위가 아니다.
+    ("snr_xweak",      "극약전계 SNR",        "dev", "int",  "dB", -30, 30, None,
+     "이 값 이하 = 극약전계 · RSRP 기준과 OR 판정 · 재전송이 폭증하는 구간"),
+    # [WEAK-REPORT 2026-12-04] 약전계 보고 주기 = 적응 주기 사다리의 시작점.
+    ("weak_report_h",  "약전계 보고 주기",     "dev", "combo", "시간", None, None,
+     ["1", "2", "3", "4", "6", "8", "12", "24"],
+     "약전계 판정 시 기준 주기 · 여기서 2h→24h 사다리가 시작된다"),
 
     # ── 정보 (CFG INFO) ────────────────────────────────
-    ("fw_ver",         "펌웨어 버전",         "info", "ro",   "", None, None, None, ""),
-    ("dev_serial",     "단말 시리얼",         "info", "ro",   "", None, None, None, ""),
+    ("fw_ver",         "펌웨어 버전",         "info", "ro",   "", None, None, None,
+     "모듈 펌웨어 버전 (읽기 전용)"),
+    ("dev_serial",     "단말 시리얼",         "info", "ro",   "", None, None, None,
+     "20자리 단말기번호 (읽기 전용) · 일련번호 미주입이면 업체 자리가 F"),
     ("serial_no",      "단말 시리얼 일련번호", "info", "text", "", None, None, None,
-     "숫자 1~6자리 · 부여 후 변경 금지"),
-    ("imei",           "IMEI",               "info", "ro",   "", None, None, None, ""),
-    ("imsi",           "IMSI",               "info", "ro",   "", None, None, None, ""),
-    ("iccid",          "ICCID",              "info", "ro",   "", None, None, None, ""),
-    ("rsrp",           "현재 RSRP",          "info", "ro",   "dBm", None, None, None, ""),
-    ("rsrp_cached",    "직전 보고 RSRP",      "info", "ro",   "dBm", None, None, None, ""),
-    ("batt_mv",        "배터리 전압",         "info", "ro",   "mV", None, None, None, ""),
-    ("rec_count",      "저장 레코드",         "info", "ro",   "개", None, None, None, ""),
+     "숫자 1~6자리 · 부여 후 변경 금지 · 미주입이면 부팅 때 경고음"),
+    ("imei",           "IMEI",               "info", "ro",   "", None, None, None,
+     "모듈에서 읽은 값 (읽기 전용)"),
+    ("imsi",           "IMSI",               "info", "ro",   "", None, None, None,
+     "모듈에서 읽은 값 (읽기 전용)"),
+    ("iccid",          "ICCID",              "info", "ro",   "", None, None, None,
+     "모듈에서 읽은 값 (읽기 전용) · 실패 시 n/a"),
+    ("rsrp",           "현재 RSRP",          "info", "ro",   "dBm", None, None, None,
+     "이번 부팅에서 측정한 값 (읽기 전용)"),
+    ("rsrp_cached",    "직전 보고 RSRP",      "info", "ro",   "dBm", None, None, None,
+     "마지막 보고 시점의 RSRP (읽기 전용)"),
+    ("batt_mv",        "배터리 전압",         "info", "ro",   "mV", None, None, None,
+     "단말 배터리 실측 전압 (읽기 전용)"),
+    ("rec_count",      "저장 레코드",         "info", "ro",   "개", None, None, None,
+     "아직 서버로 못 보낸 검침 레코드 수 (읽기 전용)"),
 ]
 
 CONFIG_KEYS = [(s[0], s[1], s[4], s[3] != "ro", s[7]) for s in CONFIG_SPECS]   # 하위호환
@@ -1356,6 +1379,7 @@ class FieldToolApp(tk.Tk):
         self._cancel = False
         self._combo_vars: dict = {}
         self._field_widgets: dict = {}
+        self._hint_labels: list = []
         self._spinner_i = 0
         self._busy_text = ""
         self._close_pending = False
@@ -1749,6 +1773,8 @@ class FieldToolApp(tk.Tk):
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
 
         def _sync(_event=None):
+            if not canvas.winfo_exists():
+                return
             canvas.configure(scrollregion=canvas.bbox("all"))
             need = inner.winfo_reqheight() > canvas.winfo_height()
             mapped = bool(sb.winfo_ismapped())
@@ -1759,6 +1785,10 @@ class FieldToolApp(tk.Tk):
             width = canvas.winfo_width()
             if width > 1:
                 canvas.itemconfigure(win, width=width)
+                # [HINT-WRAP] 도움말이 길어지면 잘리므로 창 폭에 맞춰 줄바꿈한다.
+                wrap = max(160, width - 545)
+                for lbl in getattr(self, "_hint_labels", []):
+                    lbl.configure(wraplength=wrap)
 
         inner.bind("<Configure>", _sync)
         canvas.bind("<Configure>", _sync)
@@ -1816,8 +1846,9 @@ class FieldToolApp(tk.Tk):
                          font=ui_font(8)).pack(side="left")
             if hint:
                 lbl = tk.Label(cell, text="· " + hint, bg=bg, fg=C_MUTED,
-                               font=ui_font(8))
-                lbl.pack(side="left", padx=(8, 0))
+                               font=ui_font(8), justify="left", anchor="nw")
+                lbl.pack(side="left", padx=(8, 0), anchor="n")
+                self._hint_labels.append(lbl)
             row += 1
 
     # ── STEP 5 : 공장 초기화 ─────────────────────────────
