@@ -40,9 +40,9 @@ typedef struct
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
     uint8_t reportingSpreadHours;           /* 0: legacy/default spread, otherwise <= reportingPeriodHours */
-    uint8_t nightOnly;        /* [PROD-FIXED] 항상 0 (0/0/0 고정) */
-    uint8_t nightStartHour;   /* 0~23 */
-    uint8_t nightEndHour;     /* 0~23, exclusive */
+    uint8_t offPeakOnly;        /* [PROD-FIXED] 항상 0 (0/0/0 고정) */
+    uint8_t offPeakStartHour;   /* 0~23 */
+    uint8_t offPeakEndHour;     /* 0~23, exclusive */
 } AppMeterServerFormatOptions_t;
 
 typedef struct
@@ -125,10 +125,10 @@ void App_MeterServerOptionsSetTxPeriods(AppMeterServerFormatOptions_t *p_options
                                         uint8_t reportingHours);   /* [MGMT-FIXED] mgmt 파라미터 제거 */
 void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
                                      uint8_t spreadHours);
-void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options,
-                                        uint8_t nightOnly,
-                                        uint8_t nightStartHour,
-                                        uint8_t nightEndHour);
+void App_MeterServerOptionsSetOffPeakOnly(AppMeterServerFormatOptions_t *p_options,
+                                        uint8_t offPeakOnly,
+                                        uint8_t offPeakStartHour,
+                                        uint8_t offPeakEndHour);
 uint32_t App_MeterServerOptionsGetReportingSpreadMs(const AppMeterServerFormatOptions_t *p_options);
 uint32_t App_MeterServerOptionsGetAckTimeoutMs(const AppMeterServerFormatOptions_t *p_options);
 uint32_t App_MeterServerOptionsGetAckPollMs(const AppMeterServerFormatOptions_t *p_options);

@@ -605,7 +605,7 @@ extern "C" {
  * 에 저장된 런타임 값(없으면 이 기본값)으로 한다.
  *   rsrp_weak  : RSRP 약전계 판정 (기본 -110 dBm)
  *   rssi_weak  : RSSI 약전계 판정 (기본 -100 dBm)  — 판정은 둘 중 하나만 걸려도 weak
- *   rsrp_xweak : 극약전계(nightOnly) 판정 (기본 -120 dBm)
+ *   rsrp_xweak : 극약전계(offPeakOnly) 판정 (기본 -120 dBm)
  * 변경: MCLI `set rsrp_weak -105` / `set rssi_weak -95` / `set rsrp_xweak -118` */
 #define APP_COMM_RSSI_WEAK_DBM            (-100)
 #define APP_COMM_RSRP_WEAK_DBM            (-110)
@@ -635,7 +635,7 @@ extern "C" {
 #define APP_COMM_COST_SCORE_MAX                 (7u)
 #define APP_COMM_COST_WEAK_ENTER_THRESHOLD      (2u)   /* cost score >= 2 => weak(4h) */
 #define APP_COMM_COST_STRONG_EXIT_THRESHOLD     (0u)   /* cost score == 0 => strong(1h) */
-#define APP_COMM_COST_NIGHT_ONLY_THRESHOLD      (5u)   /* extreme poor + LOW 일 때만 nightOnly */
+#define APP_COMM_COST_OFFPEAK_ONLY_THRESHOLD      (5u)   /* extreme poor + LOW 일 때만 offPeakOnly */
 #define APP_COMM_COST_FAIL_PENALTY              (3u)   /* 전체 실패 */
 #define APP_COMM_COST_RETRY_PENALTY             (2u)   /* 2차 이상 성공 */
 #define APP_COMM_COST_WEAK_SUCCESS_PENALTY      (1u)   /* weak but 1차 성공 */
@@ -650,7 +650,7 @@ extern "C" {
 #define APP_COMM_COST_UDP_RETRY_PENALTY             (1u)
 #define APP_COMM_COST_ABORT_REMAINING_TX_THRESHOLD  (4u)
 
-/* extreme weak -> nightOnly */
+/* extreme weak -> offPeakOnly */
 #define APP_COMM_EXTREME_WEAK_RSRP_DBM              (-120)
 #define APP_COMM_EXTREME_WEAK_SNR_DB                (0)
 
@@ -659,7 +659,7 @@ extern "C" {
 
 #define APP_COMM_ADAPTIVE_STRONG_REPORT_HOURS       (APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS)
 #define APP_COMM_ADAPTIVE_WEAK_REPORT_HOURS         (4u)   /* 약전계 시 4시간. 사용자 설정. */
-#define APP_COMM_ADAPTIVE_BYPASS_NIGHT_ONLY_DEFAULT (APP_FALSE)  /* APP_FALSE-> nightOnly 정상 동작: 통신 성공 상태가 LOW일 때 야간 전송 모드(01:00~04:00) 적용 */
+#define APP_COMM_ADAPTIVE_BYPASS_OFFPEAK_ONLY_DEFAULT (APP_FALSE)  /* APP_FALSE-> offPeakOnly 정상 동작: 통신 성공 상태가 LOW일 때 비혼잡 전송 모드(01:00~04:00) 적용 */
 
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
 #define APP_COMM_ADAPTIVE_TEST_OVERRIDE_ENABLE      (APP_TRUE)
@@ -674,8 +674,8 @@ extern "C" {
 /* legacy alias */
 #define APP_COMM_PERIOD_WEAK_HOURS              (APP_COMM_ADAPTIVE_WEAK_REPORT_HOURS)
 
-#define APP_COMM_NIGHT_START_HOUR               (1u)   /* 01:00 야간 창 시작 */
-#define APP_COMM_NIGHT_END_HOUR                 (4u)   /* 04:00 야간 창 끝(exclusive) */
+#define APP_COMM_OFFPEAK_START_HOUR               (1u)   /* 01:00 비혼잡 창 시작 */
+#define APP_COMM_OFFPEAK_END_HOUR                 (4u)   /* 04:00 비혼잡 창 끝(exclusive) */
 
 #define APP_MSGQ_DEPTH                              (16u)
 #define APP_MSGQ_CAPACITY                           (APP_MSGQ_DEPTH)

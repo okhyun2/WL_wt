@@ -1498,7 +1498,7 @@ static void App_NbiotPreAttachAbortDefer(AppNbiotPreAttachAbortPending_t *p_pend
     p_pending->pending   = APP_TRUE;
 }
 
-/* 최종 실패 시에만 학습 모듈(cost/badStreak/extremeWeak/nightOnly)에 1회 반영 */
+/* 최종 실패 시에만 학습 모듈(cost/badStreak/extremeWeak/offPeakOnly)에 1회 반영 */
 /* [SIM-REJECT-LADDER] 마지막 attach 거부가 "USIM 정지/해지" 때문인지 보관한다.
  * 유심 거부(rejectCause 8/19/...)는 전계 약화가 아니므로, 이를 근거로 리포트 주기
  * 사다리(2..24h)를 올리면 정상 유심으로 되돌아온 뒤에도 6h/12h 같은 늘어난 주기가
@@ -9106,7 +9106,7 @@ static AppStatus_t App_NBIoTTransmitPlatformInternal(const char *p_logTag,
                 /* [REPORT-LADDER v3] platform CON(qlwStatus=4) 없는 성공 종료는 실패로 판정 */
                 App_CommLadderOnServiceResult2((s_appBc95SessionPlatform4 == APP_TRUE) ? APP_FALSE : APP_TRUE);
                 s_appBc95SessionPlatform4 = APP_FALSE;
-                App_CommParamRecompose(); /* 약전계 사다리 / nightOnly 재계산 */
+                App_CommParamRecompose(); /* 약전계 사다리 / offPeakOnly 재계산 */
 #endif
                 App_BuzzerServerTxNotify();   /* [BUZZER-POLICY] 서버 전송 성공 부저 */
 
@@ -9161,7 +9161,7 @@ static AppStatus_t App_NBIoTTransmitPlatformInternal(const char *p_logTag,
         App_CommSuccessUpdate(APP_BC95_PLATFORM_SEND_RETRY_MAX, APP_TRUE); /* 전체 실패 */
         App_CommLadderOnServiceResult2(APP_TRUE);  /* [REPORT-LADDER] 실패 세션 반영 */
         s_appBc95SessionPlatform4 = APP_FALSE;
-        App_CommParamRecompose(); /* 약전계 사다리 / nightOnly 재계산 */
+        App_CommParamRecompose(); /* 약전계 사다리 / offPeakOnly 재계산 */
     }
 #endif
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);

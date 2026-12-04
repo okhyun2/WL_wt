@@ -90,18 +90,18 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
                  (unsigned)p_options->reportingSpreadHours);
     }
 
-    /* [PROD-FIXED 2026-12-01] 야간전용(nightOnly)은 FALSE 고정.
+    /* [PROD-FIXED 2026-12-01] 비혼잡전용(offPeakOnly)은 FALSE 고정.
      * 학습(사다리)/NFC/CLI 어느 경로로 들어온 값도 여기서 되돌린다.
      *
      * [NIGHT-WINDOW-DISPLAY 2026-12-01] 종전에는 시작/종료 시각까지 0/0/0 으로 지웠기
      * 때문에 저장값·MCLI·현장툴 어디에도 설계값(01~04)이 남지 않았다(실측 15:51
-     * 로그 night_start=0 night_end=0, 현장툴 동일). nightOnly 가 항상 FALSE 라
+     * 로그 offpeak_start=0 offpeak_end=0, 현장툴 동일). offPeakOnly 가 항상 FALSE 라
      * app_fsm 의 야간 윈도우 분기(App_FsmIsInNightWindow 등)는 진입하지 않으므로
      * 시작/종료 시각은 순수 표시용 값이다. 저장값과 무관하게 규격 설계값으로
      * 고정해 표시가 흔들리지 않게 한다. */
-    p_options->nightOnly      = APP_FALSE;
-    p_options->nightStartHour = (uint8_t)APP_COMM_NIGHT_START_HOUR;
-    p_options->nightEndHour   = (uint8_t)APP_COMM_NIGHT_END_HOUR;
+    p_options->offPeakOnly      = APP_FALSE;
+    p_options->offPeakStartHour = (uint8_t)APP_COMM_OFFPEAK_START_HOUR;
+    p_options->offPeakEndHour   = (uint8_t)APP_COMM_OFFPEAK_END_HOUR;
 
     return APP_STATUS_OK;
 }
@@ -361,9 +361,9 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->meteringPeriodHours = (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
     p_options->reportingPeriodHours = (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
     p_options->reportingSpreadHours = (uint8_t)APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS;
-    p_options->nightOnly      = APP_FALSE;
-    p_options->nightStartHour = (uint8_t)APP_COMM_NIGHT_START_HOUR;
-    p_options->nightEndHour   = (uint8_t)APP_COMM_NIGHT_END_HOUR;
+    p_options->offPeakOnly      = APP_FALSE;
+    p_options->offPeakStartHour = (uint8_t)APP_COMM_OFFPEAK_START_HOUR;
+    p_options->offPeakEndHour   = (uint8_t)APP_COMM_OFFPEAK_END_HOUR;
     (void)App_MeterServerOptionsValidate(p_options);
 }
 
@@ -980,8 +980,8 @@ void App_MeterServerOptionsDump(const AppMeterServerFormatOptions_t *p_options)
     APP_LOGD("OPT", "  slot(i=%u s=%u)",
              (unsigned)g_appMeterServerOptionsRegion.latestSlotIndex,
              (unsigned)g_appMeterServerOptionsRegion.latestSeq);
-    APP_LOGD("OPT", "  nightOnly : %u (%02u~%02u)",
-             (unsigned)p_options->nightOnly, (unsigned)p_options->nightStartHour, (unsigned)p_options->nightEndHour);
+    APP_LOGD("OPT", "  offPeakOnly : %u (%02u~%02u)",
+             (unsigned)p_options->offPeakOnly, (unsigned)p_options->offPeakStartHour, (unsigned)p_options->offPeakEndHour);
 }
 
 /* ================================================================
@@ -1088,13 +1088,13 @@ void App_MeterServerOptionsSetSpread(AppMeterServerFormatOptions_t *p_options,
     (void)App_MeterServerOptionsValidate(p_options);
 }
 
-void App_MeterServerOptionsSetNightOnly(AppMeterServerFormatOptions_t *p_options,
-                                        uint8_t nightOnly, uint8_t nightStartHour, uint8_t nightEndHour)
+void App_MeterServerOptionsSetOffPeakOnly(AppMeterServerFormatOptions_t *p_options,
+                                        uint8_t offPeakOnly, uint8_t offPeakStartHour, uint8_t offPeakEndHour)
 {
     if (p_options == NULL) { return; }
-    p_options->nightOnly      = nightOnly;
-    p_options->nightStartHour = nightStartHour;
-    p_options->nightEndHour   = nightEndHour;
+    p_options->offPeakOnly      = offPeakOnly;
+    p_options->offPeakStartHour = offPeakStartHour;
+    p_options->offPeakEndHour   = offPeakEndHour;
     (void)App_MeterServerOptionsValidate(p_options);
 }
 

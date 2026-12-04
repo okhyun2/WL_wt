@@ -16,7 +16,7 @@ typedef struct
     uint8_t  extremeWeak;
 } AppCommServiceSessionMetrics_t;
 
-#define APP_COMM_ADAPTIVE_FLAG_BYPASS_NIGHT_ONLY   (1u << 0)
+#define APP_COMM_ADAPTIVE_FLAG_BYPASS_OFFPEAK_ONLY   (1u << 0)
 
 typedef struct
 {
@@ -56,7 +56,7 @@ void App_CommAdaptivePolicyGet(AppCommAdaptivePolicy_t *p_policy);
 void App_CommAdaptivePolicySet(const AppCommAdaptivePolicy_t *p_policy);
 uint32_t App_CommGetTxPeriodOverrideMs(void);
 uint32_t App_CommGetMeterPeriodOverrideMs(void);
-uint8_t App_CommShouldBypassNightOnlyGate(void);
+uint8_t App_CommShouldBypassOffPeakOnlyGate(void);
 
 #if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 7u)
 void App_CommTest7RunCycle(void);

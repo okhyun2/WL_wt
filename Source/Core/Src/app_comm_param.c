@@ -80,10 +80,10 @@ static uint8_t app_comm_is_effective_weak(void)
  * 주기 집합의 다음 값을 따라 상승한다: 4h -> 6h -> 8h -> 12h -> 24h
  * (기준이 1h이면 2h부터, 3h/72h는 제외).
  * 단계별 진행 규칙(세션 결과 기준):
- *   - 성공 1회      -> 즉시 기준 주기로 복귀(사다리/nightOnly 해제)
+ *   - 성공 1회      -> 즉시 기준 주기로 복귀(사다리/offPeakOnly 해제)
  *   - 실패 + 약전계 -> 1회 시도 후 다음 단계
  *   - 실패 + 강전계 -> 3회 시도 후 다음 단계(망/서버 일시 장애 여유)
- * 최상단(24h) 도달 시 nightOnly 윈도우 적용(야간 1회로 수렴), 24h 주기 세션
+ * 최상단(24h) 도달 시 offPeakOnly 윈도우 적용(야간 1회로 수렴), 24h 주기 세션
  * 7회(=7일) 유지 후 사다리를 리셋해 기준 주기부터 재동작한다.
  * 상태는 RAM 런타임만 사용(MCU 리셋 시 기준 주기로 초기화). mgmt/QREP 주기는
  * 변경하지 않는다. */
@@ -186,7 +186,7 @@ void App_CommLadderOnServiceResult(uint8_t allFailed)
         uint8_t next = app_comm_ladder_next_after(base);
         if (next == 0u)
         {
-            /* 기준이 이미 최상단: 24h 고정 + nightOnly */
+            /* 기준이 이미 최상단: 24h 고정 + offPeakOnly */
             s_commLadderActive = APP_TRUE;
             s_commLadderCur    = APP_COMM_LADDER_TOP_HOURS;
             APP_LOGN("COMM", "[[CommLadder]] base is top -> 24h + night-only");
@@ -212,7 +212,7 @@ void App_CommLadderOnServiceResult(uint8_t allFailed)
             APP_LOGN("COMM", "[[CommLadder]] 24h held 7 days -> MCU reboot (ladder reset, base %uh, night-only off)",
                      (unsigned)base);
             /* [REPORT-LADDER v4] 7일 만료 시 MCU 리부트로 리셋한다.
-             * 사다리/nightOnly는 RAM 상태라 리부트 시 자동 초기화(기준 주기),
+             * 사다리/offPeakOnly는 RAM 상태라 리부트 시 자동 초기화(기준 주기),
              * 모뎀도 전원 인가 상태에서 재부팅되어 깨끗한 상태로 재시작한다.
              * 위 로그는 플러시 보장을 위해 리부트 직전 마지막 출력이다. */
             (void)base;
@@ -320,8 +320,8 @@ void App_CommAdaptivePolicySetDefaults(AppCommAdaptivePolicy_t *p_policy)
     (void)memset(p_policy, 0, sizeof(*p_policy));
     p_policy->strongReportingHours = (uint8_t)APP_COMM_ADAPTIVE_STRONG_REPORT_HOURS;
     p_policy->weakReportingHours   = (uint8_t)APP_COMM_ADAPTIVE_WEAK_REPORT_HOURS;
-    p_policy->flags                = (uint8_t)(APP_COMM_ADAPTIVE_BYPASS_NIGHT_ONLY_DEFAULT
-                                               ? APP_COMM_ADAPTIVE_FLAG_BYPASS_NIGHT_ONLY : 0u);
+    p_policy->flags                = (uint8_t)(APP_COMM_ADAPTIVE_BYPASS_OFFPEAK_ONLY_DEFAULT
+                                               ? APP_COMM_ADAPTIVE_FLAG_BYPASS_OFFPEAK_ONLY : 0u);
 #if (APP_EPC_TEST_MODE_SIGNAL_WEAK_ENABLE == APP_TRUE)
     p_policy->strongTxPeriodMin    = (uint8_t)APP_COMM_ADAPTIVE_STRONG_TX_PERIOD_MIN;
     p_policy->weakTxPeriodMin      = (uint8_t)APP_COMM_ADAPTIVE_WEAK_TX_PERIOD_MIN;
@@ -454,10 +454,10 @@ uint32_t App_CommGetMeterPeriodOverrideMs(void)
 #endif
 }
 
-uint8_t App_CommShouldBypassNightOnlyGate(void)
+uint8_t App_CommShouldBypassOffPeakOnlyGate(void)
 {
     app_comm_adaptive_policy_ensure_loaded();
-    return (uint8_t)((g_appCommAdaptivePolicy.flags & APP_COMM_ADAPTIVE_FLAG_BYPASS_NIGHT_ONLY) != 0u);
+    return (uint8_t)((g_appCommAdaptivePolicy.flags & APP_COMM_ADAPTIVE_FLAG_BYPASS_OFFPEAK_ONLY) != 0u);
 }
 
 uint8_t App_CommIsExtremeWeak(void)
@@ -632,7 +632,7 @@ void App_CommParamRecompose(void)
     AppMeterServerFormatOptions_t opt;
     AppCommAdaptivePolicy_t policy;
     uint8_t targetReportingHours;
-    uint8_t targetNightOnly;
+    uint8_t targetOffPeakOnly;
     uint8_t effectiveWeak;
 
     app_comm_adaptive_policy_ensure_loaded();
@@ -655,32 +655,32 @@ void App_CommParamRecompose(void)
         targetReportingHours = policy.strongReportingHours;
     }
 
-    /* [PROD-FIXED 2026-12-01] nightOnly 0/0/0 고정 — 사다리 최상단에서도 켜지 않는다.
-     * 야간전용 필드는 남겨두되 값은 항상 FALSE/0/0 이므로 FSM 게이트는 항상 통과한다. */
-    targetNightOnly = APP_FALSE;
+    /* [PROD-FIXED 2026-12-01] offPeakOnly 0/0/0 고정 — 사다리 최상단에서도 켜지 않는다.
+     * 비혼잡전용 필드는 남겨두되 값은 항상 FALSE/0/0 이므로 FSM 게이트는 항상 통과한다. */
+    targetOffPeakOnly = APP_FALSE;
     (void)policy.flags;
 
     if ((opt.reportingPeriodHours != targetReportingHours) ||
-        (opt.nightOnly != targetNightOnly))
+        (opt.offPeakOnly != targetOffPeakOnly))
     {
         App_MeterServerOptionsSetTxPeriods(&opt,
                                            opt.meteringPeriodHours,
                                            targetReportingHours);   /* [MGMT-FIXED] adaptive policy에서 mgmt 제외 */
-        App_MeterServerOptionsSetNightOnly(&opt,
-                                           targetNightOnly,
-                                           (uint8_t)APP_COMM_NIGHT_START_HOUR,
-                                           (uint8_t)APP_COMM_NIGHT_END_HOUR);
+        App_MeterServerOptionsSetOffPeakOnly(&opt,
+                                           targetOffPeakOnly,
+                                           (uint8_t)APP_COMM_OFFPEAK_START_HOUR,
+                                           (uint8_t)APP_COMM_OFFPEAK_END_HOUR);
         (void)App_MeterServerOptionsUpdate(&opt);
     }
 
-    APP_LOGD("COMM", "param applied: signal=%s effectiveWeak=%u success=%s cost=%u extremeWeak=%u abort=%u reportPeriod=%uh nightOnly=%u txOv=%lu meterOv=%lu",
+    APP_LOGD("COMM", "param applied: signal=%s effectiveWeak=%u success=%s cost=%u extremeWeak=%u abort=%u reportPeriod=%uh offPeakOnly=%u txOv=%lu meterOv=%lu",
          (g_appCommSignalState == APP_COMM_SIGNAL_WEAK) ? "WEAK" : "STRONG",
          (unsigned)effectiveWeak,
          (g_appCommSuccessState == APP_COMM_SUCCESS_LOW) ? "LOW" : "HIGH",
          (unsigned)g_appCommServiceCostScore,
          (unsigned)g_appCommExtremeWeakLatched,
          (unsigned)App_CommShouldAbortRemainingServerTx(),
-         opt.reportingPeriodHours, opt.nightOnly,
+         opt.reportingPeriodHours, opt.offPeakOnly,
          (unsigned long)App_CommGetTxPeriodOverrideMs(),
          (unsigned long)App_CommGetMeterPeriodOverrideMs());
 }
@@ -697,17 +697,17 @@ typedef struct
     uint8_t     expWeak;         /* 1=WEAK 기대, 0=STRONG 기대 */
     uint8_t     expLow;          /* 1=LOW 기대,  0=HIGH 기대 */
     uint8_t     expPeriodHours;
-    uint8_t     expNightOnly;
+    uint8_t     expOffPeakOnly;
 } AppTest7Case_t;
 
 #define APP_TEST7_CASE_COUNT (5u)
 
 static const AppTest7Case_t g_appTest7CaseTable[APP_TEST7_CASE_COUNT] =
 {
-    /* name              rssi  rsrp  attemptIdx allFailed repeat expWeak expLow expPeriodH expNightOnly */
+    /* name              rssi  rsrp  attemptIdx allFailed repeat expWeak expLow expPeriodH expOffPeakOnly */
     { "A_normal",         -70,  -75,  0,         APP_FALSE, 2,    APP_FALSE, APP_FALSE, APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS, APP_FALSE },
     /* [REPORT-LADDER] TEST7은 사다리 훅을 호출하지 않으므로(워밍업 보호)
-     * 기대 주기는 항상 기준(weak 슬롯)값, nightOnly는 최상단 도달 전까지 FALSE */
+     * 기대 주기는 항상 기준(weak 슬롯)값, offPeakOnly는 최상단 도달 전까지 FALSE */
     { "B_weakSignal",    -102, -112,  0,         APP_FALSE, 2,    APP_TRUE,  APP_FALSE, APP_COMM_PERIOD_WEAK_HOURS,                APP_FALSE },
     { "C_lowSuccess",     -70,  -75,  3,         APP_TRUE,  2,    APP_TRUE,  APP_TRUE,  APP_COMM_PERIOD_WEAK_HOURS,                APP_FALSE },
     { "D_combo_weak_low",-102, -112,  3,         APP_TRUE,  2,    APP_TRUE,  APP_TRUE,  APP_COMM_PERIOD_WEAK_HOURS,                APP_FALSE },
@@ -816,21 +816,21 @@ void App_CommTest7RunCycle(void)
                                               (unsigned)pCase->expPeriodHours,
                                               (unsigned)opt.reportingPeriodHours);
     }
-    if (opt.nightOnly != pCase->expNightOnly)
+    if (opt.offPeakOnly != pCase->expOffPeakOnly)
     {
         pass = APP_FALSE;
         mismatchOffset += (uint32_t)snprintf(&mismatchBuf[mismatchOffset],
                                               sizeof(mismatchBuf) - mismatchOffset,
-                                              "nightOnly(exp=%u,act=%u);",
-                                              (unsigned)pCase->expNightOnly,
-                                              (unsigned)opt.nightOnly);
+                                              "offPeakOnly(exp=%u,act=%u);",
+                                              (unsigned)pCase->expOffPeakOnly,
+                                              (unsigned)opt.offPeakOnly);
     }
 
     if (pass == APP_TRUE) { s_appTest7PassCount++; } else { s_appTest7FailCount++; }
 
     /* 5) key=value 로그를 2줄로 분할 출력 (버퍼 오버런 방지) */
     APP_LOGD("TEST7", "test=TEST7,seq=%lu,case=%s,rssi=%d,rsrp=%d,attemptIdx=%u,allFailed=%u,"
-        "signal=%s,success=%s,periodH=%u,nightOnly=%u",
+        "signal=%s,success=%s,periodH=%u,offPeakOnly=%u",
         (unsigned long)s_appTest7Seq,
         pCase->name,
         (int)pCase->rssiDbm,
@@ -840,15 +840,15 @@ void App_CommTest7RunCycle(void)
         actualWeak ? "WEAK" : "STRONG",
         actualLow  ? "LOW"  : "HIGH",
         (unsigned)opt.reportingPeriodHours,
-        (unsigned)opt.nightOnly);
+        (unsigned)opt.offPeakOnly);
 
-    APP_LOGD("TEST7", "test=TEST7,seq=%lu,expSignal=%s,expSuccess=%s,expPeriodH=%u,expNightOnly=%u,"
+    APP_LOGD("TEST7", "test=TEST7,seq=%lu,expSignal=%s,expSuccess=%s,expPeriodH=%u,expOffPeakOnly=%u,"
         "result=%s%s%s",
         (unsigned long)s_appTest7Seq,
         pCase->expWeak ? "WEAK" : "STRONG",
         pCase->expLow  ? "LOW"  : "HIGH",
         (unsigned)pCase->expPeriodHours,
-        (unsigned)pCase->expNightOnly,
+        (unsigned)pCase->expOffPeakOnly,
         pass ? "PASS" : "FAIL",
         pass ? "" : ",mismatch=",
         pass ? "" : mismatchBuf);

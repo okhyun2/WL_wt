@@ -67,15 +67,15 @@ typedef enum
     MCLI_F_METERING_H,
     MCLI_F_REPORTING_H,
     MCLI_F_SPREAD_H,
-    MCLI_F_NIGHT_ONLY,
-    MCLI_F_NIGHT_START,
-    MCLI_F_NIGHT_END,
+    MCLI_F_OFFPEAK_ONLY,
+    MCLI_F_OFFPEAK_START,
+    MCLI_F_OFFPEAK_END,
     MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
     MCLI_F_METER_KIND,          /* [METER-KIND] 지원 계량기 종류 (0=meter, 1=sc1xx) */
     MCLI_F_BUZZER,              /* [BUZZER-POLICY] 부저 사용 on/off (EEPROM 1bit) */
     MCLI_F_RSRP_WEAK,           /* [COMM-THRESH] 약전계 RSRP 임계값 (dBm) */
     MCLI_F_RSSI_WEAK,           /* [COMM-THRESH] 약전계 RSSI 임계값 (dBm) */
-    MCLI_F_RSRP_XWEAK,          /* [COMM-THRESH] 극약전계 RSRP 임계값 (dBm, nightOnly) */
+    MCLI_F_RSRP_XWEAK,          /* [COMM-THRESH] 극약전계 RSRP 임계값 (dBm, offPeakOnly) */
     MCLI_F_SERVER_DOMAIN,       /* [DEVCFG-NET] 서버 도메인 (문자열) */
     MCLI_F_SERVICE_PORT,        /* [DEVCFG-NET] service UDP 포트 */
     MCLI_F_MGMT_PORT,           /* [DEVCFG-NET] mgmt UDP 포트 */
@@ -140,9 +140,9 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
     { "pre_abort_rssi",   1u, MCLI_F_PRE_ABORT_RSSI, MCLI_CAT_DEV },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED, MCLI_CAT_INFO  },
-    { "night_only",       1u, MCLI_F_NIGHT_ONLY, MCLI_CAT_OP    },
-    { "night_start",      1u, MCLI_F_NIGHT_START, MCLI_CAT_OP    },
-    { "night_end",        1u, MCLI_F_NIGHT_END, MCLI_CAT_OP    },
+    { "offpeak_only",       1u, MCLI_F_OFFPEAK_ONLY, MCLI_CAT_OP    },
+    { "offpeak_start",      1u, MCLI_F_OFFPEAK_START, MCLI_CAT_OP    },
+    { "offpeak_end",        1u, MCLI_F_OFFPEAK_END, MCLI_CAT_OP    },
     { "batt_mv",          0u, MCLI_F_BATT_MV, MCLI_CAT_INFO  },
     { "rec_count",        0u, MCLI_F_REC_COUNT, MCLI_CAT_INFO  },
     { "iccid",            0u, MCLI_F_ICCID, MCLI_CAT_INFO  },
@@ -386,14 +386,14 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             }
             break;
         }
-        case MCLI_F_NIGHT_ONLY:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightOnly);
+        case MCLI_F_OFFPEAK_ONLY:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.offPeakOnly);
             break;
-        case MCLI_F_NIGHT_START:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightStartHour);
+        case MCLI_F_OFFPEAK_START:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.offPeakStartHour);
             break;
-        case MCLI_F_NIGHT_END:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.nightEndHour);
+        case MCLI_F_OFFPEAK_END:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.offPeakEndHour);
             break;
 
         case MCLI_F_METER_KIND:
@@ -650,9 +650,9 @@ static void McliEmitConfig(uint8_t cat)
         McliWriteU32("metering_h",        opt.meteringPeriodHours);
         McliWriteU32("reporting_h",       opt.reportingPeriodHours);
         McliWriteU32("spread_h",          opt.reportingSpreadHours);
-        McliWriteU32("night_only",        opt.nightOnly);
-        McliWriteU32("night_start",       opt.nightStartHour);
-        McliWriteU32("night_end",         opt.nightEndHour);
+        McliWriteU32("offpeak_only",        opt.offPeakOnly);
+        McliWriteU32("offpeak_start",       opt.offPeakStartHour);
+        McliWriteU32("offpeak_end",         opt.offPeakEndHour);
     }
 
     /* ---------- INFO (계속) : 측정값 ---------- */
@@ -747,9 +747,9 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
         case MCLI_F_METERING_H:        p_opt->meteringPeriodHours  = (uint8_t)v; break;
         case MCLI_F_REPORTING_H:       p_opt->reportingPeriodHours = (uint8_t)v; break;
         case MCLI_F_SPREAD_H:          p_opt->reportingSpreadHours = (uint8_t)v; break;
-        case MCLI_F_NIGHT_ONLY:        p_opt->nightOnly            = (uint8_t)v; break;
-        case MCLI_F_NIGHT_START:       p_opt->nightStartHour       = (uint8_t)v; break;
-        case MCLI_F_NIGHT_END:         p_opt->nightEndHour         = (uint8_t)v; break;
+        case MCLI_F_OFFPEAK_ONLY:        p_opt->offPeakOnly            = (uint8_t)v; break;
+        case MCLI_F_OFFPEAK_START:       p_opt->offPeakStartHour       = (uint8_t)v; break;
+        case MCLI_F_OFFPEAK_END:         p_opt->offPeakEndHour         = (uint8_t)v; break;
         default: break;
     }
 }

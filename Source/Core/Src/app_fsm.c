@@ -3342,12 +3342,12 @@ static AppStatus_t App_FsmTxScheduleCheckDueCommon(AppFsmTxScheduleContext_t *p_
 }
 
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
-static uint8_t App_FsmTxScheduleApplyNightOnlyGate(const char *p_tag)
+static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
 {
     AppMeterServerFormatOptions_t opt;
     AppDateTime_t now;
 
-    if (App_CommShouldBypassNightOnlyGate() == APP_TRUE)
+    if (App_CommShouldBypassOffPeakOnlyGate() == APP_TRUE)
     {
         APP_LOGN("FSM", "%s night-only gate bypassed (adaptive policy)",
                  (p_tag != NULL) ? p_tag : "[[TxSchedule]]");
@@ -3358,7 +3358,7 @@ static uint8_t App_FsmTxScheduleApplyNightOnlyGate(const char *p_tag)
     {
         return APP_TRUE;
     }
-    if (opt.nightOnly != APP_TRUE)
+    if (opt.offPeakOnly != APP_TRUE)
     {
         return APP_TRUE;
     }
@@ -3367,14 +3367,14 @@ static uint8_t App_FsmTxScheduleApplyNightOnlyGate(const char *p_tag)
         return APP_TRUE;
     }
 
-    if ((now.hour >= opt.nightStartHour) && (now.hour < opt.nightEndHour))
+    if ((now.hour >= opt.offPeakStartHour) && (now.hour < opt.offPeakEndHour))
     {
         return APP_TRUE;
     }
 
     APP_LOGN("FSM", "%s night-only gate: hour=%u out of [%u,%u) -> pull-in next due",
              (p_tag != NULL) ? p_tag : "[[TxSchedule]]",
-             (unsigned)now.hour, (unsigned)opt.nightStartHour, (unsigned)opt.nightEndHour);
+             (unsigned)now.hour, (unsigned)opt.offPeakStartHour, (unsigned)opt.offPeakEndHour);
     return APP_FALSE;
 }
 
@@ -3394,13 +3394,13 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
     status = App_MeterServerOptionsLoad(&opt);
     APP_RETURN_IF_FALSE(status != APP_STATUS_INVALID_PARAM, APP_STATUS_FATAL);
 
-    if (opt.nightOnly != APP_TRUE)
+    if (opt.offPeakOnly != APP_TRUE)
     {
-        return APP_STATUS_INVALID_PARAM; /* 야간전용 꺼짐 -> 창 없음 */
+        return APP_STATUS_INVALID_PARAM; /* 비혼잡전용 꺼짐 -> 창 없음 */
     }
 
-    startSec = (uint32_t)opt.nightStartHour * 3600u;
-    endSec = (uint32_t)opt.nightEndHour * 3600u;
+    startSec = (uint32_t)opt.offPeakStartHour * 3600u;
+    endSec = (uint32_t)opt.offPeakEndHour * 3600u;
     if (endSec <= startSec)
     {
         endSec += 86400u; /* 자정 넘김 창(예: 23~02) */
@@ -3415,7 +3415,7 @@ static AppStatus_t App_FsmTxScheduleRecomputeNextNightStart(uint32_t *p_dateKey,
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     /* 오늘의 야간 윈도우가 이미 끝났다면 다음날로 롤오버 */
-    if ((uint32_t)now.hour >= opt.nightEndHour)
+    if ((uint32_t)now.hour >= opt.offPeakEndHour)
     {
         App_FsmMeterScheduleAddOneDay(&now);
     }
@@ -3471,7 +3471,7 @@ static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due)
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
     if (*p_due == APP_TRUE)
     {
-        *p_due = App_FsmTxScheduleApplyNightOnlyGate("[[ServiceTxSchedule]]");
+        *p_due = App_FsmTxScheduleApplyOffPeakOnlyGate("[[ServiceTxSchedule]]");
 
         if (*p_due == APP_FALSE)
         {
@@ -3551,11 +3551,11 @@ static AppStatus_t App_FsmTxScheduleConsumeDueNowCommon(AppFsmTxScheduleContext_
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     /* [[신규]] 6.5. night-only 게이트: 방금 계산된 next 시각이 야간 윈도우 밖이면
-     * 01:00(nightStartHour) 시각으로 당겨온다.
+     * 01:00(offPeakStartHour) 시각으로 당겨온다.
      * App_FsmTxScheduleCheckDue()에서만 쓰이던 게이트를,
      * 실제 RTC-알람 소비 경로(ConsumeDueNow)에도 동일하게 적용한다. */
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
-    if (App_FsmTxScheduleApplyNightOnlyGate(p_tag) == APP_FALSE)
+    if (App_FsmTxScheduleApplyOffPeakOnlyGate(p_tag) == APP_FALSE)
     {
         uint32_t nightDateKey;
         uint32_t nightMsOfDay;
