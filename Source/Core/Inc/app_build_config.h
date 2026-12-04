@@ -87,7 +87,7 @@ extern "C" {
  * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
  * 출하 빌드는 반드시 0. */
 //TODO del . debug
-#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
+#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_TRUE)
 
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
@@ -96,7 +96,7 @@ extern "C" {
  * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
  * 출하 빌드는 반드시 (0). */
 //TODO del . debug
-#define APP_DEBUG_NO_STOP                           (APP_FALSE)
+#define APP_DEBUG_NO_STOP                           (APP_TRUE)
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
 
@@ -120,7 +120,7 @@ extern "C" {
  *                          스텁을 보게 되며, AT+QLWFOTAIND=0 으로 URC 보고도 끈다.
  *   APP_TRUE  (= 1)      : 기존 DFOTA 대응 로직 전체를 포함한다.
  *  ※ 장치(앱) FOTA 는 위 APP_SUPPORT_FOTA 마스터 스위치로 별도 제어한다. */
-#define APP_SUPPORT_DFOTA                           (0)
+#define APP_SUPPORT_DFOTA                           (1)
 
 #if (APP_SUPPORT_DFOTA == 1)
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
@@ -181,15 +181,15 @@ extern "C" {
  * 종전 NBIOT_SUPPORT_DNS 스위치는 항상 정의된 채 #else 가 죽은 코드였으므로 제거했다. */
 #define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
 //#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
-#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
+//#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
 #define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
 
 //#define APP_MGMT_SERVER_DOMAIN        "59.27.15.61" //fix. our mgmt server 
-//#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
+#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
 //#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
 #define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
-#define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
+#define APP_SERVICE_SERVER_PORT        (6001u)  //nofix. our service server port
 #define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
 
 /* [DEVCFG-NET 2026-12-03] 서버 접속 기본값. device config(devcfg[64..121])에

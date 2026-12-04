@@ -7667,15 +7667,23 @@ static uint8_t App_NbiotIccidTail6(char *p_out, size_t outSize)
 /* "<servcode>,<serial>,<mdn>,<iccid6>,<model>" */
 static AppStatus_t App_NbiotBuildMbspsParams(char *p_out, size_t outSize)
 {
-    char serial[APP_NBIOT_SIM_SERIAL_BUF_SIZE];
+    char serial[APP_DEVICE_SERIAL_LEN + 1u];
     char mdn[APP_NBIOT_SIM_MDN_BUF_SIZE];
     char tail6[APP_BC95_LGU_ICCID_TAIL_LEN + 1u];
     int n;
 
-    if (App_NBIoTGetSimSerial(serial, sizeof(serial)) != APP_TRUE)
+    /* [SER-PLATFORM 2026-12-04] 플랫폼 등록 일련번호(ser_no)는 단말기번호(dev_serial,
+     * 20자리)를 그대로 쓴다. dev_serial 은 관제/서비스 패킷의 20자리 필드와 **같은
+     * 빌더**(App_MeterServerBuildDeviceSerial)로 만든 값이라, 서버가 같은 단말을
+     * 두 개의 ID 로 보던 문제가 없어진다.
+     * 예: [[DevSerial]] 000000000026FU677087 -> QLWMBSPS ser_no 동일 값.
+     * (종전에는 ICCID[10..17] 8자리를 따로 써서 두 ID 가 어긋났다.) */
     {
-        APP_LOGW("NBIOT", "[[BootTrack]] MBSPS serial n/a (ICCID must be 19 digits)");
-        return APP_STATUS_NOT_INITIALIZED;
+        uint8_t devSerial[APP_DEVICE_SERIAL_LEN];
+
+        App_MeterServerBuildDeviceSerial(devSerial);
+        (void)memcpy(serial, devSerial, (size_t)APP_DEVICE_SERIAL_LEN);
+        serial[APP_DEVICE_SERIAL_LEN] = '\0';
     }
     if (App_NBIoTGetSimMdnEst(mdn, sizeof(mdn)) != APP_TRUE)
     {
