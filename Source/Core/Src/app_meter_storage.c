@@ -967,6 +967,15 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
         (void)memcpy(p_config->qrepDomain, APP_DEFAULT_QREP_DOMAIN, qlen);
     }
 
+    /* [PLATFORM-CFG 2026-12-04] 플랫폼 등록 서버 기본값 */
+    {
+        size_t plen = strlen(APP_DEFAULT_PLATFORM_DOMAIN);
+
+        if (plen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { plen = (size_t)APP_DEVCFG_DOMAIN_LEN - 1u; }
+        (void)memset(p_config->platformDomain, 0, sizeof(p_config->platformDomain));
+        (void)memcpy(p_config->platformDomain, APP_DEFAULT_PLATFORM_DOMAIN, plen);
+    }
+
     /* [DEVCFG-MGMT-INDEP 2026-12-03] 관제 서버는 서비스 서버와 **독립** 운영한다.
      * 종전에는 빈 값이면 서비스 도메인을 상속했으나, 두 서버를 따로 두는 운용이
      * 확정되어 자기 기본값(APP_DEFAULT_MGMT_DOMAIN)을 저장한다.
@@ -1310,6 +1319,22 @@ static void app_net_cache_load(void)
         if (s_appNetCache.qrepPort    == 0u) { s_appNetCache.qrepPort    = (uint16_t)APP_DEFAULT_QREP_PORT; }
 
         (void)memcpy(s_appNetCache.qrepDomain, dev.qrepDomain, sizeof(s_appNetCache.qrepDomain));
+        /* [PLATFORM-CFG] 플랫폼 등록 서버 캐시 */
+        (void)memcpy(s_appNetCache.platformDomain, dev.platformDomain, sizeof(s_appNetCache.platformDomain));
+        s_appNetCache.platformDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = 0;
+        if (s_appNetCache.platformDomain[0] == 0)
+        {
+            (void)memset(s_appNetCache.platformDomain, 0, sizeof(s_appNetCache.platformDomain));
+            (void)memcpy(s_appNetCache.platformDomain, APP_DEFAULT_PLATFORM_DOMAIN,
+                         strlen(APP_DEFAULT_PLATFORM_DOMAIN));
+        }
+        s_appNetCache.platformPort = (uint16_t)((uint16_t)dev.platformPortLe[0] |
+                                                (uint16_t)((uint16_t)dev.platformPortLe[1] << 8));
+        if (s_appNetCache.platformPort == 0u)
+        {
+            s_appNetCache.platformPort = (uint16_t)APP_DEFAULT_PLATFORM_PORT;
+        }
+
         s_appNetCache.qrepDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
         if (s_appNetCache.qrepDomain[0] == '\0')
         {
@@ -1360,6 +1385,18 @@ const char *App_DeviceConfigGetMgmtDomain(void)
 {
     app_net_cache_load();
     return s_appNetCache.mgmtDomain;   /* [DEVCFG-MGMT-INDEP] 상속 없음 */
+}
+
+const char *App_DeviceConfigGetPlatformDomain(void)
+{
+    app_net_cache_load();
+    return s_appNetCache.platformDomain;
+}
+
+uint16_t App_DeviceConfigGetPlatformPort(void)
+{
+    app_net_cache_load();
+    return s_appNetCache.platformPort;
 }
 
 uint32_t App_DeviceConfigGetMeterBaudOverride(void)
@@ -1463,6 +1500,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     size_t len;
     size_t qlen;
     size_t mlen;
+    size_t plen;
     size_t i;
 
     if (p_in == NULL) { return APP_STATUS_INVALID_PARAM; }
@@ -1491,6 +1529,13 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
 
     /* [DEVCFG-MGMT-INDEP] 관제 호스트도 같은 규칙. 빈 문자열은 기본값으로 채운다. */
     mlen = strnlen(p_in->mgmtDomain, APP_DEVCFG_DOMAIN_LEN);
+    plen = strnlen(p_in->platformDomain, APP_DEVCFG_DOMAIN_LEN);
+    if (plen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { return APP_STATUS_INVALID_PARAM; }
+    if ((plen != 0u) && (app_net_classify_host(p_in->platformDomain) == 0u))
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
     if (mlen >= (size_t)APP_DEVCFG_DOMAIN_LEN) { return APP_STATUS_INVALID_PARAM; }
     if ((mlen != 0u) && (app_net_classify_host(p_in->mgmtDomain) == 0u))
     {
@@ -1536,6 +1581,14 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
         (void)memcpy(dev.mgmtDomain, p_in->mgmtDomain, mlen);
     }
 
+    (void)memset(dev.platformDomain, 0, sizeof(dev.platformDomain));
+    if (plen != 0u)
+    {
+        (void)memcpy(dev.platformDomain, p_in->platformDomain, plen);
+    }
+    dev.platformPortLe[0] = (uint8_t)(p_in->platformPort & 0xFFu);
+    dev.platformPortLe[1] = (uint8_t)((p_in->platformPort >> 8) & 0xFFu);
+
     status = App_DeviceConfigSave(&dev);
     if (status == APP_STATUS_OK)
     {
@@ -1549,6 +1602,8 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
                  (unsigned)p_in->qrepPort,
                  (qlen != 0u) ? p_in->qrepDomain : APP_DEFAULT_QREP_DOMAIN,
                  (unsigned long)p_in->meterBaudOverride);
+        APP_LOGN("CFG", "[[NetCfg]] platform=%u@%s", (unsigned)p_in->platformPort,
+                 (plen != 0u) ? p_in->platformDomain : APP_DEFAULT_PLATFORM_DOMAIN);
     }
     return status;
 }
@@ -1574,7 +1629,7 @@ void App_DeviceConfigInfo(void)
                  (int)th.preAttachAbortRsrp, (int)th.preAttachAbortRssi);
 
         App_DeviceConfigGetNet(&net);
-        APP_LOGI("CFG", "server: svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s) baud=%lu (devcfg[64..223])",
+        APP_LOGI("CFG", "server: svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s) baud=%lu (devcfg[49..224])",
                  net.serverDomain,
                  (app_net_classify_host(net.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)net.servicePort,
@@ -1582,6 +1637,8 @@ void App_DeviceConfigInfo(void)
                  (net.mgmtDomain[0] != '\0') ? net.mgmtDomain : APP_DEFAULT_MGMT_DOMAIN,
                  (unsigned)net.qrepPort, net.qrepDomain,
                  (unsigned long)net.meterBaudOverride);
+        APP_LOGI("CFG", "platform: %u@%s (devcfg[185..224])",
+                 (unsigned)net.platformPort, net.platformDomain);
     }
 }
  

@@ -201,12 +201,16 @@ extern "C" {
 #define APP_DEFAULT_MGMT_PORT          APP_MGMT_SERVER_PORT
 #define APP_DEFAULT_QREP_PORT          APP_QUALITY_REPORT_PORT
 #define APP_DEFAULT_QREP_DOMAIN        APP_QUALITY_REPORT_DOMAIN
+/* [PLATFORM-CFG 2026-12-04] 플랫폼(LGU) 등록 서버/포트 기본값.
+ * EEPROM device config 에 저장되며 MCLI `platform_domain` / `platform_port` 로 바꾼다. */
+#define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"
+#define APP_BC95_PLATFORM_LGU_SERVER_PORT             (5783u)
+//#define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "mef.onem2mstp.uplus.co.kr"
+//#define APP_BC95_PLATFORM_LGU_SERVER_PORT           (443u)
+#define APP_DEFAULT_PLATFORM_DOMAIN    APP_BC95_PLATFORM_LGU_SERVER_IP_STRING
+#define APP_DEFAULT_PLATFORM_PORT      APP_BC95_PLATFORM_LGU_SERVER_PORT
 
 /* BC95-GV board-aligned platform provisioning defaults */
-#define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "lbk.onem2mstp.uplus.co.kr"
-#define APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING    "5783"
-//#define APP_BC95_PLATFORM_LGU_SERVER_IP_STRING      "mef.onem2mstp.uplus.co.kr"
-//#define APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING    "443"
 #define APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE        "BS"            //fix
 #define APP_BC95_PLATFORM_LGU_LWM2M_MODE            "LWM2M"         //fix
 #define APP_BC95_PLATFORM_LGU_EPNS_STRING           "ASN_CSE-D-8931f40c9a-ADJ1"

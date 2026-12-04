@@ -100,8 +100,8 @@
 #define APP_BC95_AT_CMD_QLWMBSPS_QUERY       "AT+QLWMBSPS?\r\n"
 #define APP_BC95_AT_CMD_QBOOTSTRAPHOLDOFF_QUERY "AT+QBOOTSTRAPHOLDOFF?\r\n"
 #define APP_BC95_AT_CMD_NBAND_SET            "AT+NBAND=" APP_BC95_PLATFORM_LGU_NBAND_STRING "\r\n"
-#define APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_BS   "AT+QLWSERVERIP=" APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING "\r\n"
-#define APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_LWM2M "AT+QLWSERVERIP=" APP_BC95_PLATFORM_LGU_LWM2M_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING "\r\n"
+/* [PLATFORM-CFG 2026-12-04] AT+QLWSERVERIP 명령은 EEPROM 값
+ * (platform_domain / platform_port)으로 런타임 생성한다. */
 #define APP_BC95_AT_CMD_LGU_QBOOTSTRAPHOLDOFF_SET_0 "AT+QBOOTSTRAPHOLDOFF=0\r\n"
 #define APP_BC95_AT_CMD_LGU_QLWEPNS_AUTO_SET      "AT+QLWEPNS=0," APP_BC95_PLATFORM_LGU_SERVCODE_STRING "\r\n"
 //realtime 생성.
@@ -7546,10 +7546,8 @@ static AppStatus_t App_NbiotRunBoardAttachVerificationSequence(void)
 #error "APP_BC95_PLATFORM_LGU_MODEL_STRING is not defined (app_build_config.h)"
 #endif
 
-#define APP_BC95_LGU_SERVERIP_BS_TEXT \
-    APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING
-#define APP_BC95_LGU_SERVERIP_LWM2M_TEXT \
-    APP_BC95_PLATFORM_LGU_LWM2M_MODE "," APP_BC95_PLATFORM_LGU_SERVER_IP_STRING "," APP_BC95_PLATFORM_LGU_SERVER_PORT_STRING
+#define APP_BC95_LGU_SERVERIP_TEXT_BUF_SIZE  (64u)
+#define APP_BC95_LGU_SERVERIP_CMD_BUF_SIZE   (96u)
 #define APP_BC95_LGU_HOLDOFF_PREFIX          "+QBOOTSTRAPHOLDOFF:"
 #define APP_BC95_LGU_CMP_BUF_SIZE            (72u)
 #define APP_BC95_LGU_MBSPS_PARAM_BUF_SIZE    (64u)
@@ -7731,14 +7729,28 @@ static AppStatus_t App_NbiotSyncPlatformParams(void)
     /* 이 시점에는 ReadIdentity가 아직 안 불렸으므로 SIM 캐시(ICCID/MDN/Serial)를 먼저 채운다. */
     (void)App_NBIoTReadIdentity(APP_FALSE);
 
+    char bsText[APP_BC95_LGU_SERVERIP_TEXT_BUF_SIZE];
+    char lwText[APP_BC95_LGU_SERVERIP_TEXT_BUF_SIZE];
+    char bsCmd[APP_BC95_LGU_SERVERIP_CMD_BUF_SIZE];
+    char lwCmd[APP_BC95_LGU_SERVERIP_CMD_BUF_SIZE];
+    const char *pPlatDomain = App_DeviceConfigGetPlatformDomain();
+    unsigned platPort = (unsigned)App_DeviceConfigGetPlatformPort();
+
+    (void)snprintf(bsText, sizeof(bsText), "%s,%s,%u",
+                   APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE, pPlatDomain, platPort);
+    (void)snprintf(lwText, sizeof(lwText), "%s,%s,%u",
+                   APP_BC95_PLATFORM_LGU_LWM2M_MODE, pPlatDomain, platPort);
+    (void)snprintf(bsCmd, sizeof(bsCmd), "AT+QLWSERVERIP=%s\r\n", bsText);
+    (void)snprintf(lwCmd, sizeof(lwCmd), "AT+QLWSERVERIP=%s\r\n", lwText);
+
     /* SERVERIP: 조회 1회, 쓰기 전에 두 비교를 모두 끝낸다(쓰기가 응답 버퍼를 덮어씀). */
     serverQueryOk = App_NbiotQueryNormalized(APP_BC95_AT_CMD_QLWSERVERIP_QUERY);
-    bsSame = (serverQueryOk == APP_TRUE) ? App_NbiotRxHas(APP_BC95_LGU_SERVERIP_BS_TEXT)    : APP_FALSE;
-    lwSame = (serverQueryOk == APP_TRUE) ? App_NbiotRxHas(APP_BC95_LGU_SERVERIP_LWM2M_TEXT) : APP_FALSE;
+    bsSame = (serverQueryOk == APP_TRUE) ? App_NbiotRxHas(bsText)    : APP_FALSE;
+    lwSame = (serverQueryOk == APP_TRUE) ? App_NbiotRxHas(lwText) : APP_FALSE;
 
-    status = App_NbiotApplyParam(bsSame, APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_BS, "AT+QLWSERVERIP=BS,...");
+    status = App_NbiotApplyParam(bsSame, bsCmd, "AT+QLWSERVERIP=BS,...");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    status = App_NbiotApplyParam(lwSame, APP_BC95_AT_CMD_LGU_QLWSERVERIP_SET_LWM2M, "AT+QLWSERVERIP=LWM2M,...");
+    status = App_NbiotApplyParam(lwSame, lwCmd, "AT+QLWSERVERIP=LWM2M,...");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     /* BOOTSTRAPHOLDOFF */

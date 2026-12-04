@@ -82,6 +82,8 @@ typedef enum
     MCLI_F_QREP_PORT,           /* [DEVCFG-NET] 품질리포트 UDP 포트 */
     MCLI_F_QREP_DOMAIN,           /* [DEVCFG-QREP] 품질리포트 전용 호스트 */
     MCLI_F_MGMT_DOMAIN,         /* [DEVCFG-MGMT-INDEP] 관제 전용 호스트 (서비스와 독립) */
+    MCLI_F_PLATFORM_DOMAIN,     /* [PLATFORM-CFG] 플랫폼 등록 서버 */
+    MCLI_F_PLATFORM_PORT,       /* [PLATFORM-CFG] 플랫폼 등록 포트 */
     MCLI_F_METER_BAUD,          /* [DEVCFG-NET] 계량기 baud 강제값 (0=자동) */
     MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
@@ -135,6 +137,8 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "qrep_port",        1u, MCLI_F_QREP_PORT,      MCLI_CAT_DEV },
     { "qrep_domain",      1u, MCLI_F_QREP_DOMAIN,     MCLI_CAT_DEV },
     { "mgmt_domain",      1u, MCLI_F_MGMT_DOMAIN,   MCLI_CAT_DEV },
+    { "platform_domain",  1u, MCLI_F_PLATFORM_DOMAIN, MCLI_CAT_DEV },
+    { "platform_port",    1u, MCLI_F_PLATFORM_PORT,   MCLI_CAT_DEV },
     { "meter_baud",       1u, MCLI_F_METER_BAUD,     MCLI_CAT_DEV },
     { "rsrp_margin",      1u, MCLI_F_RSRP_MARGIN,    MCLI_CAT_DEV },
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
@@ -438,6 +442,14 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetQrepDomain());
             break;
 
+        case MCLI_F_PLATFORM_DOMAIN:
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetPlatformDomain());
+            break;
+
+        case MCLI_F_PLATFORM_PORT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetPlatformPort());
+            break;
+
         case MCLI_F_MGMT_DOMAIN:
             (void)snprintf(buf, sizeof(buf), "OK %s\r\n", App_DeviceConfigGetMgmtDomain());
             break;
@@ -638,6 +650,10 @@ static void McliEmitConfig(uint8_t cat)
             (void)snprintf(buf, sizeof(buf), "qrep_domain=%s\r\n", net.qrepDomain);
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "mgmt_domain=%s\r\n", net.mgmtDomain);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "platform_domain=%s\r\n", net.platformDomain);
+            McliWrite(buf);
+            (void)snprintf(buf, sizeof(buf), "platform_port=%u\r\n", (unsigned)net.platformPort);
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "meter_baud=%lu\r\n", (unsigned long)net.meterBaudOverride);
             McliWrite(buf);
@@ -855,6 +871,8 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     switch (kMcliKeys[(uint8_t)keyIdx].field)
     {
         case MCLI_F_QREP_DOMAIN:
+        case MCLI_F_PLATFORM_DOMAIN:
+        case MCLI_F_PLATFORM_PORT:
         case MCLI_F_SERVER_DOMAIN:
         case MCLI_F_SERVICE_PORT:
         case MCLI_F_MGMT_PORT:
@@ -867,7 +885,8 @@ static void McliHandleSet(const char *p_key, const char *p_val)
             App_DeviceConfigGetNet(&net);
 
             if ((kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVER_DOMAIN) ||
-                (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_DOMAIN))
+                (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_DOMAIN) ||
+                (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_PLATFORM_DOMAIN))
             {
                 if ((strlen(p_val) == 0u) || (strlen(p_val) >= (size_t)APP_DEVCFG_DOMAIN_LEN))
                 {
@@ -878,10 +897,15 @@ static void McliHandleSet(const char *p_key, const char *p_val)
                     (void)memset(net.serverDomain, 0, sizeof(net.serverDomain));
                     (void)memcpy(net.serverDomain, p_val, strlen(p_val));
                 }
-                else
+                else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_DOMAIN)
                 {
                     (void)memset(net.qrepDomain, 0, sizeof(net.qrepDomain));
                     (void)memcpy(net.qrepDomain, p_val, strlen(p_val));
+                }
+                else
+                {
+                    (void)memset(net.platformDomain, 0, sizeof(net.platformDomain));
+                    (void)memcpy(net.platformDomain, p_val, strlen(p_val));
                 }
             }
             else
@@ -891,6 +915,7 @@ static void McliHandleSet(const char *p_key, const char *p_val)
                 if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERVICE_PORT)      { net.servicePort = (uint16_t)tv; }
                 else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_MGMT_PORT)    { net.mgmtPort    = (uint16_t)tv; }
                 else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_PORT)    { net.qrepPort    = (uint16_t)tv; }
+                else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_PLATFORM_PORT){ net.platformPort = (uint16_t)tv; }
                 else                                                              { net.meterBaudOverride = tv; }
             }
 

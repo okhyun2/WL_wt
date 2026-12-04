@@ -140,10 +140,10 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
  * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
  * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
-#define APP_DEVCFG_VERSION                (5u)
+#define APP_DEVCFG_VERSION                (6u)
 
 /* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
-#define APP_DEVCFG_DOMAIN_LEN             (48u)
+#define APP_DEVCFG_DOMAIN_LEN             (40u)
 #define APP_DEVCFG_DOMAIN_MAX_STRLEN      (APP_DEVCFG_DOMAIN_LEN - 1u)
 /* [DEVCFG-NET] 서버 설정 기록 마커. 이 값이 아니면 미설정 -> build_config 기본값 사용. */
 #define APP_DEVCFG_NET_MARKER             (0x6Eu)
@@ -171,9 +171,11 @@ typedef struct
     char     serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* NUL 종료 보장 */
     char     qrepDomain[APP_DEVCFG_DOMAIN_LEN];      /* 품질리포트 전용 호스트 */
     char     mgmtDomain[APP_DEVCFG_DOMAIN_LEN];    /* 관제 전용 호스트. 빈 값 = 서비스 도메인 상속 */
+    char     platformDomain[APP_DEVCFG_DOMAIN_LEN];  /* [PLATFORM-CFG] 플랫폼 등록 서버 */
     uint16_t servicePort;                          /* 0 = 기본 */
     uint16_t mgmtPort;                             /* 0 = 기본 */
     uint16_t qrepPort;                             /* 0 = 기본 */
+    uint16_t platformPort;                            /* [PLATFORM-CFG] 0 = 기본 */
     uint32_t meterBaudOverride;                    /* 0 = kind 기반 자동 */
 } AppDevCfgNet_t;
 
@@ -227,32 +229,37 @@ typedef union
         int8_t  rsrpExtremeWeakDbm;    /* [46] 극약전계 RSRP 임계값 (dBm, 기본 -120) */
         uint8_t commTuneMarker;        /* [47] APP_DEVCFG_COMMTUNE_MARKER */
         uint8_t cfgVersion;            /* [48] APP_DEVCFG_VERSION */
-        uint8_t reserved64[15];        /* [49..63] */
+        /* [PLATFORM-CFG 2026-12-04] v6: 도메인 48->40 축약 + reserved 제거로
+         * 플랫폼 등록 서버 자리를 확보했다(최장 기본 도메인 26자). */
 
         /* ===== [DEVCFG-NET 2026-12-03] 64..127 : 통신/서버 장치 설정 ===== */
-        uint8_t serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* [64..111] 서버 도메인 ASCII, 0x00 패딩 */
-        uint8_t servicePortLe[2];      /* [112..113] service UDP 포트 (LE) */
-        uint8_t mgmtPortLe[2];         /* [114..115] mgmt UDP 포트 (LE) */
-        uint8_t qrepPortLe[2];         /* [116..117] 품질리포트 UDP 포트 (LE) */
-        uint8_t meterBaudLe[4];        /* [118..121] 계량기 baud 강제값 (LE, 0=자동) */
-        uint8_t recoverMarginDb;       /* [122] 약전계 복귀 여유 (dB) */
-        int8_t  preAttachAbortRsrp;    /* [123] pre-attach 중단 RSRP (dBm) */
-        int8_t  preAttachAbortRssi;    /* [124] pre-attach 중단 RSSI (dBm) */
-        uint8_t netMarker;             /* [125] APP_DEVCFG_NET_MARKER */
-        uint8_t reservedNet[2];        /* [126..127] */
-
+        uint8_t serverDomain[APP_DEVCFG_DOMAIN_LEN];  /* [49..88]  서버 도메인 ASCII, 0x00 패딩 */
+        uint8_t servicePortLe[2];      /* [89..90]  service UDP 포트 (LE) */
+        uint8_t mgmtPortLe[2];         /* [91..92]  mgmt UDP 포트 (LE) */
+        uint8_t qrepPortLe[2];         /* [93..94]  품질리포트 UDP 포트 (LE) */
+        uint8_t platformPortLe[2];     /* [95..96]  플랫폼 등록 포트 (LE) */
+        uint8_t meterBaudLe[4];        /* [97..100] 계량기 baud 강제값 (LE, 0=자동) */
+        uint8_t recoverMarginDb;       /* [101] 약전계 복귀 여유 (dB) */
+        int8_t  preAttachAbortRsrp;    /* [102] pre-attach 중단 RSRP (dBm) */
+        int8_t  preAttachAbortRssi;    /* [103] pre-attach 중단 RSSI (dBm) */
+        uint8_t netMarker;             /* [104] APP_DEVCFG_NET_MARKER */
+ 
         /* ===== [DEVCFG-QREP 2026-12-03] 128..175 : 품질리포트 전용 호스트 ===== */
-        uint8_t qrepDomain[APP_DEVCFG_DOMAIN_LEN];      /* [128..175] */
+        uint8_t qrepDomain[APP_DEVCFG_DOMAIN_LEN];      /* [105..144] */
 
         /* ===== [DEVCFG-MGMT 2026-12-03] 176..223 : 관제(mgmt) 전용 호스트 =====
          * 빈 문자열이면 서비스 도메인을 상속한다(관제/서비스가 같은 서버인 기본 구성).
          * 두 서버를 분리 운영할 때만 값을 채운다. -> 총 224B */
-        uint8_t mgmtDomain[APP_DEVCFG_DOMAIN_LEN];    /* [176..223] */
+        uint8_t mgmtDomain[APP_DEVCFG_DOMAIN_LEN];    /* [145..184] */
+
+        /* ===== [PLATFORM-CFG 2026-12-04] 185..224 : 플랫폼(LGU) 등록 서버 =====
+         * AT+QLWSERVERIP=BS|LWM2M,<domain>,<port> 에 쓰는 값. -> 총 225B */
+        uint8_t platformDomain[APP_DEVCFG_DOMAIN_LEN];  /* [185..224] */
     };
 } AppDeviceConfig_t;
 
 /* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 176B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 224u) ? 1 : -1];
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 225u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -310,6 +317,9 @@ const char *App_DeviceConfigGetQrepDomain(void);
 /* [DEVCFG-MGMT-INDEP 2026-12-03] 관제(mgmt) 서버 호스트 — 서비스 도메인과 **독립**.
  *  서비스 도메인을 바꿔도 관제 주소는 변하지 않는다. 기본값은 APP_DEFAULT_MGMT_DOMAIN. */
 const char *App_DeviceConfigGetMgmtDomain(void);
+/* [PLATFORM-CFG 2026-12-04] 플랫폼(LGU) 등록 서버/포트 — AT+QLWSERVERIP 에 쓰는 값. */
+const char *App_DeviceConfigGetPlatformDomain(void);
+uint16_t    App_DeviceConfigGetPlatformPort(void);
 uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 조회/저장 (device config [44..46]).
