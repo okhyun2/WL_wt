@@ -1295,6 +1295,12 @@ static void app_net_cache_load(void)
     (void)memcpy(s_appNetCache.platformDomain, APP_DEFAULT_PLATFORM_DOMAIN,
                  strlen(APP_DEFAULT_PLATFORM_DOMAIN));
 
+    /* [MGMT-DEFAULT 2026-12-04] 관제 서버도 로드 전에 기본값을 채운다.
+     * 종전에는 로드 성공 분기에서만 채워서, 슬롯이 무효(payload 크기 변경 등)면
+     * mgmtDomain 이 빈 문자열로 남아 `get mgmt_domain` / CFG DEV 가 공란으로 나왔다. */
+    (void)memcpy(s_appNetCache.mgmtDomain, APP_DEFAULT_MGMT_DOMAIN,
+                 strlen(APP_DEFAULT_MGMT_DOMAIN));
+
     (void)memset(&dev, 0, sizeof(dev));
     if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
         (dev.netMarker == APP_DEVCFG_NET_MARKER))
