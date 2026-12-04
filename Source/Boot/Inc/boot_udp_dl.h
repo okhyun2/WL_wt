@@ -38,7 +38,6 @@
 #define BOOT_DL_IDLE_TIMEOUT_MS     (90000u)   /* 프레임 사이 최대 대기(이후 1회 실패 누적) */
 #define BOOT_DL_NET_ATTEMPTS        (2u)       /* 부팅 1회당 attach+socket 재시도 */
 
-#define BOOT_DL_CMD_FW_BEGIN    (0x54u)
 #define BOOT_DL_CMD_FW_CHUNK    (0x55u)
 #define BOOT_DL_CMD_FW_END      (0x56u)
 #define BOOT_DL_CMD_FW_REPORT   (0x57u)
@@ -54,7 +53,6 @@
 #define BOOT_DL_RPT_SUCCESS     (0x01u)
 #define BOOT_DL_RPT_FAIL_CRC    (0x02u)
 #define BOOT_DL_RPT_FAIL_LIMIT  (0x03u)
-#define BOOT_DL_RPT_FAIL_ATTACH (0x04u)
 
 typedef struct
 {

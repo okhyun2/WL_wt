@@ -17,14 +17,9 @@ extern "C" {
 #define BOOT_SLOT2                             (2u)
 
 #define BOOT_MODE_NORMAL                       (0u)
-#define BOOT_MODE_ENTER_ROM_BOOT               (1u)
-#define BOOT_MODE_TRIAL                        (2u)
 
 #define BOOT_STATE_IDLE                        (0u)
 #define BOOT_STATE_UPDATE_REQUESTED            (1u)
-#define BOOT_STATE_TRIAL_PENDING               (2u)
-#define BOOT_STATE_CONFIRMED                   (3u)
-#define BOOT_STATE_ROLLBACK                    (4u)
 
 #define BOOT_SYSTEM_MEMORY_ADDR                (0x1FF00000u)
 
