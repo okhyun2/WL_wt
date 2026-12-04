@@ -84,7 +84,6 @@ typedef enum
     MCLI_F_MGMT_DOMAIN,         /* [DEVCFG-MGMT-INDEP] 관제 전용 호스트 (서비스와 독립) */
     MCLI_F_PLATFORM_DOMAIN,     /* [PLATFORM-CFG] 플랫폼 등록 서버 */
     MCLI_F_PLATFORM_PORT,       /* [PLATFORM-CFG] 플랫폼 등록 포트 */
-    MCLI_F_METER_BAUD,          /* [DEVCFG-NET] 계량기 baud 강제값 (0=자동) */
     MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
     MCLI_F_PRE_ABORT_RSSI,      /* [DEVCFG-NET] pre-attach 중단 RSSI */
@@ -139,7 +138,6 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "mgmt_domain",      1u, MCLI_F_MGMT_DOMAIN,   MCLI_CAT_DEV },
     { "platform_domain",  1u, MCLI_F_PLATFORM_DOMAIN, MCLI_CAT_DEV },
     { "platform_port",    1u, MCLI_F_PLATFORM_PORT,   MCLI_CAT_DEV },
-    { "meter_baud",       1u, MCLI_F_METER_BAUD,     MCLI_CAT_DEV },
     { "rsrp_margin",      1u, MCLI_F_RSRP_MARGIN,    MCLI_CAT_DEV },
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
     { "pre_abort_rssi",   1u, MCLI_F_PRE_ABORT_RSSI, MCLI_CAT_DEV },
@@ -466,11 +464,6 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)App_DeviceConfigGetQrepPort());
             break;
 
-        case MCLI_F_METER_BAUD:
-            (void)snprintf(buf, sizeof(buf), "OK %lu\r\n",
-                           (unsigned long)App_DeviceConfigGetMeterBaudOverride());
-            break;
-
         case MCLI_F_RSRP_MARGIN:
         case MCLI_F_PRE_ABORT_RSRP:
         case MCLI_F_PRE_ABORT_RSSI:
@@ -654,8 +647,6 @@ static void McliEmitConfig(uint8_t cat)
             (void)snprintf(buf, sizeof(buf), "platform_domain=%s\r\n", net.platformDomain);
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "platform_port=%u\r\n", (unsigned)net.platformPort);
-            McliWrite(buf);
-            (void)snprintf(buf, sizeof(buf), "meter_baud=%lu\r\n", (unsigned long)net.meterBaudOverride);
             McliWrite(buf);
         }
     }
@@ -877,7 +868,6 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         case MCLI_F_SERVICE_PORT:
         case MCLI_F_MGMT_PORT:
         case MCLI_F_QREP_PORT:
-        case MCLI_F_METER_BAUD:
         {
             AppDevCfgNet_t net;
             uint32_t tv = 0u;
@@ -916,7 +906,6 @@ static void McliHandleSet(const char *p_key, const char *p_val)
                 else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_MGMT_PORT)    { net.mgmtPort    = (uint16_t)tv; }
                 else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_QREP_PORT)    { net.qrepPort    = (uint16_t)tv; }
                 else if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_PLATFORM_PORT){ net.platformPort = (uint16_t)tv; }
-                else                                                              { net.meterBaudOverride = tv; }
             }
 
             if (App_DeviceConfigSetNet(&net) == APP_STATUS_OK)

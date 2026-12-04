@@ -1289,6 +1289,11 @@ static void app_net_cache_load(void)
     s_appNetCache.meterBaudOverride = 0u;
     (void)memcpy(s_appNetCache.qrepDomain, APP_DEFAULT_QREP_DOMAIN,
                  strlen(APP_DEFAULT_QREP_DOMAIN));
+    /* [PLATFORM-CFG 2026-12-04] 캐시가 없거나 슬롯이 무효여도 기본값으로 응답한다.
+     * 종전에는 로드 성공 분기에서만 채워 platform_domain 이 빈 값, port 0 으로 보였다. */
+    s_appNetCache.platformPort = (uint16_t)APP_DEFAULT_PLATFORM_PORT;
+    (void)memcpy(s_appNetCache.platformDomain, APP_DEFAULT_PLATFORM_DOMAIN,
+                 strlen(APP_DEFAULT_PLATFORM_DOMAIN));
 
     (void)memset(&dev, 0, sizeof(dev));
     if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
