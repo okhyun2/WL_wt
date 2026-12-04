@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.17.0"
+APP_VERSION = "3.18.0"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -188,6 +188,11 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
      "품질리포트 UDP 대상 (도메인 또는 IPv4)"),
     ("qrep_port",      "품질리포트 포트",     "dev", "int",  "", 1, 65535, None,
      "QREP UDP 포트"),
+    # [PLATFORM-CFG 2026-12-04] AT+QLWSERVERIP(플랫폼 등록) 대상. EEPROM 저장.
+    ("platform_domain", "플랫폼 등록 서버",   "dev", "text", "", None, None, None,
+     "플랫폼 등록 대상 (도메인 또는 IPv4)"),
+    ("platform_port",   "플랫폼 등록 포트",   "dev", "int",  "", 1, 65535, None,
+     "플랫폼 등록 포트"),
     ("rsrp_weak",      "약전계 RSRP",         "dev", "int",  "dBm", -140, -40, None,
      "이 값 이하 = 약전계"),
     ("rssi_weak",      "약전계 RSSI",         "dev", "int",  "dBm", -140, -40, None,
@@ -224,7 +229,8 @@ KEY_CHOICES = {s[0]: s[7] for s in CONFIG_SPECS}
 GROUP_LABEL = dict(GROUPS)
 # 적용 전 경고를 한 번 더 띄우는 키 (통신 두절 위험)
 RISKY_KEYS = {"server_domain", "mgmt_domain", "qrep_domain",
-              "service_port", "mgmt_port", "qrep_port", "serial_no"}
+              "service_port", "mgmt_port", "qrep_port", "serial_no",
+              "platform_domain", "platform_port"}
 # 음수 dBm 만 허용하는 키
 NEG_DBM_KEYS = {"rsrp_weak", "rssi_weak", "rsrp_xweak",
                 "pre_abort_rsrp", "pre_abort_rssi"}
