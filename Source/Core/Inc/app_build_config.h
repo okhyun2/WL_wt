@@ -210,7 +210,6 @@ extern "C" {
 #define APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE        "BS"            //fix
 #define APP_BC95_PLATFORM_LGU_LWM2M_MODE            "LWM2M"         //fix
 #define APP_BC95_PLATFORM_LGU_EPNS_STRING           "ASN_CSE-D-8931f40c9a-ADJ1"
-//#define APP_BC95_PLATFORM_LGU_SERIAL_STRING         "02132120"  //debug
 #define APP_BC95_PLATFORM_LGU_SERVCODE_STRING       "ADJ1"          //fix. service-code
 #define APP_BC95_PLATFORM_LGU_MODEL_STRING          "ACO-WT-NB26"     //fix. device name
 //realtime 생성.

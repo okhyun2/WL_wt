@@ -7692,7 +7692,6 @@ static AppStatus_t App_NbiotBuildMbspsParams(char *p_out, size_t outSize)
 
     n = snprintf(p_out, outSize, "%s,%s,%s,%s,%s",
                  APP_BC95_PLATFORM_LGU_SERVCODE_STRING,
-                 //APP_BC95_PLATFORM_LGU_SERIAL_STRING, //debug
                  serial,
                  mdn,
                  tail6,
