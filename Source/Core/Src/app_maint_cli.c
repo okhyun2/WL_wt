@@ -389,7 +389,8 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             break;
         }
         case MCLI_F_OFFPEAK_ONLY:
-            (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.offPeakOnly);
+            (void)snprintf(buf, sizeof(buf), "OK %s\r\n",
+                           App_MeterServerOffPeakModeName(opt.offPeakMode));
             break;
         case MCLI_F_OFFPEAK_START:
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.offPeakStartHour);
@@ -657,7 +658,11 @@ static void McliEmitConfig(uint8_t cat)
         McliWriteU32("metering_h",        opt.meteringPeriodHours);
         McliWriteU32("reporting_h",       opt.reportingPeriodHours);
         McliWriteU32("spread_h",          opt.reportingSpreadHours);
-        McliWriteU32("offpeak_only",        opt.offPeakOnly);
+        /* [OFFPEAK-MODE] 사용자 의도(auto/on/off)와 실효값을 함께 보여준다. */
+        McliWrite("offpeak_only=");
+        McliWrite(App_MeterServerOffPeakModeName(opt.offPeakMode));
+        McliWrite("\r\n");
+        McliWriteU32("offpeak_active", (uint32_t)opt.offPeakOnly);
         McliWriteU32("offpeak_start",       opt.offPeakStartHour);
         McliWriteU32("offpeak_end",         opt.offPeakEndHour);
     }
@@ -754,7 +759,6 @@ static void McliApplyOption(AppMeterServerFormatOptions_t *p_opt,
         case MCLI_F_METERING_H:        p_opt->meteringPeriodHours  = (uint8_t)v; break;
         case MCLI_F_REPORTING_H:       p_opt->reportingPeriodHours = (uint8_t)v; break;
         case MCLI_F_SPREAD_H:          p_opt->reportingSpreadHours = (uint8_t)v; break;
-        case MCLI_F_OFFPEAK_ONLY:        p_opt->offPeakOnly            = (uint8_t)v; break;
         case MCLI_F_OFFPEAK_START:       p_opt->offPeakStartHour       = (uint8_t)v; break;
         case MCLI_F_OFFPEAK_END:         p_opt->offPeakEndHour         = (uint8_t)v; break;
         default: break;
@@ -859,6 +863,27 @@ static void McliHandleSet(const char *p_key, const char *p_val)
 
     /* [DEVCFG-NET 2026-12-03] 서버 도메인 / 포트 / 계량기 baud.
      * 개별 키 하나만 바꾸므로 현재 설정을 읽어 해당 항목만 교체한 뒤 통째로 저장한다. */
+    /* [OFFPEAK-MODE 2026-12-04] offpeak_only 는 문자열 3택.
+     *  auto = 적응 알고리즘이 실효값 결정, on/off = 사용자 강제. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_OFFPEAK_ONLY)
+    {
+        AppMeterServerFormatOptions_t opt;
+        uint8_t mode;
+
+        if (strcmp(p_val, "auto") == 0)      { mode = APP_OFFPEAK_MODE_AUTO; }
+        else if (strcmp(p_val, "on") == 0)   { mode = APP_OFFPEAK_MODE_ON; }
+        else if (strcmp(p_val, "off") == 0)  { mode = APP_OFFPEAK_MODE_OFF; }
+        else { McliWrite("ERR 3 bad_value\r\n"); return; }
+
+        if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+        {
+            McliWrite("ERR 5 load\r\n"); return;
+        }
+        opt.offPeakMode = mode;
+        McliWrite((App_MeterServerOptionsUpdate(&opt) == APP_STATUS_OK) ? "OK\r\n" : "ERR 5 range\r\n");
+        return;
+    }
+
     switch (kMcliKeys[(uint8_t)keyIdx].field)
     {
         case MCLI_F_QREP_DOMAIN:

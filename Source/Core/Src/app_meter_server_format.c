@@ -99,10 +99,27 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
      * app_fsm 의 야간 윈도우 분기(App_FsmIsInNightWindow 등)는 진입하지 않으므로
      * 시작/종료 시각은 순수 표시용 값이다. 저장값과 무관하게 규격 설계값으로
      * 고정해 표시가 흔들리지 않게 한다. */
-    p_options->offPeakOnly      = APP_FALSE;
-    p_options->offPeakStartHour = (uint8_t)APP_COMM_OFFPEAK_START_HOUR;
-    p_options->offPeakEndHour   = (uint8_t)APP_COMM_OFFPEAK_END_HOUR;
-
+    /* [OFFPEAK-MODE 2026-12-04] 위 고정은 폐기. 모드가 의도를 소유하고,
+     * 창 시작/종료는 사용자 설정을 유지한다(범위/폭만 검증). */
+    if (p_options->offPeakMode > APP_OFFPEAK_MODE_OFF)
+    {
+        p_options->offPeakMode = APP_OFFPEAK_MODE_AUTO;
+    }
+    if (p_options->offPeakMode == APP_OFFPEAK_MODE_ON)
+    {
+        p_options->offPeakOnly = APP_TRUE;
+    }
+    else if (p_options->offPeakMode == APP_OFFPEAK_MODE_OFF)
+    {
+        p_options->offPeakOnly = APP_FALSE;
+    }
+    if ((p_options->offPeakStartHour >= 24u) || (p_options->offPeakEndHour >= 24u) ||
+        (p_options->offPeakStartHour == p_options->offPeakEndHour))
+    {
+        p_options->offPeakStartHour = (uint8_t)APP_COMM_OFFPEAK_START_HOUR;
+        p_options->offPeakEndHour   = (uint8_t)APP_COMM_OFFPEAK_END_HOUR;
+    }
+ 
     return APP_STATUS_OK;
 }
 
@@ -337,6 +354,16 @@ static uint8_t App_MeterServerReadBatteryVoltX10(void)
     return s_meterServerBattVoltX10;
 }
 
+const char *App_MeterServerOffPeakModeName(uint8_t mode)
+{
+    switch (mode)
+    {
+        case APP_OFFPEAK_MODE_ON:  return "on";
+        case APP_OFFPEAK_MODE_OFF: return "off";
+        default:                   return "auto";
+    }
+}
+
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
 {
     if (p_options == NULL)
@@ -361,6 +388,7 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->meteringPeriodHours = (uint8_t)APP_POLICY_DEFAULT_METERING_PERIOD_HOURS;
     p_options->reportingPeriodHours = (uint8_t)APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS;
     p_options->reportingSpreadHours = (uint8_t)APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS;
+    p_options->offPeakMode      = APP_OFFPEAK_MODE_AUTO;
     p_options->offPeakOnly      = APP_FALSE;
     p_options->offPeakStartHour = (uint8_t)APP_COMM_OFFPEAK_START_HOUR;
     p_options->offPeakEndHour   = (uint8_t)APP_COMM_OFFPEAK_END_HOUR;

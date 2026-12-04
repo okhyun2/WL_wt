@@ -40,10 +40,19 @@ typedef struct
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
     uint8_t reportingSpreadHours;           /* 0: legacy/default spread, otherwise <= reportingPeriodHours */
-    uint8_t offPeakOnly;        /* [PROD-FIXED] 항상 0 (0/0/0 고정) */
+    uint8_t offPeakMode;        /* [OFFPEAK-MODE 2026-12-04] 사용자 의도 (APP_OFFPEAK_MODE_*) */
+    uint8_t offPeakOnly;        /* 실효값 — auto 면 알고리즘이, on/off 면 모드가 결정 */
     uint8_t offPeakStartHour;   /* 0~23 */
     uint8_t offPeakEndHour;     /* 0~23, exclusive */
 } AppMeterServerFormatOptions_t;
+
+/* [OFFPEAK-MODE 2026-12-04] offpeak_only 3택.
+ *  AUTO : 적응 통신 알고리즘(App_CommParamRecompose)이 실효값을 정한다. 기본값.
+ *  ON   : 사용자가 강제로 켠다. 비혼잡 창 밖이면 송신을 창 시작까지 미룬다.
+ *  OFF  : 사용자가 강제로 끈다. 창과 무관하게 항상 송신한다. */
+#define APP_OFFPEAK_MODE_AUTO   (0u)
+#define APP_OFFPEAK_MODE_ON     (1u)
+#define APP_OFFPEAK_MODE_OFF    (2u)
 
 typedef struct
 {
@@ -62,6 +71,8 @@ typedef struct
 void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
  
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options);
+/* [OFFPEAK-MODE] 모드 → "auto"/"on"/"off" */
+const char *App_MeterServerOffPeakModeName(uint8_t mode);
 uint8_t App_MeterServerOptionsIsPeriodSupported(uint8_t hours);
 uint8_t App_MeterServerOptionsNormalizePeriod(uint8_t hours);
 AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_options);

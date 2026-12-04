@@ -3342,6 +3342,52 @@ static AppStatus_t App_FsmTxScheduleCheckDueCommon(AppFsmTxScheduleContext_t *p_
 }
 
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
+/* [OFFPEAK-ESCAPE 2026-12-04] 모드를 사용자가 on 으로 강제할 수 있게 되면서, 창을
+ * 잘못 잡으면 송신이 무기한 밀릴 수 있다. 마지막 통과 시각을 기억해 24시간을 넘기면
+ * 1회 강제 송신한다. */
+static uint32_t s_offPeakPassDoy;
+static uint32_t s_offPeakPassSec;
+
+static uint32_t App_FsmOffPeakDayOfYear(const AppDateTime_t *p_now)
+{
+    static const uint16_t kMonthStart[12] = {0u,31u,59u,90u,120u,151u,181u,212u,243u,273u,304u,334u};
+    uint32_t m = ((p_now->month >= 1u) && (p_now->month <= 12u)) ? (uint32_t)p_now->month : 1u;
+    uint32_t doy = (uint32_t)kMonthStart[m - 1u] + (uint32_t)p_now->day;
+
+    if ((m > 2u) && ((p_now->year % 4u) == 0u) &&
+        (((p_now->year % 100u) != 0u) || ((p_now->year % 400u) == 0u)))
+    {
+        doy += 1u;
+    }
+    return doy;
+}
+
+static void App_FsmOffPeakMarkPass(const AppDateTime_t *p_now)
+{
+    s_offPeakPassDoy = App_FsmOffPeakDayOfYear(p_now);
+    s_offPeakPassSec = ((uint32_t)p_now->hour * 3600u) + ((uint32_t)p_now->minute * 60u) +
+                       (uint32_t)p_now->second;
+}
+
+static uint8_t App_FsmOffPeakBlockedTooLong(const AppDateTime_t *p_now)
+{
+    uint32_t doy = App_FsmOffPeakDayOfYear(p_now);
+    uint32_t sec = ((uint32_t)p_now->hour * 3600u) + ((uint32_t)p_now->minute * 60u) +
+                   (uint32_t)p_now->second;
+    uint32_t elapsed;
+
+    if (s_offPeakPassDoy == 0u) { return APP_FALSE; }
+    if (doy >= s_offPeakPassDoy)
+    {
+        elapsed = ((doy - s_offPeakPassDoy) * 86400u) + sec - s_offPeakPassSec;
+    }
+    else
+    {
+        elapsed = 0u;   /* 연도 넘김 - 보수적으로 막지 않는다 */
+    }
+    return (elapsed >= (24u * 3600u)) ? APP_TRUE : APP_FALSE;
+}
+
 static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
 {
     AppMeterServerFormatOptions_t opt;
@@ -3358,17 +3404,28 @@ static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
     {
         return APP_TRUE;
     }
-    if (opt.offPeakOnly != APP_TRUE)
+    if (RTC_GetTime(&now) != APP_STATUS_OK)
     {
         return APP_TRUE;
     }
-    if (RTC_GetTime(&now) != APP_STATUS_OK)
+    if (opt.offPeakOnly != APP_TRUE)
     {
+        App_FsmOffPeakMarkPass(&now);
         return APP_TRUE;
     }
 
     if ((now.hour >= opt.offPeakStartHour) && (now.hour < opt.offPeakEndHour))
     {
+        App_FsmOffPeakMarkPass(&now);
+        return APP_TRUE;
+    }
+
+    /* 창 밖에서 24시간 넘게 막혔으면 1회 강제 송신 */
+    if (App_FsmOffPeakBlockedTooLong(&now) == APP_TRUE)
+    {
+        APP_LOGW("FSM", "%s night-only gate blocked >=24h -> force send once",
+                 (p_tag != NULL) ? p_tag : "[[TxSchedule]]");
+        App_FsmOffPeakMarkPass(&now);
         return APP_TRUE;
     }
 

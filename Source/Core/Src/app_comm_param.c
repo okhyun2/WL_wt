@@ -655,9 +655,17 @@ void App_CommParamRecompose(void)
         targetReportingHours = policy.strongReportingHours;
     }
 
-    /* [PROD-FIXED 2026-12-01] offPeakOnly 0/0/0 고정 — 사다리 최상단에서도 켜지 않는다.
-     * 비혼잡전용 필드는 남겨두되 값은 항상 FALSE/0/0 이므로 FSM 게이트는 항상 통과한다. */
-    targetOffPeakOnly = APP_FALSE;
+    /* [OFFPEAK-MODE 2026-12-04] 실효값은 모드가 정한다.
+     *  AUTO: 알고리즘 판정(현재는 항상 FALSE — 사다리 최상단에서도 켜지 않음)
+     *  ON  : 항상 TRUE   OFF : 항상 FALSE */
+    if (opt.offPeakMode == APP_OFFPEAK_MODE_AUTO)
+    {
+        targetOffPeakOnly = APP_FALSE;
+    }
+    else
+    {
+        targetOffPeakOnly = (opt.offPeakMode == APP_OFFPEAK_MODE_ON) ? APP_TRUE : APP_FALSE;
+    }
     (void)policy.flags;
 
     if ((opt.reportingPeriodHours != targetReportingHours) ||
@@ -666,10 +674,12 @@ void App_CommParamRecompose(void)
         App_MeterServerOptionsSetTxPeriods(&opt,
                                            opt.meteringPeriodHours,
                                            targetReportingHours);   /* [MGMT-FIXED] adaptive policy에서 mgmt 제외 */
+        /* 창 시각은 사용자 설정을 유지한다(종전에는 define 상수로 덮어써
+         * 현장에서 3~5시로 바꿔도 1~4시로 되돌아갔다). */
         App_MeterServerOptionsSetOffPeakOnly(&opt,
                                            targetOffPeakOnly,
-                                           (uint8_t)APP_COMM_OFFPEAK_START_HOUR,
-                                           (uint8_t)APP_COMM_OFFPEAK_END_HOUR);
+                                           opt.offPeakStartHour,
+                                           opt.offPeakEndHour);
         (void)App_MeterServerOptionsUpdate(&opt);
     }
 
