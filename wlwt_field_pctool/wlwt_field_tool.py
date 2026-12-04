@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.18.0"
+APP_VERSION = "3.19.0"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -171,6 +171,9 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
      ["on", "off"], "NB-IoT 전송 성공 시 1회"),
     # [OFFPEAK 2026-12-04] 펌웨어가 night_* -> offpeak_* 로 이름을 바꿨다.
     # 극약전계에서 이 시간대에만 송신을 허용한다(0~23시, 종료는 미포함).
+    # [OFFPEAK-MODE 2026-12-04] auto = 통신 상태에 따라 알고리즘이 결정, on/off = 강제
+    ("offpeak_only",   "비혼잡 한정 송신",    "dev", "combo", "", None, None,
+     ["auto", "on", "off"], "auto = 통신 상태에 따라 자동"),
     ("offpeak_start",  "비혼잡 시간 시작",    "dev", "combo", "시", None, None,
      [str(i) for i in range(0, 24)], "비혼잡 송신 허용 시작 시각"),
     ("offpeak_end",    "비혼잡 시간 종료",    "dev", "combo", "시", None, None,
