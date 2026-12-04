@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.16.1"
+APP_VERSION = "3.17.0"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -163,22 +163,18 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
      ["0", "1", "2", "3", "4", "6", "12"], "0 = 검침 주기와 동일"),
     ("spread_h",       "분산 간격",           "op", "combo", "시간", None, None,
      ["0", "1", "2", "3", "4", "6"], "서버 동시 접속 분산 폭"),
-    # [NIGHT-LIST 2026-12-03] 0~6 시 중에서 고르는 목록. 그 외 값은 펌웨어가 거부한다.
-    ("night_start",    "심야 시작",           "op", "combo", "시", None, None,
-     [str(i) for i in range(0, 7)], "심야 송신 허용 시작 시각"),
-    ("night_end",      "심야 종료",           "op", "combo", "시", None, None,
-     [str(i) for i in range(0, 7)], "심야 송신 허용 종료 시각"),
 
     # ── 장치 설정 (CFG DEV) ────────────────────────────
     ("meter_kind",     "계량기 종류",         "dev", "combo", "", None, None,
      ["meter", "sc1xx"], "다음 검침/probe 부터 적용"),
-    # [BAUD-AUTO 2026-12-03] 0 은 "자동"이라 단위(bps)를 붙이면 "0 bps" 로 오해된다.
-    # 실제 값은 계량기 종류별 기본값(아래 1200/600)이 쓰인다.
-    ("meter_baud",     "계량기 baud",         "dev", "combo", "", None, None,
-     ["0", "600", "1200", "2400", "4800", "9600", "19200"],
-     "0 = 자동 (meter 1200 / sc1xx 600)"),
     ("buzzer",         "부저",                "dev", "combo", "", None, None,
      ["on", "off"], "NB-IoT 전송 성공 시 1회"),
+    # [OFFPEAK 2026-12-04] 펌웨어가 night_* -> offpeak_* 로 이름을 바꿨다.
+    # 극약전계에서 이 시간대에만 송신을 허용한다(0~23시, 종료는 미포함).
+    ("offpeak_start",  "비혼잡 시간 시작",    "dev", "combo", "시", None, None,
+     [str(i) for i in range(0, 24)], "비혼잡 송신 허용 시작 시각"),
+    ("offpeak_end",    "비혼잡 시간 종료",    "dev", "combo", "시", None, None,
+     [str(i) for i in range(0, 24)], "비혼잡 송신 허용 종료 시각(미포함)"),
     ("server_domain",  "서비스 서버",         "dev", "text", "", None, None, None,
      "검침 데이터 UDP 대상 (도메인 또는 IPv4)"),
     ("service_port",   "서비스 포트",         "dev", "int",  "", 1, 65535, None,
@@ -2392,8 +2388,6 @@ class FieldToolApp(tk.Tk):
         for spec in CONFIG_SPECS:
             key = spec[0]
             val = cfg.get(key, "—")
-            if key == "meter_baud" and str(val).strip() in ("0", "0.0"):
-                val = "0 (자동)"      # 단위가 없으므로 "0 bps" 오해 방지
             tag = ()
             if key == "batt_mv":
                 try:
