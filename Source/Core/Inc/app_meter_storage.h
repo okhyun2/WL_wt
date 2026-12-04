@@ -140,13 +140,15 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
  * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
  * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
-#define APP_DEVCFG_VERSION                (6u)
+#define APP_DEVCFG_VERSION                (7u)
 
 /* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
 #define APP_DEVCFG_DOMAIN_LEN             (40u)
 #define APP_DEVCFG_DOMAIN_MAX_STRLEN      (APP_DEVCFG_DOMAIN_LEN - 1u)
 /* [DEVCFG-NET] 서버 설정 기록 마커. 이 값이 아니면 미설정 -> build_config 기본값 사용. */
 #define APP_DEVCFG_NET_MARKER             (0x6Eu)
+/* [WEAK-REPORT 2026-12-04] 적응 통신 정책(nfc.comm*) 캐시 유효 마커. */
+#define APP_DEVCFG_COMM_MARKER            (0xC7u)
  
 /* [COMM-THRESH 2026-12-03] 약전계/극약전계 판정 임계값 (dBm, 음수).
  *  판정 규칙:
@@ -161,6 +163,9 @@ typedef struct
     int8_t  preAttachAbortRsrp; /* 기본 APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM (-118) */
     int8_t  preAttachAbortRssi; /* 기본 APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM (-108) */
     uint8_t recoverMarginDb;    /* 기본 APP_COMM_SIGNAL_RECOVER_MARGIN_DB (5) */
+    /* [SNR-XWEAK 2026-12-04] 극약전계 SNR 임계값(dB). snrDb <= 이 값이면 극약전계.
+     * RSRP 기준과 OR 판정. 기본 APP_COMM_EXTREME_WEAK_SNR_DB (0). */
+    int8_t  snrExtremeWeakDb;
 } AppCommSignalThreshold_t;
 
 /* [DEVCFG-NET 2026-12-03] 서버 접속/계량기 baud 장치 설정 (device config 64..127).
@@ -188,7 +193,7 @@ typedef union
     /* [DEVCFG-NET 2026-12-03] 64B -> 128B. 앞 64B 는 종전 레이아웃 그대로 두고
      * 64..127 에 서버 주소/포트·계량기 baud·통신 임계값을 배치한다.
      * 슬롯 stride 는 1024/4 = 256B 이므로 128B payload 는 여유 있게 들어간다. */
-    uint8_t raw[224];
+    uint8_t raw[226];
 
     struct
     {
@@ -255,11 +260,15 @@ typedef union
         /* ===== [PLATFORM-CFG 2026-12-04] 185..224 : 플랫폼(LGU) 등록 서버 =====
          * AT+QLWSERVERIP=BS|LWM2M,<domain>,<port> 에 쓰는 값. -> 총 225B */
         uint8_t platformDomain[APP_DEVCFG_DOMAIN_LEN];  /* [185..224] */
+
+        /* ===== [SNR-XWEAK 2026-12-04] 225 : 극약전계 SNR 임계값 =====
+         * 기존 225B 레이아웃을 한 바이트도 건드리지 않고 뒤에 덧붙인다. -> 총 226B */
+        int8_t  snrExtremeWeakDb;      /* [225] SNR(dB) 이 값 이하면 극약전계 (기본 0) */
     };
 } AppDeviceConfig_t;
 
 /* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 176B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 225u) ? 1 : -1];
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 226u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -327,6 +336,10 @@ uint32_t    App_DeviceConfigGetMeterBaudOverride(void);
  *  - 저장: rsrpExtremeWeakDbm <= rsrpWeakDbm 을 강제한다(극약전계가 약전계보다 약해야 함).
  *  - 변경 후 App_CommSignalThresholdsReload() 를 호출해야 comm 모듈 캐시가 갱신된다. */
 void        App_DeviceConfigGetCommThresholds(AppCommSignalThreshold_t *p_out);
+/* [WEAK-REPORT 2026-12-04] 약전계 보고 주기(시간). 적응 알고리즘의 사다리 기준값.
+ * 허용: 1/2/3/4/6/8/12/24. 미설정 시 APP_COMM_ADAPTIVE_WEAK_REPORT_HOURS(4). */
+uint8_t     App_DeviceConfigGetWeakReportHours(void);
+AppStatus_t App_DeviceConfigSetWeakReportHours(uint8_t hours);
 AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_in);
 
 /* [SIM-GUARD] 유심(USIM/ICCID) 변경 감지 시 EEPROM 전체 초기화.

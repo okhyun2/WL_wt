@@ -269,8 +269,8 @@ extern "C" {
 
 #undef NBIOT_CERT_SUPPORT     //LGU NBIOT Certification
 
-//#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
-#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+#define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+//#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 
 #if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
@@ -556,7 +556,6 @@ extern "C" {
 #define APP_POLICY_SERVICE_ACK_POLL_MS             (100u)
 /* 공용: NSORF 읽기 요청 바이트(경로 무관) */
 #define APP_POLICY_SERVER_ACK_READ_BYTES           (64u)
-#define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
 /* [SPREAD-600S 2026-11-24] 서비스 최적화 가이드 v01.00.00 <2. 전송 시점 분산>:
  * "단말 Serial Number 를 활용하여 1/600(초)로 분산" 예시값 적용.
  * 적용처(모두 단말 고유 UID 해시 기반):
@@ -655,6 +654,9 @@ extern "C" {
 
 /* extreme weak -> offPeakOnly */
 #define APP_COMM_EXTREME_WEAK_RSRP_DBM              (-120)
+/* [SNR-XWEAK 2026-12-04] 극약전계 SNR 임계값(DEFAULT). 실제 판정값은 EEPROM
+ * (AppDeviceConfig_t.snrExtremeWeakDb)에서 오며 MCLI `snr_xweak` / PC 툴로 조정한다.
+ * RSRP 기준(APP_COMM_EXTREME_WEAK_RSRP_DBM)과 OR 로 묶인다. */
 #define APP_COMM_EXTREME_WEAK_SNR_DB                (0)
 
 /* DNS cache */

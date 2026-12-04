@@ -923,6 +923,10 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
 
     (void)memset(p_config, 0, sizeof(*p_config));
 
+    /* [SNR-XWEAK 2026-12-04] 극약전계 SNR 임계값 기본값. memset 이 0 이므로 값은
+     * 이미 맞지만, 매크로를 바꿀 때 자동 반영되도록 명시한다. */
+    p_config->snrExtremeWeakDb = (int8_t)APP_COMM_EXTREME_WEAK_SNR_DB;
+
     p_config->meterKind = (uint8_t)APP_METER_KIND_NORMAL;   /* [METER-KIND] 기본 = meter */
     /* [BUZZER-POLICY 2026-12-03] 기본 = 부저 사용(ON). VALID 마커를 함께 세워
      * "미설정(0x00)" 과 "사용자가 끔(0x02)" 을 구분한다. 실제 값은 bit0 한 비트. */
@@ -1209,6 +1213,7 @@ void App_DeviceConfigGetCommThresholds(AppCommSignalThreshold_t *p_out)
     p_out->preAttachAbortRsrp = (int8_t)APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM;
     p_out->preAttachAbortRssi = (int8_t)APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM;
     p_out->recoverMarginDb    = (uint8_t)APP_COMM_SIGNAL_RECOVER_MARGIN_DB;
+    p_out->snrExtremeWeakDb   = (int8_t)APP_COMM_EXTREME_WEAK_SNR_DB;
 
     (void)memset(&dev, 0, sizeof(dev));
     if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
@@ -1220,6 +1225,7 @@ void App_DeviceConfigGetCommThresholds(AppCommSignalThreshold_t *p_out)
         p_out->preAttachAbortRsrp = dev.preAttachAbortRsrp;
         p_out->preAttachAbortRssi = dev.preAttachAbortRssi;
         p_out->recoverMarginDb    = dev.recoverMarginDb;
+        p_out->snrExtremeWeakDb   = dev.snrExtremeWeakDb;
     }
 }
 
@@ -1236,7 +1242,8 @@ AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_
         (p_in->rsrpExtremeWeakDbm > (int8_t)-60) || (p_in->rsrpExtremeWeakDbm < (int8_t)-140) ||
         (p_in->preAttachAbortRsrp > (int8_t)-40) || (p_in->preAttachAbortRsrp < (int8_t)-140) ||
         (p_in->preAttachAbortRssi > (int8_t)-40) || (p_in->preAttachAbortRssi < (int8_t)-140) ||
-        (p_in->recoverMarginDb > 30u))
+        (p_in->recoverMarginDb > 30u) ||
+        (p_in->snrExtremeWeakDb > (int8_t)30) || (p_in->snrExtremeWeakDb < (int8_t)-30))
     {
         return APP_STATUS_INVALID_PARAM;
     }
@@ -1260,6 +1267,7 @@ AppStatus_t App_DeviceConfigSetCommThresholds(const AppCommSignalThreshold_t *p_
     dev.preAttachAbortRsrp = p_in->preAttachAbortRsrp;
     dev.preAttachAbortRssi = p_in->preAttachAbortRssi;
     dev.recoverMarginDb    = p_in->recoverMarginDb;
+    dev.snrExtremeWeakDb   = p_in->snrExtremeWeakDb;
     dev.commTuneMarker     = APP_DEVCFG_COMMTUNE_MARKER;
 
     return App_DeviceConfigSave(&dev);
@@ -1638,6 +1646,7 @@ void App_DeviceConfigInfo(void)
                  (int)th.rsrpWeakDbm, (int)th.rssiWeakDbm, (int)th.rsrpExtremeWeakDbm,
                  (unsigned)th.recoverMarginDb,
                  (int)th.preAttachAbortRsrp, (int)th.preAttachAbortRssi);
+        APP_LOGI("CFG", "xweak snr=%ddB (devcfg[225])", (int)th.snrExtremeWeakDb);
 
         App_DeviceConfigGetNet(&net);
         APP_LOGI("CFG", "server: svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s) baud=%lu (devcfg[49..224])",
@@ -1982,4 +1991,58 @@ void App_DeviceConfigDump(const AppDeviceConfig_t *p_config)
     APP_LOGI("CFG", "  slot(idx=%u, seq=%u)",
              (unsigned)g_appDeviceConfigRegion.latestSlotIndex,
              (unsigned)g_appDeviceConfigRegion.latestSeq);
+}
+
+/* ================================================================
+ *  [WEAK-REPORT 2026-12-04] 약전계 보고 주기
+ *  적응 통신 알고리즘(사다리)의 기준값. EEPROM nfc.commWeakReport 에 저장한다.
+ *  commMarker(0xC7) 가 유효할 때만 읽고, 아니면 컴파일 기본값(4h)을 쓴다.
+ * ================================================================ */
+static uint8_t app_devcfg_is_supported_report_hours(uint8_t hours)
+{
+    switch (hours)
+    {
+        case 1u: case 2u: case 3u: case 4u:
+        case 6u: case 8u: case 12u: case 24u:
+            return APP_TRUE;
+        default:
+            return APP_FALSE;
+    }
+}
+
+uint8_t App_DeviceConfigGetWeakReportHours(void)
+{
+    AppDeviceConfig_t dev;
+
+    (void)memset(&dev, 0, sizeof(dev));
+    if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
+        (dev.nfc.commMarker == APP_DEVCFG_COMM_MARKER) &&
+        (app_devcfg_is_supported_report_hours(dev.nfc.commWeakReport) == APP_TRUE))
+    {
+        return dev.nfc.commWeakReport;
+    }
+    return (uint8_t)APP_COMM_ADAPTIVE_WEAK_REPORT_HOURS;
+}
+
+AppStatus_t App_DeviceConfigSetWeakReportHours(uint8_t hours)
+{
+    AppDeviceConfig_t dev;
+    AppStatus_t status;
+
+    if (app_devcfg_is_supported_report_hours(hours) != APP_TRUE)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
+    (void)memset(&dev, 0, sizeof(dev));
+    status = App_DeviceConfigLoad(&dev);
+    if (status != APP_STATUS_OK)
+    {
+        App_DeviceConfigSetDefaults(&dev);
+    }
+
+    dev.nfc.commWeakReport = hours;
+    dev.nfc.commMarker     = APP_DEVCFG_COMM_MARKER;
+
+    return App_DeviceConfigSave(&dev);
 }

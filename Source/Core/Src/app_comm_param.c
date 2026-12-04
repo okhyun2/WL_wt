@@ -21,10 +21,11 @@ static const AppCommSignalThreshold_t *app_comm_thresh(void)
     {
         App_DeviceConfigGetCommThresholds(&s_appCommThresh);
         s_appCommThreshLoaded = APP_TRUE;
-        APP_LOGN("COMM", "[[CommThresh]] rsrp_weak=%ddBm rssi_weak=%ddBm xweak=%ddBm (source=devcfg)",
+        APP_LOGN("COMM", "[[CommThresh]] rsrp_weak=%ddBm rssi_weak=%ddBm xweak=%ddBm snr_xweak=%ddB (source=devcfg)",
                  (int)s_appCommThresh.rsrpWeakDbm,
                  (int)s_appCommThresh.rssiWeakDbm,
-                 (int)s_appCommThresh.rsrpExtremeWeakDbm);
+                 (int)s_appCommThresh.rsrpExtremeWeakDbm,
+                 (int)s_appCommThresh.snrExtremeWeakDb);
     }
     return &s_appCommThresh;
 }
@@ -198,7 +199,7 @@ void App_CommLadderOnServiceResult(uint8_t allFailed)
                  (unsigned)next);
         if (next == APP_COMM_LADDER_TOP_HOURS)
         {
-            APP_LOGN("COMM", "[[CommLadder]] top period 24h -> night-only window on");
+            APP_LOGN("COMM", "[[CommLadder]] top period 24h -> offpeak-only window on (auto)");
         }
         return;
     }
@@ -240,7 +241,7 @@ void App_CommLadderOnServiceResult(uint8_t allFailed)
                  (unsigned)s_commLadderCur);
         if (s_commLadderCur == APP_COMM_LADDER_TOP_HOURS)
         {
-            APP_LOGN("COMM", "[[CommLadder]] top period 24h -> night-only window on");
+            APP_LOGN("COMM", "[[CommLadder]] top period 24h -> offpeak-only window on (auto)");
         }
     }
 }
@@ -267,7 +268,7 @@ void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality,
                               ? app_comm_thresh()->rsrpExtremeWeakDbm
                               : app_comm_thresh()->rsrpWeakDbm;
         pseudoQuality.snrDb   = (noCellAfterProbe == APP_TRUE)
-                              ? APP_COMM_EXTREME_WEAK_SNR_DB
+                              ? app_comm_thresh()->snrExtremeWeakDb
                               : 1;
         haveQuality = APP_TRUE;
     }
@@ -497,7 +498,7 @@ void App_CommSignalMeasureAndUpdate(const AppBc95Quality_t *p_quality)
                                    ? APP_TRUE : APP_FALSE);
 
         extremeWeakNow = (uint8_t)(((p_quality->rsrpDbm <= p_th->rsrpExtremeWeakDbm) ||
-                                    (p_quality->snrDb   <= APP_COMM_EXTREME_WEAK_SNR_DB))
+                                    (p_quality->snrDb   <= p_th->snrExtremeWeakDb))
                                     ? APP_TRUE : APP_FALSE);
     }
 
@@ -627,6 +628,48 @@ void App_CommSuccessUpdate(uint8_t attemptUsedIdx, uint8_t allFailed)
 AppCommSignalState_t  App_CommGetSignalState(void)  { return g_appCommSignalState; }
 AppCommSuccessState_t App_CommGetSuccessState(void) { return g_appCommSuccessState; }
 
+/* [OFFPEAK-AUTO 2026-12-04] auto 모드의 실효값 판정.
+ *  종전에는 auto 가 항상 FALSE 라, 사다리 최상단(24h)에서 "night-only on" 로그만 남기고
+ *  실제로는 창이 꺼져 있었다(0158 회귀). 여기서 두 조건을 되살린다.
+ *   (a) 사다리 최상단 도달   : 사실상 통신 불가 단말 -> 창 안에서만 송신
+ *   (b) 극약전계 + 성공 LOW  : 재전송 폭증 구간 -> 창 안에서만 송신
+ *  사용자가 bypass 플래그를 켠 경우는 항상 FALSE. */
+static uint8_t app_comm_auto_offpeak_only(void)
+{
+    if (App_CommShouldBypassOffPeakOnlyGate() == APP_TRUE)
+    {
+        return APP_FALSE;
+    }
+
+    if ((s_commLadderActive != 0u) && (s_commLadderCur >= APP_COMM_LADDER_TOP_HOURS))
+    {
+        return APP_TRUE;
+    }
+
+    if ((g_appCommExtremeWeakLatched == APP_TRUE) &&
+        (g_appCommSuccessState == APP_COMM_SUCCESS_LOW))
+    {
+        return APP_TRUE;
+    }
+
+    return APP_FALSE;
+}
+
+uint8_t App_CommWantsOffPeakOnly(void)
+{
+    AppMeterServerFormatOptions_t opt;
+
+    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+    {
+        return APP_FALSE;
+    }
+
+    if (opt.offPeakMode == APP_OFFPEAK_MODE_ON)  { return APP_TRUE;  }
+    if (opt.offPeakMode == APP_OFFPEAK_MODE_OFF) { return APP_FALSE; }
+
+    return app_comm_auto_offpeak_only();
+}
+
 void App_CommParamRecompose(void)
 {
     AppMeterServerFormatOptions_t opt;
@@ -656,17 +699,17 @@ void App_CommParamRecompose(void)
     }
 
     /* [OFFPEAK-MODE 2026-12-04] 실효값은 모드가 정한다.
-     *  AUTO: 알고리즘 판정(현재는 항상 FALSE — 사다리 최상단에서도 켜지 않음)
+     *  AUTO: 알고리즘 판정(app_comm_auto_offpeak_only) — 사다리 최상단 또는 극약전계+LOW
      *  ON  : 항상 TRUE   OFF : 항상 FALSE */
     if (opt.offPeakMode == APP_OFFPEAK_MODE_AUTO)
     {
-        targetOffPeakOnly = APP_FALSE;
+        targetOffPeakOnly = app_comm_auto_offpeak_only();
     }
     else
     {
         targetOffPeakOnly = (opt.offPeakMode == APP_OFFPEAK_MODE_ON) ? APP_TRUE : APP_FALSE;
     }
-    (void)policy.flags;
+    (void)policy;
 
     if ((opt.reportingPeriodHours != targetReportingHours) ||
         (opt.offPeakOnly != targetOffPeakOnly))

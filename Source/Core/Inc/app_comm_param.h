@@ -41,6 +41,10 @@ void App_CommLadderReset(void);
 AppCommSignalState_t  App_CommGetSignalState(void);
 AppCommSuccessState_t App_CommGetSuccessState(void);
 void App_CommParamRecompose(void);
+/* [OFFPEAK-AUTO 2026-12-04] 모드까지 반영한 "지금 비혼잡 한정 송신을 원하는가".
+ *  ON=1 / OFF=0 / AUTO=알고리즘 판정(사다리 최상단 또는 극약전계+LOW).
+ * FSM 게이트가 EEPROM 실효값 대신 이 값을 쓴다(부팅 직후 stale 방지). */
+uint8_t App_CommWantsOffPeakOnly(void);
 /* simRejected=1 이면 USIM 정지/해지로 인한 abort 이므로 리포트 주기 사다리를 올리지 않는다. */
 void App_CommOnPreAttachAbort(const AppBc95Quality_t *p_quality, int16_t csqRssiDbm,
                               uint8_t noCellAfterProbe, uint8_t simRejected);

@@ -76,6 +76,7 @@ typedef enum
     MCLI_F_RSRP_WEAK,           /* [COMM-THRESH] 약전계 RSRP 임계값 (dBm) */
     MCLI_F_RSSI_WEAK,           /* [COMM-THRESH] 약전계 RSSI 임계값 (dBm) */
     MCLI_F_RSRP_XWEAK,          /* [COMM-THRESH] 극약전계 RSRP 임계값 (dBm, offPeakOnly) */
+    MCLI_F_SNR_XWEAK,           /* [SNR-XWEAK] 극약전계 SNR 임계값 (dB) */
     MCLI_F_SERVER_DOMAIN,       /* [DEVCFG-NET] 서버 도메인 (문자열) */
     MCLI_F_SERVICE_PORT,        /* [DEVCFG-NET] service UDP 포트 */
     MCLI_F_MGMT_PORT,           /* [DEVCFG-NET] mgmt UDP 포트 */
@@ -88,6 +89,7 @@ typedef enum
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
     MCLI_F_PRE_ABORT_RSSI,      /* [DEVCFG-NET] pre-attach 중단 RSSI */
     MCLI_F_RSRP_CACHED,         /* [DEVCFG-RSRP] QREP 전송 시점 캐시, 읽기 전용 */
+    MCLI_F_WEAK_REPORT,         /* [WEAK-REPORT] 약전계 보고 주기(사다리 기준) */
     MCLI_F_BATT_MV,
     MCLI_F_REC_COUNT
 } McliField_t;
@@ -130,6 +132,8 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "rsrp_weak",        1u, MCLI_F_RSRP_WEAK, MCLI_CAT_DEV   },
     { "rssi_weak",        1u, MCLI_F_RSSI_WEAK, MCLI_CAT_DEV   },
     { "rsrp_xweak",       1u, MCLI_F_RSRP_XWEAK, MCLI_CAT_DEV   },
+    { "snr_xweak",        1u, MCLI_F_SNR_XWEAK,  MCLI_CAT_DEV   },
+    { "weak_report_h",    1u, MCLI_F_WEAK_REPORT, MCLI_CAT_DEV  },
     { "server_domain",    1u, MCLI_F_SERVER_DOMAIN,  MCLI_CAT_DEV },
     { "service_port",     1u, MCLI_F_SERVICE_PORT,   MCLI_CAT_DEV },
     { "mgmt_port",        1u, MCLI_F_MGMT_PORT,      MCLI_CAT_DEV },
@@ -142,9 +146,11 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
     { "pre_abort_rssi",   1u, MCLI_F_PRE_ABORT_RSSI, MCLI_CAT_DEV },
     { "rsrp_cached",      0u, MCLI_F_RSRP_CACHED, MCLI_CAT_INFO  },
-    { "offpeak_only",       1u, MCLI_F_OFFPEAK_ONLY, MCLI_CAT_OP    },
-    { "offpeak_start",      1u, MCLI_F_OFFPEAK_START, MCLI_CAT_OP    },
-    { "offpeak_end",        1u, MCLI_F_OFFPEAK_END, MCLI_CAT_OP    },
+    /* [OFFPEAK-CAT 2026-12-04] OP -> DEV: 설치 시 고정하는 창/모드 값이고
+     * 적응 알고리즘이 임의로 바꾸는 운영 파라미터가 아니다. PC 툴 "장치" 탭과 일치. */
+    { "offpeak_only",       1u, MCLI_F_OFFPEAK_ONLY, MCLI_CAT_DEV    },
+    { "offpeak_start",      1u, MCLI_F_OFFPEAK_START, MCLI_CAT_DEV    },
+    { "offpeak_end",        1u, MCLI_F_OFFPEAK_END, MCLI_CAT_DEV    },
     { "batt_mv",          0u, MCLI_F_BATT_MV, MCLI_CAT_INFO  },
     { "rec_count",        0u, MCLI_F_REC_COUNT, MCLI_CAT_INFO  },
     { "iccid",            0u, MCLI_F_ICCID, MCLI_CAT_INFO  },
@@ -409,6 +415,20 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
                            (App_DeviceConfigGetBuzzerEnabled() == APP_TRUE) ? "on" : "off");
             break;
 
+        case MCLI_F_SNR_XWEAK:
+        {
+            AppCommSignalThreshold_t th;
+
+            App_DeviceConfigGetCommThresholds(&th);
+            (void)snprintf(buf, sizeof(buf), "OK %d\r\n", (int)th.snrExtremeWeakDb);
+            break;
+        }
+
+        case MCLI_F_WEAK_REPORT:
+            (void)snprintf(buf, sizeof(buf), "OK %u\r\n",
+                           (unsigned)App_DeviceConfigGetWeakReportHours());
+            break;
+
         case MCLI_F_RSRP_WEAK:
         case MCLI_F_RSSI_WEAK:
         case MCLI_F_RSRP_XWEAK:
@@ -622,6 +642,9 @@ static void McliEmitConfig(uint8_t cat)
         McliWrite(buf);
         (void)snprintf(buf, sizeof(buf), "rsrp_xweak=%d\r\n", (int)th.rsrpExtremeWeakDbm);
         McliWrite(buf);
+        (void)snprintf(buf, sizeof(buf), "snr_xweak=%d\r\n", (int)th.snrExtremeWeakDb);
+        McliWrite(buf);
+        McliWriteU32("weak_report_h", (uint32_t)App_DeviceConfigGetWeakReportHours());
         (void)snprintf(buf, sizeof(buf), "rsrp_margin=%u\r\n", (unsigned)th.recoverMarginDb);
         McliWrite(buf);
         (void)snprintf(buf, sizeof(buf), "pre_abort_rsrp=%d\r\n", (int)th.preAttachAbortRsrp);
@@ -650,6 +673,22 @@ static void McliEmitConfig(uint8_t cat)
             (void)snprintf(buf, sizeof(buf), "platform_port=%u\r\n", (unsigned)net.platformPort);
             McliWrite(buf);
         }
+
+        /* [OFFPEAK-CAT 2026-12-04] OP -> DEV 이동. 사용자 의도(auto/on/off)와
+         * 실효값(offpeak_active)을 함께 보여준다. */
+        {
+            AppMeterServerFormatOptions_t oopt;
+
+            if (App_MeterServerOptionsLoad(&oopt) == APP_STATUS_OK)
+            {
+                McliWrite("offpeak_only=");
+                McliWrite(App_MeterServerOffPeakModeName(oopt.offPeakMode));
+                McliWrite("\r\n");
+                McliWriteU32("offpeak_active", (uint32_t)oopt.offPeakOnly);
+                McliWriteU32("offpeak_start", oopt.offPeakStartHour);
+                McliWriteU32("offpeak_end",   oopt.offPeakEndHour);
+            }
+        }
     }
 
     /* ---------- OP : 운영 파라미터 ---------- */
@@ -658,13 +697,7 @@ static void McliEmitConfig(uint8_t cat)
         McliWriteU32("metering_h",        opt.meteringPeriodHours);
         McliWriteU32("reporting_h",       opt.reportingPeriodHours);
         McliWriteU32("spread_h",          opt.reportingSpreadHours);
-        /* [OFFPEAK-MODE] 사용자 의도(auto/on/off)와 실효값을 함께 보여준다. */
-        McliWrite("offpeak_only=");
-        McliWrite(App_MeterServerOffPeakModeName(opt.offPeakMode));
-        McliWrite("\r\n");
-        McliWriteU32("offpeak_active", (uint32_t)opt.offPeakOnly);
-        McliWriteU32("offpeak_start",       opt.offPeakStartHour);
-        McliWriteU32("offpeak_end",         opt.offPeakEndHour);
+        /* [OFFPEAK-CAT 2026-12-04] offpeak_* 3종은 DEV 로 이동했다(아래 DEV 블록). */
     }
 
     /* ---------- INFO (계속) : 측정값 ---------- */
@@ -789,6 +822,50 @@ static void McliHandleSet(const char *p_key, const char *p_val)
         else
         {
             McliWrite("ERR 3 bad_value\r\n");
+        }
+        return;
+    }
+
+    /* [SNR-XWEAK 2026-12-04] 극약전계 SNR 임계값. 0 도 유효한 값이므로 음수 전용
+     * 임계값 그룹(-140..-40)과 분리한다. 허용 -30..30 dB. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SNR_XWEAK)
+    {
+        int32_t v = 0;
+        AppCommSignalThreshold_t th;
+
+        if (McliParseI32(p_val, &v) == 0u)          { McliWrite("ERR 3 bad_value\r\n"); return; }
+        if ((v < -30) || (v > 30))                  { McliWrite("ERR 5 range\r\n");     return; }
+
+        App_DeviceConfigGetCommThresholds(&th);
+        th.snrExtremeWeakDb = (int8_t)v;
+
+        if (App_DeviceConfigSetCommThresholds(&th) == APP_STATUS_OK)
+        {
+            App_CommSignalThresholdsReload();
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 5 range\r\n");
+        }
+        return;
+    }
+
+    /* [WEAK-REPORT 2026-12-04] 약전계 보고 주기 — 적응 사다리 기준값. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_WEAK_REPORT)
+    {
+        int32_t v = 0;
+
+        if ((McliParseI32(p_val, &v) == 0u) || (v <= 0)) { McliWrite("ERR 3 bad_value\r\n"); return; }
+
+        if (App_DeviceConfigSetWeakReportHours((uint8_t)v) == APP_STATUS_OK)
+        {
+            /* 사다리 기준값이 바뀌면 다음 판정부터 반영된다. */
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 5 range\r\n");
         }
         return;
     }

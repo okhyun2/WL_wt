@@ -3392,6 +3392,7 @@ static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
 {
     AppMeterServerFormatOptions_t opt;
     AppDateTime_t now;
+    uint8_t wantOffPeak = APP_FALSE;
 
     if (App_CommShouldBypassOffPeakOnlyGate() == APP_TRUE)
     {
@@ -3408,7 +3409,14 @@ static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
     {
         return APP_TRUE;
     }
-    if (opt.offPeakOnly != APP_TRUE)
+    /* [OFFPEAK-AUTO 2026-12-04] auto 모드에서 EEPROM 실효값(offPeakOnly)은 마지막 세션의
+     * 결과라 부팅 직후에는 낡았다. auto 면 알고리즘에 매번 직접 물어, stale TRUE 때문에
+     * 창 밖 송신이 몇 시간씩 밀리는 일을 막는다. */
+    wantOffPeak = (opt.offPeakMode == APP_OFFPEAK_MODE_AUTO)
+                  ? App_CommWantsOffPeakOnly()
+                  : opt.offPeakOnly;
+
+    if (wantOffPeak != APP_TRUE)
     {
         App_FsmOffPeakMarkPass(&now);
         return APP_TRUE;
