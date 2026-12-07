@@ -552,7 +552,6 @@ extern "C" {
  * 종전 3초는 서버 응답이 조금만 늦어도 성공한 UL 을 실패로 오판해 불필요한 재전송
  * (중복 검침)을 유발했다. 재시도 횟수(UDP_SEND_RETRY_MAX=3)는 그대로, 대기만 40초.
  * 40s x 3회 = 최대 120초 소요 - 주기/부팅 예산 확인 필요. */
-//#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
 #define APP_POLICY_SERVICE_ACK_POLL_MS             (100u)
 /* 공용: NSORF 읽기 요청 바이트(경로 무관) */
 #define APP_POLICY_SERVER_ACK_READ_BYTES           (64u)

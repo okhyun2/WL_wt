@@ -7550,6 +7550,10 @@ static AppStatus_t App_NbiotRunBoardAttachVerificationSequence(void)
 #define APP_BC95_LGU_SERVERIP_CMD_BUF_SIZE   (96u)
 #define APP_BC95_LGU_HOLDOFF_PREFIX          "+QBOOTSTRAPHOLDOFF:"
 #define APP_BC95_LGU_CMP_BUF_SIZE            (72u)
+/* [NSOCR-ID 2026-12-07] 소켓 ID 없이 OK 만 온 응답 재조회 횟수/간격 */
+#define APP_BC95_NSOCR_ID_RESCAN_MAX         (2u)
+#define APP_BC95_NSOCR_ID_RESCAN_GAP_MS      (200u)
+
 #define APP_BC95_LGU_MBSPS_PARAM_BUF_SIZE    (64u)
 #define APP_BC95_LGU_MBSPS_CMD_BUF_SIZE      (80u)
 #define APP_BC95_LGU_ICCID_TAIL_LEN          (6u)
@@ -8099,6 +8103,13 @@ static uint8_t s_appNbiotBootPiggybackSkip = APP_FALSE;
 static AppMeterStorageRecord_t s_appNbiotBootServiceLiveRecord;
 static uint8_t s_appNbiotBootServiceLiveValid = APP_FALSE;
 
+/* [QREP-ONLY 2026-12-07] QREP 지정일 윈도우(4~6h) 발화는 "QREP 만 보내려고" 연 세션이다.
+ * 종전에는 세션을 열기 위해 service pending 으로 승격했고, 그 부작용으로 service
+ * 페이로드까지 전송됐다(실측 12-05/06/07 04:24: service due 가 아닌데 QLWULDATAEX
+ * len=79 송신 -> 4h 주기가 1.5h/2.5h 로 쪼개져 하루 7회 전송). 이 플래그가 서 있으면
+ * 플랫폼 등록/attach 는 그대로 수행하되 service 페이로드 전송만 생략한다. */
+static uint8_t s_appNbiotQrepOnlyWake = APP_FALSE;
+
 AppStatus_t App_NBIoTSetBootServiceLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
     if (p_record == NULL)
@@ -8114,6 +8125,13 @@ AppStatus_t App_NBIoTSetBootServiceLiveRecord(const AppMeterStorageRecord_t *p_r
 AppStatus_t App_NBIoTSetBootPiggybackSkip(uint8_t enable)
 {
     s_appNbiotBootPiggybackSkip = enable;
+    return APP_STATUS_OK;
+}
+
+/* [QREP-ONLY 2026-12-07] QREP 전용 세션 표시. 다음 service wake 진입에서 1회 소비된다. */
+AppStatus_t App_NBIoTSetQrepOnlyWake(uint8_t enable)
+{
+    s_appNbiotQrepOnlyWake = enable;
     return APP_STATUS_OK;
 }
 
@@ -8156,6 +8174,9 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
     AppStatus_t status;
     const char *p_wakeResult = "unknown";
     uint8_t wakeSent = 0u;
+    /* [QREP-ONLY 2026-12-07] 플래그는 이 wake 에서 1회만 유효하다(누수 방지). */
+    uint8_t qrepOnlyWake = s_appNbiotQrepOnlyWake;
+    s_appNbiotQrepOnlyWake = APP_FALSE;
     /* [SERVICE-UNSENT-ONLY] 서비스 경로는 저장소를 삭제하지 않는다 - 인자는 호출부 호환용 */
     (void)deleteStorage;
 #if (APP_COMM_PARAM_AUTOTUNE_ENABLE == APP_TRUE)
@@ -8184,6 +8205,14 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
          * 날리는 것보다 배터리/네트워크 효율이 좋다. */
         p_wakeResult = "register_fail";
         APP_LOGW("NBIOT", "[[ServiceTx]] platform register failed (status=%d) -> continue with mgmt UDP", (int)status);
+    }
+    else if (qrepOnlyWake == APP_TRUE)
+    {
+        /* [QREP-ONLY 2026-12-07] QREP 만 보내는 세션 - service 페이로드는 보내지 않는다.
+         * service 주기(4h)는 그대로 유지되고, 다음 service due 에서 정상 전송된다. */
+        p_wakeResult = "qrep_only";
+        APP_LOGN("NBIOT", "[[ServiceTx]] QREP-only wake -> skip service payload (service period kept)");
+        /* 부팅 live 레코드 슬롯은 여기서 소비하지 않으므로 다음 service wake 로 넘긴다. */
     }
     else
     {
@@ -9915,6 +9944,7 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
     uint16_t  rxLen;
     int  printed;
     int  parsedSock;
+    uint8_t rescan;
     const char *p_line;
     int32_t cmeErr;
     char appBc95AtCmdTxBuf[APP_BC95_AT_CMD_TX_BUF_SIZE];
@@ -9959,18 +9989,51 @@ AppStatus_t App_Bc95AtCreateUdpSocket(uint16_t localPort, int32_t *p_socketOut)
         return APP_STATUS_FATAL;
     }
 
-    parsedSock = -1;
-    p_line = (const char *)g_appBc95AtRxBuf;
-    while (*p_line != '\0')
+    /* [NSOCR-ID 2026-12-07] 응답에서 소켓 ID(숫자로 시작하는 줄)를 찾는다.
+     * 실측 12-05/06/07 04:24 QREP wake 3일 연속: 응답이 "\r\nOK\r\n"(rxLen=8)로
+     * ID 없이 도착해 파싱 실패 -> 소켓 전체 close -> 재생성(1s 지연) 경로를 탔다.
+     * 모뎀이 ID 를 한 박자 늦게 주는 경우가 있어, 버퍼를 다시 스캔하고 필요하면
+     * NSOCR 를 즉시 1회 더 질의(재조회)한다. 소켓은 재조회 전에 모두 닫아 누수를 막는다. */
+    for (rescan = 0u; rescan < (uint8_t)APP_BC95_NSOCR_ID_RESCAN_MAX; rescan++)
     {
-        const char *p_lineStart = p_line;
-        while ((*p_lineStart == '\r') || (*p_lineStart == '\n')) p_lineStart++;
-        if ((*p_lineStart >= '0') && (*p_lineStart <= '9'))
+        parsedSock = -1;
+        p_line = (const char *)g_appBc95AtRxBuf;
+        while (*p_line != '\0')
         {
-            if (sscanf(p_lineStart, "%d", &parsedSock) == 1) break;
+            const char *p_lineStart = p_line;
+            while ((*p_lineStart == '\r') || (*p_lineStart == '\n')) p_lineStart++;
+            if ((*p_lineStart >= '0') && (*p_lineStart <= '9'))
+            {
+                if (sscanf(p_lineStart, "%d", &parsedSock) == 1) break;
+            }
+            while ((*p_line != '\0') && (*p_line != '\n')) p_line++;
+            if (*p_line == '\n') p_line++;
         }
-        while ((*p_line != '\0') && (*p_line != '\n')) p_line++;
-        if (*p_line == '\n') p_line++;
+        if (parsedSock >= 0) break;
+
+        if ((rescan + 1u) >= (uint8_t)APP_BC95_NSOCR_ID_RESCAN_MAX) break;
+
+        APP_LOGN("NBIOT", "NSOCR id absent (rxLen=%u) -> re-issue %u/%u",
+                 (unsigned)rxLen, (unsigned)(rescan + 1u),
+                 (unsigned)(APP_BC95_NSOCR_ID_RESCAN_MAX - 1u));
+        /* ID 를 못 읽었으므로 방금 생성된 소켓을 추적할 수 없다 - 누수 방지로 전부 닫는다. */
+        App_Bc95AtCloseAllSockets();
+        App_Bc95AtDelayWithFeed(APP_BC95_NSOCR_ID_RESCAN_GAP_MS);
+
+        rxLen = 0u;
+        status = App_Bc95AtSendCommand(appBc95AtCmdTxBuf,
+                                       g_appBc95AtRxBuf,
+                                       (uint16_t)sizeof(g_appBc95AtRxBuf),
+                                       APP_BC95_SOCKET_TIMEOUT_MS, &rxLen);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("NBIOT", "NSOCR re-issue fail status=%d(%s) raw=[%s]",
+                     (int)status, App_NbiotDiagStatusName(status),
+                     (const char *)g_appBc95AtRxBuf);
+            break;
+        }
+        atStatus = App_Bc95AtCheckResponse((const char *)g_appBc95AtRxBuf, &cmeErr);
+        if (atStatus != APP_BC95_AT_OK) break;
     }
 
     if (parsedSock < 0)

@@ -3228,18 +3228,38 @@ static AppStatus_t App_FsmTxScheduleEnsureInitializedCommon(AppFsmTxScheduleCont
 
     p_schedule->initialized = APP_TRUE;
     p_schedule->enabled = APP_TRUE;
-    p_schedule->rtcReadyLogged = APP_TRUE;
 
-    APP_LOGI("FSM", "%s enabled period=%uh mode=period-offset next=%lu %02lu:%02lu:%02lu base_offset=%lu spread=%lu jitter=%lu",
-             p_tag,
-             (unsigned)p_schedule->periodHours,
-             (unsigned long)p_schedule->nextDueDateKey,
-             (unsigned long)(p_schedule->nextDueMsOfDay / 3600000u),
-             (unsigned long)((p_schedule->nextDueMsOfDay % 3600000u) / 60000u),
-             (unsigned long)((p_schedule->nextDueMsOfDay % 60000u) / 1000u),
-             (unsigned long)p_schedule->baseSlotOffsetMs,
-             (unsigned long)p_schedule->fixedOffsetMs,
-             (unsigned long)p_schedule->currentJitterMs);
+    /* [RTC-LOG 2026-12-07] 부팅 극초기(RTC 미확보)에는 now 가 기본시각(2026-01-01)이라
+     * next due 가 의미 없는 값이다. 실측 12-04 18:46:55: RTC 확보 전 "period=1h
+     * next=20260101 01:05:04" 가 NOTICE 로 찍혀 실제 스케줄(4h/22:53)과 달라 보였다.
+     * RTC 가 확보된 뒤에만 1회 남기고, 그 전에는 DEBUG 로만 흘린다.
+     * rtcReadyLogged 를 FALSE 로 두어 RTC 확보 후 재계획·재로그가 이루어진다(기본시각
+     * 기준으로 잡힌 next due 를 실제 시각 기준으로 다시 계산하는 효과도 있다). */
+    if (IsUpdatedRTC() == APP_TRUE)
+    {
+        p_schedule->rtcReadyLogged = APP_TRUE;
+        APP_LOGI("FSM", "%s enabled period=%uh mode=period-offset next=%lu %02lu:%02lu:%02lu base_offset=%lu spread=%lu jitter=%lu",
+                 p_tag,
+                 (unsigned)p_schedule->periodHours,
+                 (unsigned long)p_schedule->nextDueDateKey,
+                 (unsigned long)(p_schedule->nextDueMsOfDay / 3600000u),
+                 (unsigned long)((p_schedule->nextDueMsOfDay % 3600000u) / 60000u),
+                 (unsigned long)((p_schedule->nextDueMsOfDay % 60000u) / 1000u),
+                 (unsigned long)p_schedule->baseSlotOffsetMs,
+                 (unsigned long)p_schedule->fixedOffsetMs,
+                 (unsigned long)p_schedule->currentJitterMs);
+    }
+    else
+    {
+        p_schedule->rtcReadyLogged = APP_FALSE;
+        APP_LOGD("FSM", "%s planned before RTC ready (next=%lu %02lu:%02lu:%02lu) - log suppressed",
+                 p_tag,
+                 (unsigned long)p_schedule->nextDueDateKey,
+                 (unsigned long)(p_schedule->nextDueMsOfDay / 3600000u),
+                 (unsigned long)((p_schedule->nextDueMsOfDay % 3600000u) / 60000u),
+                 (unsigned long)((p_schedule->nextDueMsOfDay % 60000u) / 1000u));
+    }
+
     return APP_STATUS_OK;
 }
 
@@ -5318,6 +5338,8 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
                     if (App_NbiotQualityReportWindowServed() != APP_TRUE)
                     {
                         mgmtConsumed = APP_TRUE;
+                        /* [QREP-ONLY 2026-12-07] 세션만 열고 service 페이로드는 보내지 않는다. */
+                        (void)App_NBIoTSetQrepOnlyWake(APP_TRUE);
                         APP_LOGN("FSM", "[[QrepOnlyWake]] AlarmB at qrep window (%u~%u h) -> open session for QREP",
                                  (unsigned)APP_QUALITY_REPORT_WINDOW_START_HOUR,
                                  (unsigned)APP_QUALITY_REPORT_WINDOW_END_HOUR);
