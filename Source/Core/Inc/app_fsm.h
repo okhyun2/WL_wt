@@ -105,6 +105,26 @@ AppStatus_t App_MeterInit(void);
 AppStatus_t App_NfcInit(void);
 /* [[PROBE-TAG]] p_logTag: 로그 구분자. 부팅="[[BootLiveTx]]", NFC 실시간="[[NfcRtProbe]]".
  * NULL 이면 "[[BootLiveTx]]" 로 폴백한다. */
+#if (APP_STORAGE_MODE_ENABLE == APP_TRUE)
+/* [STORAGE-MODE 0164] 출하 대기(창고) 모드 상태기. RAM 전용이다.
+ * EEPROM/device config/cfgVersion 을 건드리지 않는다.
+ *  - BOOT_PROBE : 부팅 직후, 리셋 원인으로 NORMAL/DORMANT 를 아직 정하지 않은 상태
+ *  - NORMAL     : 기존과 완전히 동일한 동작
+ *  - DORMANT    : 계량기 미연결(창고). 자동/주기 전송과 AlarmA/B 를 억제하고
+ *                 wake 는 주기 WUT(1h) + NFC EXTI4 만 남긴다. */
+typedef enum
+{
+    APP_FSM_STORAGE_MODE_BOOT_PROBE = 0,
+    APP_FSM_STORAGE_MODE_NORMAL,
+    APP_FSM_STORAGE_MODE_DORMANT
+} AppFsmStorageMode_t;
+
+AppFsmStorageMode_t App_FsmStorageModeGet(void);
+uint8_t App_FsmStorageModeIsDormant(void);
+uint8_t App_FsmStorageModeGateNbiotWake(void); /* TRUE = 이번 사이클 라디오 억제(DORMANT) */
+void App_FsmStorageModeNotifyNfcTag(void);     /* NFC 태깅 = DORMANT 해제 경로 ⑤ */
+#endif /* APP_STORAGE_MODE_ENABLE */
+
 AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                                      AppMeterStorageRecord_t *p_liveRecord);
 uint8_t App_FsmUsimHoldIsActive(void);

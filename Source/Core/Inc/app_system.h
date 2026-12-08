@@ -208,6 +208,7 @@ void App_SystemHandleExtiCallBack(uint16_t GPIO_Pin);
 uint32_t App_SystemGetWakeSourceMask(void);
 uint32_t App_SystemGetPendingRtcAlarmFlags(void);
 AppStatus_t App_SystemRtcAlarmDisarm(uint32_t alarmId, const char *p_label); /* [[SUSPEND-HOLD]] AlarmA/B 해제 */
+uint32_t App_SystemGetBootResetFlags(void); /* [STORAGE-MODE 0164] 부팅 리셋 원인(RCC->CSR, 클리어 전) */
 uint32_t App_SystemConsumeRtcAlarmFlags(void);
 AppStatus_t App_SystemRequestShortRtcWakeup(uint32_t wakeupSeconds);
 const AppSystemContext_t *App_SystemGetContext(void);

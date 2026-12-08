@@ -87,7 +87,7 @@ extern "C" {
  * 모듈 무응답 복구 경로가 동작하지 않고, STOP 구간에서도 모듈 대기전류가 소모된다.
  * 출하 빌드는 반드시 0. */
 //TODO del . debug
-#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_TRUE)
+#define APP_DEBUG_NBIOT_ALWAYS_ON                   (APP_FALSE)
 
 /* [DBG-NO-STOP] 벤치 시험용: STOP(딥슬립) 진입을 실제로 수행하지 않고 active wait 로
  * 대체한다. 1 이면 STOP 직전에 준비/알람 무장은 그대로 하되 CPU 를 재우지 않고,
@@ -96,7 +96,7 @@ extern "C" {
  * 부작용: 대기 구간 소모전류가 STOP 대비 수 mA 수준으로 커진다(벤치 전원 전용).
  * 출하 빌드는 반드시 (0). */
 //TODO del . debug
-#define APP_DEBUG_NO_STOP                           (APP_TRUE)
+#define APP_DEBUG_NO_STOP                           (APP_FALSE)
 #define APP_DEBUG_NO_STOP_WAIT_SLICE_MS             (50u)
 #define APP_DEBUG_NO_STOP_WAIT_MAX_MS               (7200000u)   /* 2h: 최장 정기 주기 상한 */
 
@@ -120,7 +120,7 @@ extern "C" {
  *                          스텁을 보게 되며, AT+QLWFOTAIND=0 으로 URC 보고도 끈다.
  *   APP_TRUE  (= 1)      : 기존 DFOTA 대응 로직 전체를 포함한다.
  *  ※ 장치(앱) FOTA 는 위 APP_SUPPORT_FOTA 마스터 스위치로 별도 제어한다. */
-#define APP_SUPPORT_DFOTA                           (1)
+#define APP_SUPPORT_DFOTA                           (0)
 
 #if (APP_SUPPORT_DFOTA == 1)
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
@@ -273,6 +273,11 @@ extern "C" {
 //#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
 
 #if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
+/* [STORAGE-MODE 0164] 창고(출하 대기) 모드 - 활성 스위치.
+ * 0(기본) = 종전 동작. 이 패치의 상태기/게이트 코드는 컴파일에서 제외된다.
+ * 1       = 활성. (0163 의 [[MeterProbeFront]] 실측 위치 변경 위에서 동작)
+ * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
+#define APP_STORAGE_MODE_ENABLE   APP_TRUE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
 #define APP_LOG_STRIP_VERBOSE                       (APP_TRUE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
 #define APP_BUILD_DEBUG_ENABLED                     (APP_FALSE) //del timestamp
@@ -288,6 +293,11 @@ extern "C" {
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
 #endif // NBIOT_CERT_SUPPORT
 #else
+/* [STORAGE-MODE 0164] 창고(출하 대기) 모드 - 활성 스위치.
+ * 0(기본) = 종전 동작. 이 패치의 상태기/게이트 코드는 컴파일에서 제외된다.
+ * 1       = 활성. (0163 의 [[MeterProbeFront]] 실측 위치 변경 위에서 동작)
+ * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
+#define APP_STORAGE_MODE_ENABLE   APP_FALSE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
 #define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
 #define APP_BUILD_DEBUG_ENABLED                     (APP_TRUE)

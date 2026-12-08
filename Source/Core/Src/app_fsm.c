@@ -213,6 +213,7 @@ static void App_FsmMarkComponent(AppFsmComponentId_t id,
 static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags);
 static AppStatus_t App_FsmMeterProbeAndStore(void);
 static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag);
+static AppStatus_t App_FsmBootMeterProbeOnce(const char *p_tag);   /* [METER-PROBE-FRONT] */
 static AppStatus_t App_FsmMeterScheduleConsumeDueNow(void);
 static AppStatus_t App_FsmTxScheduleConsumeDueNow(uint8_t *p_consumed);
 static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due);
@@ -250,6 +251,11 @@ static uint8_t g_nfcReady = APP_FALSE;
 static uint8_t g_appFsmInitialBootRoutineQueued = APP_FALSE;
 static uint8_t g_appFsmWakeCollectionPending = APP_FALSE;
 static uint8_t g_appFsmFirstAttachCycleDone = APP_FALSE;
+/* [METER-PROBE-FRONT] 부팅 1차 계량기 실측 결과 캐시.
+ * 실측을 NBIOT 트랙(attach 15.7s) 앞으로 옮기면서, 뒤쪽 [[BootLiveTx]] 가 같은
+ * 결과를 재사용하도록 보관한다. 재실측하지 않으므로 부팅 시간 변화는 0 이다. */
+static AppMeterStorageRecord_t s_appFsmBootLiveRecord;
+static uint8_t s_appFsmBootLiveProbeDone = APP_FALSE;
 static uint8_t g_appFsmRtcMeterWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcTxWakePending = APP_FALSE;
 static uint8_t g_appFsmRtcServiceTxWakePending = APP_FALSE;
@@ -1372,6 +1378,12 @@ static AppStatus_t App_FsmNfcProcessWakeEvent(void)
 
     g_nfcWakeEvent = NFC_WAKEUP_EVENT_UNKNOWN;
     g_appFsmNfcStopOriginPending = APP_FALSE;
+
+#if (APP_STORAGE_MODE_ENABLE == APP_TRUE)
+    /* [STORAGE-MODE 0164] STOP-origin(=창고 모드 포함) 태깅이면 DORMANT 를 해제한다(경로 ⑤).
+     * 명령 해석 이전에 수행해, 같은 세션의 파라미터 명령이 창고 모드 게이트에 막히지 않게 한다. */
+    App_FsmStorageModeNotifyNfcTag();
+#endif
 
     /* 정책:
      * STOP에서 시작된 NFC 세션만 허용한다.
@@ -4554,6 +4566,31 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             break;
         }
 
+#if (APP_STORAGE_MODE_ENABLE == APP_TRUE)
+        /* [STORAGE-MODE 0164] 창고(출하 대기) 모드면 라디오 세션 전체를 억제한다. */
+        if (App_FsmStorageModeGateNbiotWake() == APP_TRUE)
+        {
+            g_appFsmWakeCollectionPending = APP_FALSE;
+            g_appFsmTxAfterMeterPending = APP_FALSE;
+            g_appFsmRtcTxWakePending = APP_FALSE;
+            g_appFsmRtcServiceTxWakePending = APP_FALSE;
+            g_appFsmRtcMgmtTxWakePending = APP_FALSE;
+            App_FsmMarkComponent(APP_FSM_COMPONENT_NBIOT, APP_FSM_STATE_NBIOT_INIT, APP_FALSE, APP_FALSE, APP_STATUS_OK);
+            App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
+            break;
+        }
+#endif /* APP_STORAGE_MODE_ENABLE */
+
+        /* [METER-PROBE-FRONT] 부팅 1차 계량기 실측을 라디오 세션 앞에서 수행한다.
+         * 이 지점은 EEPROM/RTC 초기화가 끝나고 모듈 전원이 아직 들어가지 않은 상태다.
+         * 결과는 s_appFsmBootLiveRecord 에 캐시되어 뒤쪽 [[BootLiveTx]] 가 재사용한다.
+         * USIM hold 로 이번 wake 가 막힌 경우(위 분기)에는 실측하지 않는다. */
+        if (g_appFsmFirstAttachCycleDone != APP_TRUE)
+        {
+            APP_LOGN("FSM", "[[MeterProbeFront]] boot meter probe before NBIOT attach");
+            (void)App_FsmBootMeterProbeOnce("[[MeterProbeFront]]");
+        }
+
         /* [ALARM-PRIORITY 2026-11-10] NFC 태깅 연속 웨이크 중에도 만료된
          * service/mgmt 스케줄을 즉시 발화한다(알람 우선).
          * 실측(11-09 17:04~20:03): NFC_ED 14초 루프 ~100분 동안 AlarmB(tx) 발화가
@@ -4760,8 +4797,21 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                 }
 
                 (void)memset(&bootLiveRecord, 0, sizeof(bootLiveRecord));
-                liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
-
+                /* [METER-PROBE-FRONT] 실측은 NBIOT_DECIDE_WAKE 에서 이미 끝났다.
+                 * 여기서는 그 결과를 복사만 한다(이중 실측 방지).
+                 * 캐시가 비어 있는 경로(예: 부팅 사이클을 거치지 않은 예외)만 실측한다. */
+                if (s_appFsmBootLiveProbeDone == APP_TRUE)
+                {
+                    bootLiveRecord = s_appFsmBootLiveRecord;
+                    liveProbeStatus = APP_STATUS_OK;
+                    APP_LOGN("FSM", "[[BootLiveTx]] reuse boot probe record (probed before NBIOT attach)");
+                }
+                else
+                {
+                    APP_LOGW("FSM", "[[BootLiveTx]] boot probe cache empty -> probe here");
+                    liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
+                }
+ 
                 if (liveProbeStatus != APP_STATUS_OK)
                 {
                     APP_LOGW("FSM", "[[BootLiveTx]] live meter probe failed status=%d, fallback to placeholder to force first send",
@@ -5081,6 +5131,172 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
     return APP_STATUS_OK;
 }
 
+/* [METER-PROBE-FRONT] 부팅 1차 계량기 실측 1회 수행 + 캐시.
+ *
+ * 종전에는 이 실측이 NBIOT_EXCHANGE_AT 의 [[BootLiveTx]] 안에서, 즉 attach(15.7s)와
+ * 셀프테스트가 끝난 뒤에 수행됐다. 계량기 미연결(창고) 판정을 라디오 세션 이전에
+ * 내리려면 실측이 앞에 있어야 하므로 NBIOT_DECIDE_WAKE 진입부로 옮긴다.
+ * 결과는 s_appFsmBootLiveRecord 에 보관해 [[BootLiveTx]] 가 그대로 재사용한다
+ * (이중 실측 없음 - 부팅 소요 시간은 종전과 동일).
+ * 실측 자체는 종전과 같은 App_FsmMeterProbeNoStore() 를 쓴다(동작 변경 없음). */
+static AppStatus_t App_FsmBootMeterProbeOnce(const char *p_tag)
+{
+    const char *tag = (p_tag != NULL) ? p_tag : "[[MeterProbeFront]]";
+
+    if (s_appFsmBootLiveProbeDone == APP_TRUE)
+    {
+        return APP_STATUS_OK;
+    }
+
+    (void)memset(&s_appFsmBootLiveRecord, 0, sizeof(s_appFsmBootLiveRecord));
+    (void)App_FsmMeterProbeNoStore(tag, &s_appFsmBootLiveRecord);
+    s_appFsmBootLiveProbeDone = APP_TRUE;
+    return APP_STATUS_OK;
+}
+
+#if (APP_STORAGE_MODE_ENABLE == APP_TRUE)
+/* [STORAGE-MODE 0164] 창고(출하 대기) 모드 - RAM 전용 상태기.
+ *
+ * 왜 필요한가: 창고에서 출하 대기 중인 계량기는 계량기 라인이 미연결이므로
+ * 부팅마다 attach(15.7s) + 셀프테스트 + 강제 전송(3종)을 수행해도 얻는 것이 없다.
+ * 0163 에서 부팅 1차 실측을 NBIOT 앞으로 옮겨 두었으므로, 그 결과로 모드를 정해
+ * 미연결이면 라디오 세션 전체를 억제해 배터리와 시간을 아낀다.
+ *
+ * 리셋 원인별 정책(사용자 확정):
+ *  - POR / NRST : 현장 설치 시 강제 리셋 -> 첫 부팅의 계량기 상태가 기준. 실측으로 판정.
+ *  - IWDG/WWDG  : 워치독 리셋은 POR/NRST 와 달리 "정상 동작" 이다. 창고 판정을 타지 않는다.
+ *
+ * DORMANT 는 "자동/주기" 전송만 억제한다. 매 wake 재확인은 하지 않는다(사용자 확정).
+ * 해제 경로는 POR/NRST, 워치독, NFC 태깅, 그 외 리셋 초기화 4가지다. */
+static AppFsmStorageMode_t s_appFsmStorageMode = APP_FSM_STORAGE_MODE_BOOT_PROBE;
+static uint8_t s_appFsmStorageModeDecided = APP_FALSE;
+
+static const char *App_FsmStorageModeName(AppFsmStorageMode_t mode)
+{
+    switch (mode)
+    {
+        case APP_FSM_STORAGE_MODE_NORMAL:  return "NORMAL";
+        case APP_FSM_STORAGE_MODE_DORMANT: return "DORMANT";
+        case APP_FSM_STORAGE_MODE_BOOT_PROBE:
+        default:                           return "BOOT_PROBE";
+    }
+}
+
+AppFsmStorageMode_t App_FsmStorageModeGet(void)
+{
+    return s_appFsmStorageMode;
+}
+
+uint8_t App_FsmStorageModeIsDormant(void)
+{
+    return (s_appFsmStorageMode == APP_FSM_STORAGE_MODE_DORMANT) ? APP_TRUE : APP_FALSE;
+}
+
+/* 0163 이 캐시해 둔 부팅 1차 실측 결과로 판정한다.
+ * [주의] App_FsmMeterProbeNoStore() 의 상태 코드로는 판정할 수 없다 - 실측 실패 시에도
+ * App_MeterBuildPlaceholderRecord() 가 APP_STATUS_OK 를 반환한다. "응답 실패" 는
+ * 레코드 플래그 APP_METER_STORAGE_FLAG_READ_FAILED 로 식별한다(placeholder 전용 비트). */
+static uint8_t App_FsmStorageModeProbeResult(void)
+{
+    if (s_appFsmBootLiveProbeDone != APP_TRUE)
+    {
+        APP_LOGW("STORAGE", "[[StorageMode]] boot probe missing -> keep NORMAL (fail-safe)");
+        return APP_TRUE;
+    }
+
+    if ((s_appFsmBootLiveRecord.flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+    {
+        APP_LOGW("STORAGE", "[[StorageMode]] boot probe read-failed flags=0x%04X -> treat as no meter",
+                 (unsigned int)s_appFsmBootLiveRecord.flags);
+        return APP_FALSE;
+    }
+
+    APP_LOGN("STORAGE", "[[StorageMode]] boot probe OK meterId=%lu reading=%lu -> meter present",
+             (unsigned long)s_appFsmBootLiveRecord.meterId,
+             (unsigned long)s_appFsmBootLiveRecord.readingScaled);
+    return APP_TRUE;
+}
+
+static void App_FsmStorageModeEnter(AppFsmStorageMode_t mode, const char *p_reason)
+{
+    s_appFsmStorageMode = mode;
+
+    APP_LOGN("STORAGE", "[[StorageMode]] -> %s (%s)",
+             App_FsmStorageModeName(mode), (p_reason != NULL) ? p_reason : "n/a");
+
+    if (mode == APP_FSM_STORAGE_MODE_DORMANT)
+    {
+        (void)App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[[StorageMode]] AlarmA(meter)");
+        (void)App_SystemRtcAlarmDisarm(RTC_ALARM_B, "[[StorageMode]] AlarmB(tx)");
+        APP_LOGN("STORAGE", "[[StorageMode]] dormant: radio off, AlarmA/B disarmed, wake=WUT(1h)+NFC");
+    }
+}
+
+/* 부팅 1회 판정. 리셋 원인은 Get_BootInfo() 가 클리어 전에 캐시한 값을 쓴다. */
+static void App_FsmStorageModeDecideOnBoot(void)
+{
+    uint32_t resetFlags = App_SystemGetBootResetFlags();
+
+    s_appFsmStorageModeDecided = APP_TRUE;
+
+    APP_LOGN("STORAGE", "[[StorageMode]] reset_flags=0x%08lX -> decide", (unsigned long)resetFlags);
+
+    if ((resetFlags & (RCC_CSR_IWDGRSTF | RCC_CSR_WWDGRSTF)) != 0u)
+    {
+        App_FsmStorageModeEnter(APP_FSM_STORAGE_MODE_NORMAL, "watchdog reset -> normal operation");
+        return;
+    }
+
+    if ((resetFlags & (RCC_CSR_PORRSTF | RCC_CSR_PINRSTF)) == 0u)
+    {
+        App_FsmStorageModeEnter(APP_FSM_STORAGE_MODE_NORMAL, "software/other reset -> normal operation");
+        return;
+    }
+
+    if (App_FsmStorageModeProbeResult() == APP_TRUE)
+    {
+        App_FsmStorageModeEnter(APP_FSM_STORAGE_MODE_NORMAL, "POR/NRST + meter present");
+        return;
+    }
+
+    App_FsmStorageModeEnter(APP_FSM_STORAGE_MODE_DORMANT, "POR/NRST + no meter (warehouse)");
+}
+
+/* NBIOT 웨이크 게이트. TRUE = 이번 사이클 라디오 세션 억제(DORMANT). */
+uint8_t App_FsmStorageModeGateNbiotWake(void)
+{
+    if (s_appFsmStorageModeDecided != APP_TRUE)
+    {
+        App_FsmStorageModeDecideOnBoot();
+    }
+
+    if (s_appFsmStorageMode == APP_FSM_STORAGE_MODE_NORMAL)
+    {
+        return APP_FALSE;
+    }
+
+    APP_LOGD("STORAGE", "[[StorageMode]] dormant: skip radio session (auto/boot tx suppressed)");
+    return APP_TRUE;
+}
+
+/* [STORAGE-MODE 0164] NFC 태깅 = DORMANT 해제 경로 ⑤.
+ * 창고 모드에서도 NFC EXTI4 wake 는 살아 있으므로, 태그 한 번이면 즉시 NORMAL 로
+ * 복귀한다. AlarmA/B 재무장은 다음 슬립 진입 경로(App_SystemRtcConfigureAlarmInternal)가
+ * 담당한다 - 여기서 직접 무장하면 스케줄 캐시와 어긋날 수 있다. */
+void App_FsmStorageModeNotifyNfcTag(void)
+{
+    if (s_appFsmStorageModeDecided != APP_TRUE)
+    {
+        App_FsmStorageModeDecideOnBoot();
+    }
+
+    if (s_appFsmStorageMode == APP_FSM_STORAGE_MODE_DORMANT)
+    {
+        App_FsmStorageModeEnter(APP_FSM_STORAGE_MODE_NORMAL, "nfc tagging -> leave dormant");
+    }
+}
+#endif /* APP_STORAGE_MODE_ENABLE */
+
 AppStatus_t App_FsmInit(void)
 {
     uint32_t index;
@@ -5102,6 +5318,13 @@ AppStatus_t App_FsmInit(void)
     g_appFsmInitialBootRoutineQueued = APP_FALSE;
     g_appFsmWakeCollectionPending = APP_FALSE;
     g_appFsmFirstAttachCycleDone = APP_FALSE;
+    (void)memset(&s_appFsmBootLiveRecord, 0, sizeof(s_appFsmBootLiveRecord));
+    s_appFsmBootLiveProbeDone = APP_FALSE;
+#if (APP_STORAGE_MODE_ENABLE == APP_TRUE)
+    /* [STORAGE-MODE 0164] RAM 전용 상태기 - 부팅마다 리셋하고 리셋 원인으로 재판정한다. */
+    s_appFsmStorageMode = APP_FSM_STORAGE_MODE_BOOT_PROBE;
+    s_appFsmStorageModeDecided = APP_FALSE;
+#endif
     g_appFsmRtcMeterWakePending = APP_FALSE;
     g_appFsmRtcTxWakePending = APP_FALSE;
     g_appFsmRtcServiceTxWakePending = APP_FALSE;
