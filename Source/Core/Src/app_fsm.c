@@ -4804,6 +4804,12 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                 {
                     bootLiveRecord = s_appFsmBootLiveRecord;
                     liveProbeStatus = APP_STATUS_OK;
+
+                    /* [METER-RESTAMP 0165] 실측은 attach/TimeSync 앞에서 수행됐다. 그 시점의
+                     * ts 는 eRTC DEFAULT(2026-01-01) 이므로, 전송 직전에 동기된 RTC 로 다시
+                     * 찍는다. 측정값은 그대로 두고 시각만 갱신한다. */
+                    (void)App_MeterRestampRecord(&bootLiveRecord);
+
                     APP_LOGN("FSM", "[[BootLiveTx]] reuse boot probe record (probed before NBIOT attach)");
                 }
                 else

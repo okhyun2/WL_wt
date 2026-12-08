@@ -226,6 +226,41 @@ static AppStatus_t App_MeterBuildDigitalRecord(const App_MeterUnion_t *pRxFrame,
     return APP_STATUS_OK;
 }
 
+/* [METER-RESTAMP 0165] 레코드 시각을 현재 RTC 기준으로 다시 찍는다.
+ *
+ * 왜 필요한가: 0163 에서 부팅 1차 계량기 실측을 attach(망 등록 + TimeSync) 앞으로
+ * 옮겼다. 그 시점의 eRTC 는 DEFAULT(2026-01-01) 이므로 레코드 ts 가 26/01/01 로 굳고
+ * TIME_VALID 플래그도 서지 않는다. [[BootLiveTx]] 가 그 레코드를 그대로 전송해
+ * 서버에 2026년 1월 데이터로 올라간다(실측 12-07 19:49 로그).
+ *
+ * 전송 직전에 이 함수를 호출해 ts 와 TIME_VALID 를 동기 후 실시각으로 맞춘다.
+ * 측정값(reading/meterId)은 건드리지 않는다 - 시각만 갱신한다.
+ * placeholder(READ_FAILED) 레코드에도 적용한다: "언제 읽기 실패했는지" 가 서버에서
+ * 의미를 가지려면 시각이 실제여야 한다. */
+AppStatus_t App_MeterRestampRecord(AppMeterStorageRecord_t *p_record)
+{
+    uint8_t timeValid = APP_FALSE;
+
+    APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
+
+    App_MeterGetTimestamp(p_record->ts, &timeValid);
+
+    if ((timeValid == APP_TRUE) && (App_ClockIsTimeSynced() == APP_TRUE))
+    {
+        p_record->flags |= APP_METER_STORAGE_FLAG_TIME_VALID;
+    }
+    else
+    {
+        p_record->flags &= (uint8_t)(~APP_METER_STORAGE_FLAG_TIME_VALID);
+    }
+
+    APP_LOGN("METER", "[[Restamp]] ts=%02u/%02u/%02u %02u:%02u:%02u timeValid=%u flags=0x%02X",
+             (unsigned int)p_record->ts[0], (unsigned int)p_record->ts[1], (unsigned int)p_record->ts[2],
+             (unsigned int)p_record->ts[3], (unsigned int)p_record->ts[4], (unsigned int)p_record->ts[5],
+             (unsigned int)timeValid, (unsigned int)p_record->flags);
+    return APP_STATUS_OK;
+}
+
 void App_MeterSetStorageEnabled(uint8_t enabled)
 {
     g_appMeterStorageEnabled = (enabled != APP_FALSE) ? APP_TRUE : APP_FALSE;

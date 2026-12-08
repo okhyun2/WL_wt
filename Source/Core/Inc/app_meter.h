@@ -112,6 +112,8 @@ AppStatus_t App_MeterSC1xxxProcessReceivedData(const uint8_t *pRxBuf, const uint
 AppStatus_t App_MeterSC1xxxBuildLiveRecordFromReceivedData(const uint8_t *pRxBuf,
                                                            const uint8_t length,
                                                            AppMeterStorageRecord_t *p_record);
+/* [METER-RESTAMP 0165] 전송 직전 레코드 시각을 현재 RTC 로 다시 찍는다. */
+AppStatus_t App_MeterRestampRecord(AppMeterStorageRecord_t *p_record);
 
 ///////////////////////////////////////////////////////////////////////////////////////
 
