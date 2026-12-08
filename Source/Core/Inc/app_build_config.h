@@ -130,12 +130,18 @@ extern "C" {
 
 /* [DFOTA-GUARD 2026-11-26] DFOTA hold 상한(분). 0 = 무제한(재부팅 배너까지).
  *  APP_SUPPORT_DFOTA == 0 이면 실제로 사용되지 않는다(참조 매크로만 유지). */
-#define APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN           (120u)
+#define APP_MODULE_DFOTA_HOLD_TIMEOUT_MIN           (30u)
 
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 /* [MOD-DFOTA 2026-11-25] 모듈 DFOTA URC 수신 대기 창(초). 0 = 창 없음(출하 기본).
  *  창 길이만큼 세션 종료가 늦어져 소모전류/주기 예산이 늘어난다. */
 #define APP_MODULE_DFOTA_LISTEN_SEC                 (10*60u)
+
+/* [DFOTA-MCURST 2026-12-08] 모듈 FOTA 완료(재부팅 배너 확인) 후 MCU(앱) 소프트 리셋 여부.
+ *  0 = 미수행. 업데이트된 모듈 상태로 이번 세션을 계속 진행한다.
+ *  1 = 수행(기본). 모듈 업그레이드는 모듈 NV 설정(AUTOCONNECT 등)을
+ *      기본값으로 되돌리므로, 재부팅해 부팅 시퀀스의 provisioning/steering 을 다시 태운다. */
+#define APP_MODULE_DFOTA_MCU_RESET_AFTER_UPDATE     (1)
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
  
 /* flash layout (bootloader + single application) */

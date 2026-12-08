@@ -2894,6 +2894,7 @@ static void App_Bc95AtDfotaHoldEnter(void);
 static uint8_t App_Bc95AtDfotaHoldActive(void);
 static void App_Bc95AtDfotaHoldClear(const char *p_reason);
 static uint8_t App_Bc95AtDfotaAwaitCompletion(void);
+static uint8_t App_Bc95AtDfotaUpdateApplied(void);
 /* [DFOTA-WAIT 2026-11-26] :5 이후 모듈 재부팅 배너를 이미 관측했는지 래치.
  *  배너는 listen window 안에서 먼저 올 수 있는데, 그 상태로 대기 루프에 들어가면
  *  App_Bc95AtWaitForBoot() 가 진입부에서 수신 버퍼를 비우므로 영원히 감지되지 않는다.
@@ -3023,11 +3024,20 @@ static uint8_t App_Bc95AtDfotaAwaitCompletion(void)
              (unsigned long)(HAL_GetTick() - startTick), (unsigned)bannerSeen);
     return APP_TRUE;
 }
+
+/* [DFOTA-MCURST 2026-12-08] 이번 세션에서 모듈 업데이트가 실제 적용됐는지(재부팅 배너 확인).
+ *  완료 대기 함수는 'hold 가 걸려 있었는지'를 반환하므로, 배너 유무는 따로 노출한다. */
+static uint8_t App_Bc95AtDfotaUpdateApplied(void)
+{
+    return (s_bc95DfotaBannerLatch != 0u) ? APP_TRUE : APP_FALSE;
+}
+
 #else  /* (APP_SUPPORT_DFOTA != 1) : 모듈 DFOTA 대응 로직 미포함 */
 static void    App_Bc95AtDfotaHoldEnter(void)                 { }
 static void    App_Bc95AtDfotaHoldClear(const char *p_reason) { (void)p_reason; }
 static uint8_t App_Bc95AtDfotaHoldActive(void)                { return APP_FALSE; }
 static uint8_t App_Bc95AtDfotaAwaitCompletion(void)           { return APP_FALSE; }
+static uint8_t App_Bc95AtDfotaUpdateApplied(void)             { return APP_FALSE; }
 #endif /* (APP_SUPPORT_DFOTA == 1) */
 
 /* EVTIND 조기 도착 래치:
@@ -7302,12 +7312,26 @@ static void App_Bc95AtLogModuleDfotaSupport(void)
         return;
     }
 
-    APP_LOGN("NBIOT", "[[DFOTA]] module DFOTA URC: %s AT+QLWFOTAIND=%ld build=%s -> %s",
-             (indValue == 1L) ? "supported" : "disabled",
-             indValue,
-             p_build,
-             (((indValue == 1L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)) ||
-              ((indValue == 0L) && (APP_MODULE_DFOTA_URC_ENABLE == APP_FALSE))) ? "match" : "MISMATCH");
+    /* [DFOTA-VERDICT 2026-12-08] 매뉴얼 1.6.3 <type> 기준으로 판정한다.
+     *   0 = automatic (모듈이 스스로 다운로드/업그레이드) -> URC 보고 ON 빌드가 기대하는 값
+     *   1 = controlled(MCU 가 2/3/4/5 로 지시할 때만 동작) -> URC 보고 OFF(차단) 빌드가 기대하는 값
+     *  앱은 2~5 를 송신하지 않으므로 controlled 는 실질적 'FOTA 차단' 이다.
+     *  종전 코드는 1=지원 / 0=미지원 으로 반대로 판정해, 0(automatic) 에서 MISMATCH 를 찍었다. */
+    {
+        long expectValue = (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE) ? 0L : 1L;
+        const char *p_mode = (indValue == 0L) ? "automatic"
+                           : (indValue == 1L) ? "controlled"
+                           : "unknown";
+        const char *p_expectMode = (expectValue == 0L) ? "automatic" : "controlled";
+
+        APP_LOGN("NBIOT", "[[DFOTA]] module DFOTA mode: %s(AT+QLWFOTAIND=%ld) build=%s expect=%ld(%s) -> %s",
+                 p_mode,
+                 indValue,
+                 p_build,
+                 expectValue,
+                 p_expectMode,
+                 (indValue == expectValue) ? "match" : "MISMATCH");
+    }
 }
 
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
@@ -12895,6 +12919,7 @@ AppStatus_t App_NBIoTCarrierPowerOffMandatory(void)
     AppStatus_t status = APP_STATUS_OK;
     AppStatus_t detachWaitStatus = APP_STATUS_OK;
     AppStatus_t cfunMinStatus = APP_STATUS_OK;
+    uint8_t     dfotaUpdateApplied = APP_FALSE;
 
     /* [DFOTA-GUARD 2026-11-26] 문서 1.6.3: :5 이후 모듈 업데이트 완료 전까지
      * AT 제어·재부팅·전원차단 금지. hold 가 걸려 있으면 AT 송신 없이 완료를 기다린 뒤
@@ -12903,6 +12928,9 @@ AppStatus_t App_NBIoTCarrierPowerOffMandatory(void)
     {
         APP_LOGW("NBIOT", "[[DFOTA]] power-off deferred until module update done -> resume normal power-off");
     }
+
+    /* [DFOTA-MCURST] 이번 세션에서 모듈 업데이트가 실제 적용됐는지 보관(파워오프 끝에서 사용). */
+    dfotaUpdateApplied = App_Bc95AtDfotaUpdateApplied();
 
     s_nbiotDetachNoRespStreak = 0u;   /* 이번 PowerOff 시도 시작 시 스트릭 초기화 */
 
@@ -13037,6 +13065,26 @@ force_power_off:   /* 라벨 */
     g_appNbiotCarrierContext.powerOffState = APP_NBIOT_POWEROFF_STATE_DONE;
     g_appNbiotCarrierContext.lastPowerOffDoneTick = HAL_GetTick();
     g_appNbiotCarrierContext.lastPowerOffCfun0Status = cfunMinStatus;
+    /* [DFOTA-MCURST 2026-12-08] 모듈 FOTA 완료 -> MCU 소프트 리셋.
+     *  모듈 업그레이드는 모듈 NV 설정(AUTOCONNECT 등)을 기본값으로 되돌리므로,
+     *  앱을 다시 부팅해 부팅 시퀀스의 provisioning/steering 을 재적용한다.
+     *  모듈 전원이 차단된 뒤(이 지점)에 수행해 다음 부팅의 PowerOn 이 깨끗하다. */
+    if (dfotaUpdateApplied == APP_TRUE)
+    {
+#if (APP_MODULE_DFOTA_MCU_RESET_AFTER_UPDATE == 1)
+        APP_LOGW("NBIOT", "[[DFOTA]] update applied -> MCU soft reset in 200ms (module NV re-provisioning on next boot)");
+        App_Bc95AtDelayWithFeed(200u);
+        APP_LOGW("NBIOT", "[[DFOTA]] MCU soft reset now (NVIC_SystemReset)");
+        __disable_irq();
+        NVIC_SystemReset();
+        while (1)
+        {
+        }
+#else
+        APP_LOGN("NBIOT", "[[DFOTA]] update applied, MCU reset disabled by config");
+#endif
+    }
+
     g_appNbiotCarrierContext.lastStatus = APP_STATUS_OK;
     APP_LOGN("NBIOT", APP_NBIOT_REPORT_LOG_POWEROFF
              " done state=%s detachStatus=%d cfun0Status=%d",
