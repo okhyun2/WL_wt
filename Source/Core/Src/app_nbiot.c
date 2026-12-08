@@ -86,11 +86,11 @@
  *   0 = URC 보고 OFF -> 종전 동작(hold 경로는 대기만 함)
  * 이 스텝은 BESTEFFORT 라 실패해도 부팅 시퀀스는 계속 진행한다. */
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
-#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=1\r\n"
-#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=1"
-#else
-#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=0\r\n"
+#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=0\r\n" /* automatic */
 #define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=0"
+#else
+#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=1\r\n" /* controlled = 차단 */
+#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=1"
 #endif
 /* [MOD-DFOTA 2026-11-25] 현재 적용값 조회 — 부팅 로그용 */
 #define APP_BC95_AT_CMD_QLWFOTAIND_QUERY     "AT+QLWFOTAIND?\r\n"

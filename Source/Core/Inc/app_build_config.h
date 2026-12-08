@@ -120,7 +120,7 @@ extern "C" {
  *                          스텁을 보게 되며, AT+QLWFOTAIND=0 으로 URC 보고도 끈다.
  *   APP_TRUE  (= 1)      : 기존 DFOTA 대응 로직 전체를 포함한다.
  *  ※ 장치(앱) FOTA 는 위 APP_SUPPORT_FOTA 마스터 스위치로 별도 제어한다. */
-#define APP_SUPPORT_DFOTA                           (0)
+#define APP_SUPPORT_DFOTA                           (1)
 
 #if (APP_SUPPORT_DFOTA == 1)
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)
@@ -183,11 +183,11 @@ extern "C" {
 //#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
-#define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
+//#define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
 
 //#define APP_MGMT_SERVER_DOMAIN        "59.27.15.61" //fix. our mgmt server 
 #define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
-//#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
+#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
 #define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
 #define APP_SERVICE_SERVER_PORT        (6001u)  //nofix. our service server port
 #define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
