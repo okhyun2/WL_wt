@@ -2993,6 +2993,12 @@ static uint8_t App_Bc95AtDfotaAwaitCompletion(void)
         if (waitStatus == APP_STATUS_OK)
         {
             bannerSeen = APP_TRUE;
+            /* [DFOTA-MCURST-FIX 2026-12-08] 래치는 listen window 스캔 경로에서만 세워졌다.
+             *  배너가 '완료 대기' 구간에서 오면 bannerSeen(지역변수)만 1 이 되고 래치는 0 으로
+             *  남아, App_Bc95AtDfotaUpdateApplied() 가 FALSE 를 돌려줘 MCU 리셋이 실행되지 않았다.
+             *  (실측: 'banner detected ... update applied' + 'banner=1' 인데 리셋 없음)
+             *  감지 지점에서 래치를 함께 세워 두 경로를 동일하게 만든다. */
+            s_bc95DfotaBannerLatch = 1u;
             APP_LOGW("NBIOT", "[[DFOTA]] module reboot banner detected after %lums (rx=%luB) -> update applied",
                      (unsigned long)elapsed, (unsigned long)rxTotal);
             break;
@@ -3020,8 +3026,11 @@ static uint8_t App_Bc95AtDfotaAwaitCompletion(void)
     }
 
     App_Bc95AtDfotaHoldClear("completion wait done");
-    APP_LOGW("NBIOT", "[[DFOTA]] completion wait end elapsed=%lums banner=%u",
-             (unsigned long)(HAL_GetTick() - startTick), (unsigned)bannerSeen);
+    APP_LOGW("NBIOT", "[[DFOTA]] completion wait end elapsed=%lums banner=%u latch=%u updateApplied=%u mcurst=%d",
+             (unsigned long)(HAL_GetTick() - startTick), (unsigned)bannerSeen,
+             (unsigned)s_bc95DfotaBannerLatch,
+             (unsigned)App_Bc95AtDfotaUpdateApplied(),
+             (int)(APP_MODULE_DFOTA_MCU_RESET_AFTER_UPDATE));
     return APP_TRUE;
 }
 
@@ -13065,15 +13074,24 @@ force_power_off:   /* 라벨 */
     g_appNbiotCarrierContext.powerOffState = APP_NBIOT_POWEROFF_STATE_DONE;
     g_appNbiotCarrierContext.lastPowerOffDoneTick = HAL_GetTick();
     g_appNbiotCarrierContext.lastPowerOffCfun0Status = cfunMinStatus;
+    g_appNbiotCarrierContext.lastStatus = APP_STATUS_OK;
+    APP_LOGN("NBIOT", APP_NBIOT_REPORT_LOG_POWEROFF
+             " done state=%s detachStatus=%d cfun0Status=%d",
+             App_NbiotCarrierPowerOffStateString(g_appNbiotCarrierContext.powerOffState),
+             (int)detachWaitStatus,
+             (int)cfunMinStatus);
+
     /* [DFOTA-MCURST 2026-12-08] 모듈 FOTA 완료 -> MCU 소프트 리셋.
      *  모듈 업그레이드는 모듈 NV 설정(AUTOCONNECT 등)을 기본값으로 되돌리므로,
      *  앱을 다시 부팅해 부팅 시퀀스의 provisioning/steering 을 재적용한다.
-     *  모듈 전원이 차단된 뒤(이 지점)에 수행해 다음 부팅의 PowerOn 이 깨끗하다. */
+     *  이 지점(파워오프 완료 로그 이후)은 모듈 전원이 차단된 뒤라 다음 부팅의 PowerOn 이 깨끗하다.
+     *  'done' 로그가 먼저 찍히므로, 로그에 done 이 보이는데 리셋이 없으면 판정이 FALSE 라는 뜻이다. */
     if (dfotaUpdateApplied == APP_TRUE)
     {
 #if (APP_MODULE_DFOTA_MCU_RESET_AFTER_UPDATE == 1)
-        APP_LOGW("NBIOT", "[[DFOTA]] update applied -> MCU soft reset in 200ms (module NV re-provisioning on next boot)");
-        App_Bc95AtDelayWithFeed(200u);
+        APP_LOGW("NBIOT", "[[DFOTA]] update applied -> MCU soft reset in %ums (NV re-provisioning on next boot)",
+                 (unsigned)APP_MODULE_DFOTA_MCU_RESET_DELAY_MS);
+        App_Bc95AtDelayWithFeed(APP_MODULE_DFOTA_MCU_RESET_DELAY_MS);
         APP_LOGW("NBIOT", "[[DFOTA]] MCU soft reset now (NVIC_SystemReset)");
         __disable_irq();
         NVIC_SystemReset();
@@ -13085,12 +13103,6 @@ force_power_off:   /* 라벨 */
 #endif
     }
 
-    g_appNbiotCarrierContext.lastStatus = APP_STATUS_OK;
-    APP_LOGN("NBIOT", APP_NBIOT_REPORT_LOG_POWEROFF
-             " done state=%s detachStatus=%d cfun0Status=%d",
-             App_NbiotCarrierPowerOffStateString(g_appNbiotCarrierContext.powerOffState),
-             (int)detachWaitStatus,
-             (int)cfunMinStatus);
     return APP_STATUS_OK;
 #endif
 }

@@ -142,6 +142,7 @@ extern "C" {
  *  1 = 수행(기본). 모듈 업그레이드는 모듈 NV 설정(AUTOCONNECT 등)을
  *      기본값으로 되돌리므로, 재부팅해 부팅 시퀀스의 provisioning/steering 을 다시 태운다. */
 #define APP_MODULE_DFOTA_MCU_RESET_AFTER_UPDATE     (1)
+#define APP_MODULE_DFOTA_MCU_RESET_DELAY_MS         (200u)
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
  
 /* flash layout (bootloader + single application) */
