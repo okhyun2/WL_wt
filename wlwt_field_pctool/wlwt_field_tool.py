@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.20.0"
+APP_VERSION = "3.20.1"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -152,6 +152,18 @@ GROUPS: List[Tuple[str, str]] = [
     ("dev",  "장치 설정"),
     ("info", "정보"),
 ]
+# [PLATFORM-ENV 2026-12-09] LGU 플랫폼 등록 서버는 2가지 중 1가지로만 설정한다.
+#   개발기 : lbk.onem2mstp.uplus.co.kr / 5783
+#   상용기 : mef.onem2mstp.uplus.co.kr / 443
+#  화면은 1개 선택 항목이지만, 펌웨어로는 종전과 같이 platform_domain/platform_port
+#  2개 키로 나누어 전송한다(펌웨어 수정 불필요).
+PLATFORM_ENV_DEV_LABEL  = "\uac1c\ubc1c\uae30 (lbk \u00b7 5783)"
+PLATFORM_ENV_PROD_LABEL = "\uc0c1\uc6a9\uae30 (mef \u00b7 443)"
+PLATFORM_ENVS = {
+    PLATFORM_ENV_DEV_LABEL:  ("lbk.onem2mstp.uplus.co.kr", "5783"),
+    PLATFORM_ENV_PROD_LABEL: ("mef.onem2mstp.uplus.co.kr", "443"),
+}
+PLATFORM_WIRE_KEYS = ("platform_domain", "platform_port")
 
 CONFIG_SPECS: List[Tuple[str, str, str, str, str,
                          Optional[int], Optional[int],
@@ -198,11 +210,12 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
      "품질리포트 UDP 대상 (도메인 또는 IPv4) · 비우면 기본값 사용"),
     ("qrep_port",      "품질리포트 포트",     "dev", "int",  "", 1, 65535, None,
      "품질리포트 UDP 포트 · 기본 50000"),
-    # [PLATFORM-CFG 2026-12-04] AT+QLWSERVERIP(플랫폼 등록) 대상. EEPROM 저장.
-    ("platform_domain", "플랫폼 등록 서버",   "dev", "text", "", None, None, None,
-     "플랫폼 등록 대상 (도메인 또는 IPv4) · AT+QLWSERVERIP 에 사용 · 기본 lbk.onem2mstp.uplus.co.kr"),
-    ("platform_port",   "플랫폼 등록 포트",   "dev", "int",  "", 1, 65535, None,
-     "플랫폼 등록 포트 · AT+QLWSERVERIP 에 사용 · 기본 5783"),
+    # [PLATFORM-ENV 2026-12-09] 플랫폼 등록 대상. EEPROM 저장.
+    #  문자열 직접 입력 대신 개발기/상용기 중 1개를 고른다.
+    #  펌웨어로는 종전과 같이 domain/port 2개 키로 나누어 전송한다.
+    ("platform_env",    "플랫폼 등록 서버",   "dev", "combo", "", None, None,
+     [PLATFORM_ENV_DEV_LABEL, PLATFORM_ENV_PROD_LABEL],
+     "개발기 lbk.onem2mstp.uplus.co.kr:5783 / 상용기 mef.onem2mstp.uplus.co.kr:443"),
     ("rsrp_weak",      "약전계 RSRP",         "dev", "int",  "dBm", -140, -40, None,
      "이 값 이하 = 약전계 · 보고 주기를 자동으로 늘림"),
     ("rssi_weak",      "약전계 RSSI",         "dev", "int",  "dBm", -140, -40, None,
@@ -253,10 +266,14 @@ KEY_LABEL = {s[0]: s[1] for s in CONFIG_SPECS}
 KEY_UNIT = {s[0]: s[4] for s in CONFIG_SPECS}
 KEY_CHOICES = {s[0]: s[7] for s in CONFIG_SPECS}
 GROUP_LABEL = dict(GROUPS)
+# [PLATFORM-ENV] 실제 전송 키 2개는 화면에 항목으로 나오지 않지만(선택 1개로 합쳐짐)
+#  적용 확인 대화상자에 이름이 필요하므로 라벨만 따로 둔다.
+KEY_LABEL.setdefault("platform_domain", "플랫폼 서버")
+KEY_LABEL.setdefault("platform_port", "플랫폼 포트")
 # 적용 전 경고를 한 번 더 띄우는 키 (통신 두절 위험)
 RISKY_KEYS = {"server_domain", "mgmt_domain", "qrep_domain",
               "service_port", "mgmt_port", "qrep_port", "serial_no",
-              "platform_domain", "platform_port"}
+              "platform_domain", "platform_port", "platform_env"}
 # 음수 dBm 만 허용하는 키
 NEG_DBM_KEYS = {"rsrp_weak", "rssi_weak", "rsrp_xweak",
                 "pre_abort_rsrp", "pre_abort_rssi"}
@@ -274,6 +291,25 @@ def valid_host(s: str) -> bool:
     return True
 
 
+# [BUZZER-NORM 2026-12-09] 부저 표기 통일.
+#  종전에는 ("on","1","true") 가 아니면 무조건 "off" 로 표시했다. 그래서 펌웨어가
+#  다른 표기(예: Y / enabled / 대문자 혼합 등)를 돌려주면 화면이 "off" 로 뜨고,
+#  손대지 않은 부저까지 off 로 덮어쓸 위험이 있었다.
+#  모르는 표기는 "" 로 두고 표시도 전송도 하지 않는다.
+BUZZER_ON_TOKENS  = ("on", "1", "true", "yes", "y", "enable", "enabled")
+BUZZER_OFF_TOKENS = ("off", "0", "false", "no", "n", "disable", "disabled")
+
+
+def norm_buzzer(raw) -> str:
+    """"on" / "off" / ""(표기 미확인) 로 정규화."""
+    low = str(raw if raw is not None else "").strip().lower()
+    if low in BUZZER_ON_TOKENS:
+        return "on"
+    if low in BUZZER_OFF_TOKENS:
+        return "off"
+    return ""
+
+
 def check_value(key: str, raw: str) -> Tuple[str, str]:
     """(정규화된 값, 오류문구). 오류가 없으면 두 번째 항목이 빈 문자열."""
     spec = SPEC_BY_KEY.get(key)
@@ -289,11 +325,9 @@ def check_value(key: str, raw: str) -> Tuple[str, str]:
         return (val, "") if valid_host(val) else (val, "도메인 또는 IPv4 형식이 아닙니다.")
     if key == "buzzer":
         # 펌웨어는 on/off · 1/0 · true/false 를 모두 받는다. 화면 표기는 on/off 로 통일.
-        low = val.lower()
-        if low in ("on", "1", "true", "yes"):
-            return "on", ""
-        if low in ("off", "0", "false", "no"):
-            return "off", ""
+        nb = norm_buzzer(val)
+        if nb:
+            return nb, ""
         return val, "허용값: on, off"
     if fmt == "combo":
         if val not in (choices or []):
@@ -2443,10 +2477,28 @@ class FieldToolApp(tk.Tk):
             if key in cfg:
                 val = cfg[key]
                 if key == "buzzer":
-                    val = "on" if str(val).strip().lower() in ("on", "1", "true") else "off"
-                var.set(val)
+                    nb = norm_buzzer(val)
+                    if not nb and str(val).strip():
+                        # 표기를 모르면 임의로 off 표시하지 않는다(오적용 방지).
+                        self.log(f"부저 원시값 '{val}' — on/off 로 해석하지 못했습니다. "
+                                 f"바꾸려면 직접 on 또는 off 를 선택하십시오.")
+                    var.set(nb)
+                else:
+                    var.set(val)
             elif spec[3] == "ro":
                 pass                     # 값이 없으면 그대로 "—" 표시 유지
+
+        # [PLATFORM-ENV 2026-12-09] platform_domain/port 실값을 개발기/상용기로 환산.
+        #  두 값이 어느 쪽과도 맞지 않으면 선택을 비워 두고 사용자가 고르게 한다.
+        dom = str(cfg.get("platform_domain", "") or "").strip().lower()
+        prt = str(cfg.get("platform_port", "") or "").strip()
+        env_label = ""
+        for _lab, (_d, _p) in PLATFORM_ENVS.items():
+            if _d.lower() == dom and _p == prt:
+                env_label = _lab
+                break
+        if "platform_env" in self._combo_vars:
+            self._combo_vars["platform_env"].set(env_label)
 
     # ── STEP4 동작 ───────────────────────────────────────
     def _do_apply(self):
@@ -2461,13 +2513,38 @@ class FieldToolApp(tk.Tk):
         for key, var in self._combo_vars.items():
             if SPEC_BY_KEY[key][3] == "ro":
                 continue
+            if key == "platform_env":
+                continue                 # [PLATFORM-ENV] 아래에서 domain/port 2건으로 확장
+            # [UNTOUCHED-SKIP 2026-12-09] 손대지 않은 항목은 검사도 전송도 하지 않는다.
+            #  장치가 일련번호 미주입("") 상태면 예전에는 1~6자리 검사에서 걸려
+            #  무관한 항목(플랫폼 서버 등) 변경까지 통째로 막혔다.
+            old = (self.state_.config.get(key, "") or "").strip()
+            wv = (var.get() or "").strip()
+            if wv == old:
+                continue
+            # [BUZZER-NORM] 부저는 표기가 달라도(on/1/true) 같은 뜻이면 변경 아님.
+            if key == "buzzer" and norm_buzzer(wv) == norm_buzzer(old):
+                continue
             new, err = check_value(key, var.get())
             if err:
                 errors.append(f"· {KEY_LABEL[key]}: {err}")
                 continue
-            old = (self.state_.config.get(key, "") or "").strip()
             if new != old:
                 changed.append((key, old, new))
+
+        # [PLATFORM-ENV 2026-12-09] 선택값을 실제 전송 키 2개로 확장한다.
+        pvar = self._combo_vars.get("platform_env")
+        if pvar is not None:
+            sel = (pvar.get() or "").strip()
+            pair = PLATFORM_ENVS.get(sel)
+            if pair is None:
+                errors.append("· " + KEY_LABEL.get("platform_env", "platform_env")
+                              + ": 개발기 또는 상용기를 선택하십시오.")
+            else:
+                for _wk, _wv in zip(PLATFORM_WIRE_KEYS, pair):
+                    _old = (self.state_.config.get(_wk, "") or "").strip()
+                    if _wv != _old:
+                        changed.append((_wk, _old, _wv))
 
         # 교차 검증: 극약전계는 약전계 이하(더 음수)
         merged = dict(self.state_.config)
