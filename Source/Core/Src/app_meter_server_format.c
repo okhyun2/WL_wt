@@ -246,14 +246,26 @@ static uint32_t App_MeterServerSerialMix32(uint32_t x)
 
 static uint32_t App_MeterServerSerialUid6Digits(void)
 {
-    const volatile uint32_t *p_uid = (const volatile uint32_t *)UID_BASE;
-    uint32_t h;
+    /* [SERIAL-XOR 2026-12-09] UID 96bit 전체 바이트를 XOR 접기해 6자리를 유도한다.
+     *  12B -> 3B 접기(acc[0..2], 24bit) 후 아발란치 1회, 마지막에 %1e6.
+     *  주의: 12B 를 1B 로 접으면 값이 256가지뿐이라 보드 간 충돌이 매우 잦다.
+     *  STM32L0 UID 는 연속 12B 가 아니다(0x00~0x07, 0x14~0x17). */
+    const volatile uint8_t *p_uid = (const volatile uint8_t *)UID_BASE;
+    static const uint8_t kUidOffset[12] = {
+        0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u,
+        0x14u, 0x15u, 0x16u, 0x17u
+    };
+    uint8_t  acc[3] = {0u, 0u, 0u};
+    uint8_t  i;
+    uint32_t v;
+ 
+    for (i = 0u; i < 12u; i++)
+    {
+        acc[i % 3u] ^= p_uid[kUidOffset[i]];
+    }
 
-    h = App_MeterServerSerialMix32(p_uid[0] ^ 0x9E3779B9u);
-    h = App_MeterServerSerialMix32(h ^ p_uid[1]);
-    h = App_MeterServerSerialMix32(h ^ p_uid[2]);
-
-    return h % 1000000u;
+    v = ((uint32_t)acc[0] << 16) | ((uint32_t)acc[1] << 8) | ((uint32_t)acc[2]);
+    return App_MeterServerSerialMix32(v) % 1000000u;
 }
 
 /* 시리얼 6자리를 ASCII 로 읽어 단말기번호 10자리를 조립한다. */
