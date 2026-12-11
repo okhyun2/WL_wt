@@ -3009,7 +3009,7 @@ AppStatus_t App_FsmGetNextQrepDueTime(AppDateTime_t *p_dueTime)
 
 /* [QREP-UNIFY] mgmt due도 QREP과 동일 알고리즘 - 무상태 즉석 계산.
  * 상태 캐시/스프레드/지터/재앵커 억제는 mgmt 스케줄에서 제거된다. */
-static AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime)
+AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime)
 {
     /* [MGMT-FIXED] mgmt도 QREP과 동일 무상태 계산 - 캐시/지터/재앵커 억제 없음 */
     return App_FsmCalcNextDayWindowDue(p_dueTime,
@@ -5358,7 +5358,7 @@ AppStatus_t App_FsmGetNextMeterDueTime(AppDateTime_t *p_dueTime)
                                           p_dueTime);
 }
 
-AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
+AppStatus_t App_FsmGetNextTxDueTimeEx(AppDateTime_t *p_dueTime, AppFsmTxDueBy_t *p_dueBy)
 {
     AppStatus_t serviceStatus;
     AppStatus_t mgmtDueStatus;
@@ -5379,6 +5379,11 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
     uint32_t normalizeCount;
 
     APP_RETURN_IF_FALSE(p_dueTime != NULL, APP_STATUS_INVALID_PARAM);
+
+    if (p_dueBy != NULL)
+    {
+        *p_dueBy = APP_FSM_TX_DUE_BY_NONE;
+    }
 
     serviceStatus = App_FsmTxScheduleEnsureInitialized();
     APP_RETURN_IF_FALSE((serviceStatus == APP_STATUS_OK) || (serviceStatus == APP_STATUS_NOT_INITIALIZED), serviceStatus);
@@ -5453,11 +5458,13 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
         uint8_t haveWinner = APP_FALSE;
         uint32_t winDateKey = 0u;
         uint32_t winMsOfDay = 0u;
+        AppFsmTxDueBy_t winBy = APP_FSM_TX_DUE_BY_NONE;
 
         if (serviceStatus == APP_STATUS_OK)
         {
             winDateKey = g_appFsmTxSchedule.nextDueDateKey;
             winMsOfDay = g_appFsmTxSchedule.nextDueMsOfDay;
+            winBy = APP_FSM_TX_DUE_BY_SERVICE;
             haveWinner = APP_TRUE;
         }
         if (mgmtDueStatus == APP_STATUS_OK)
@@ -5470,6 +5477,7 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
             {
                 winDateKey = mgmtDateKey;
                 winMsOfDay = mgmtMsOfDay;
+                winBy = APP_FSM_TX_DUE_BY_MGMT;
                 haveWinner = APP_TRUE;
             }
         }
@@ -5484,6 +5492,7 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
             {
                 winDateKey = qrepDateKey;
                 winMsOfDay = qrepMsOfDay;
+                winBy = APP_FSM_TX_DUE_BY_QREP;
                 haveWinner = APP_TRUE;
             }
         }
@@ -5492,8 +5501,33 @@ AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
         {
             return APP_STATUS_NOT_INITIALIZED;
         }
+        if (p_dueBy != NULL)
+        {
+            *p_dueBy = winBy;
+        }
         return App_FsmScheduleComposeDateTime(winDateKey, winMsOfDay, p_dueTime);
     }
+}
+
+/* [TX-BY] 종전 호출부 호환용 래퍼(승자 불필요). */
+AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime)
+{
+    return App_FsmGetNextTxDueTimeEx(p_dueTime, NULL);
+}
+
+/* [TX-BY] service(캐시) 후보만 조회한다. App_FsmGetNextTxDueTimeEx 가 stale
+ * due 정규화를 마친 뒤에 호출해야 최신 값이다. 부작용 없음. */
+AppStatus_t App_FsmGetNextServiceDueTime(AppDateTime_t *p_dueTime)
+{
+    APP_RETURN_IF_FALSE(p_dueTime != NULL, APP_STATUS_INVALID_PARAM);
+
+    if (g_appFsmTxSchedule.nextDueDateKey == 0u)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+    return App_FsmScheduleComposeDateTime(g_appFsmTxSchedule.nextDueDateKey,
+                                          g_appFsmTxSchedule.nextDueMsOfDay,
+                                          p_dueTime);
 }
 
 void App_FsmInvalidateRtcSchedules(void)

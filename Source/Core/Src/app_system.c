@@ -510,6 +510,96 @@ static AppStatus_t App_SystemRtcConfigureWakeupTimerSeconds(uint32_t wakeupSecon
 
 static uint8_t s_deviceOffsetApplied = APP_FALSE;
 
+/* [WUT-EWDT 2026-12-11] 외부 워치독(TPL5010, REXT=150k) tIP≈5400s.
+ * MCU 가 DONE(PB5) 을 먹여야 카운트가 리셋되고 WAKE 핀은 미연결이므로,
+ * STOP 이 tIP 를 넘기면 무조건 NRST 리셋이다. 종전에는 알람(A/B)이 하나라도
+ * 무장되면 주기 WUT 를 껐기 때문에, 검침/보고 주기를 2h 이상으로 설정하면
+ * 90분마다 리셋이 발생했다. 이제 알람 간격이 길면 주기 WUT 를 함께 무장한다.
+ *  - APP_WUT_EWDT_TIP_SEC   : TPL5010 tIP (하드웨어 고정, REXT 150k)
+ *  - APP_WUT_EWDT_GUARD_SEC : 다음 알람이 이보다 늦으면 WUT 무장(여유 15분)
+ *  - APP_WUT_EWDT_ALWAYS_ARM: APP_TRUE 면 알람 유무와 무관하게 항상 무장 */
+#define APP_WUT_EWDT_TIP_SEC        (5400u)
+#define APP_WUT_EWDT_GUARD_SEC      (4500u)
+#define APP_WUT_EWDT_ALWAYS_ARM     (APP_FALSE)
+
+/* [WUT-EWDT] StopEnter 에서 계산한 계획. 로그와 실제 무장이 같은 값을 쓰도록 보관한다. */
+static uint8_t  s_appWutPlanValid   = APP_FALSE;
+static uint8_t  s_appWutPlanOffset  = APP_FALSE;
+static uint32_t s_appWutPlanSeconds = 0u;
+/* [TX-BY] StopEnter 에서 산출한 전송 주체/첫 wake 주체(아래 SleepSchedule 줄이 재사용). */
+static const char *s_appTxByName  = "n/a";
+static const char *s_appFirstWake = "n/a";
+
+/* [WUT-EWDT] 주기 WUT 초를 "계산만" 한다(무장 없음).
+ * App_SystemRtcConfigureWakeupTimer 와 동일한 식을 쓴다(장치 고정 오프셋 최초 1회 +
+ * 이후 매번 지터). 슬립 경로는 로그를 무장보다 먼저 찍으므로 분리가 필요하다. */
+static uint32_t App_SystemRtcWakeupTimerPlanSeconds(uint8_t *p_offsetConsumed)
+{
+    uint32_t wakeupSeconds;
+    uint32_t deviceHash;
+    uint32_t jitterSeconds;
+
+    if (p_offsetConsumed != NULL)
+    {
+        *p_offsetConsumed = APP_FALSE;
+    }
+
+#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
+    wakeupSeconds = (APP_EPC_TEST3_SELFDIAG_PERIOD_SEC * 1000u + 999u) / 1000u;
+    return (wakeupSeconds == 0u) ? 1u : wakeupSeconds;
+#else
+    wakeupSeconds = (APP_RTC_WAKEUP_PERIOD_MS + 999u) / 1000u;
+    if (wakeupSeconds == 0u)
+    {
+        wakeupSeconds = 1u;
+    }
+
+    deviceHash = App_ClockGetDeviceUidHash();
+    jitterSeconds = (deviceHash ^ HAL_GetTick() ^ (RTC->SSR)) %
+                    (APP_NBIOT_XMIT_JITTER_MAX_SEC + 1u);
+    wakeupSeconds += jitterSeconds;
+
+    if (s_deviceOffsetApplied == APP_FALSE)
+    {
+        wakeupSeconds += deviceHash % (APP_NBIOT_XMIT_OFFSET_MAX_SEC + 1u);
+        if (p_offsetConsumed != NULL)
+        {
+            *p_offsetConsumed = APP_TRUE;
+        }
+    }
+    return wakeupSeconds;
+#endif
+}
+
+/* [WUT-EWDT] 계획한 초로 그대로 무장하고, 1회성 장치 오프셋 소모를 확정한다. */
+static AppStatus_t App_SystemRtcArmWakeupTimerPlanned(uint32_t plannedSeconds,
+                                                     uint8_t offsetConsumed,
+                                                     uint32_t *pWakeupSeconds)
+{
+    if (offsetConsumed == APP_TRUE)
+    {
+        s_deviceOffsetApplied = APP_TRUE;
+    }
+    return App_SystemRtcConfigureWakeupTimerSeconds(plannedSeconds, pWakeupSeconds);
+}
+
+/* [TX-BY] due 시각을 "YYYY-MM-DD HH:MM:SS" 로 포맷한다. 미확정이면 "n/a". */
+static const char *App_SystemFormatDueStr(const AppDateTime_t *p_due,
+                                         uint8_t ok,
+                                         char *p_buf,
+                                         uint32_t bufLen)
+{
+    if ((p_due == NULL) || (p_buf == NULL) || (bufLen == 0u) || (ok != APP_TRUE))
+    {
+        return "n/a";
+    }
+    (void)snprintf(p_buf, (size_t)bufLen, "%04lu-%02lu-%02lu %02lu:%02lu:%02lu",
+                   (unsigned long)p_due->year, (unsigned long)p_due->month,
+                   (unsigned long)p_due->day, (unsigned long)p_due->hour,
+                   (unsigned long)p_due->minute, (unsigned long)p_due->second);
+    return p_buf;
+}
+
 static AppStatus_t App_SystemRtcConfigureWakeupTimer(uint32_t *pWakeupSeconds)
 {
     uint32_t wakeupSeconds;
@@ -1452,8 +1542,17 @@ static AppStatus_t App_SystemEnterStopMode(void)
     {
         AppDateTime_t meterDue;
         AppDateTime_t txDue;
+        AppDateTime_t svcDue;
+        AppDateTime_t mgmtDue;
+        AppDateTime_t qrepDue;
+        AppFsmTxDueBy_t txBy = APP_FSM_TX_DUE_BY_NONE;
+        uint8_t svcOk;
+        uint8_t mgmtOk;
+        uint8_t qrepOk;
         uint8_t meterOk = (App_FsmGetNextMeterDueTime(&meterDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
-        uint8_t txOk = (App_FsmGetNextTxDueTime(&txDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+        /* [TX-BY] 다음 전송 due + 주체. 이 함수는 stale due 정규화로 상태를
+         * 바꾸므로 슬립 1회당 반드시 1번만 호출한다. */
+        uint8_t txOk = (App_FsmGetNextTxDueTimeEx(&txDue, &txBy) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
         const char *meterState;
         const char *txState;
 
@@ -1504,14 +1603,109 @@ static AppStatus_t App_SystemEnterStopMode(void)
             }
         }
 
-        APP_LOGN("LP",
-                 "[[StopEnter]] next wake: meter(A)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | tx(B)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu",
-                 meterState,
-                 (unsigned long)meterDue.year, (unsigned long)meterDue.month, (unsigned long)meterDue.day,
-                 (unsigned long)meterDue.hour, (unsigned long)meterDue.minute, (unsigned long)meterDue.second,
-                 txState,
-                 (unsigned long)txDue.year, (unsigned long)txDue.month, (unsigned long)txDue.day,
-                 (unsigned long)txDue.hour, (unsigned long)txDue.minute, (unsigned long)txDue.second);
+        /* [TX-BY] 승자 라벨과 후보 3종을 함께 남긴다. 정규화는 위 Ex 호출이 이미
+         * 수행했으므로 아래 개별 조회는 순수 조회다(부작용 없음). */
+        switch (txBy)
+        {
+        case APP_FSM_TX_DUE_BY_SERVICE: s_appTxByName = "svc";  break;
+        case APP_FSM_TX_DUE_BY_MGMT:    s_appTxByName = "mgmt"; break;
+        case APP_FSM_TX_DUE_BY_QREP:    s_appTxByName = "qrep"; break;
+        default:                        s_appTxByName = "n/a";  break;
+        }
+        svcOk  = (App_FsmGetNextServiceDueTime(&svcDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+        mgmtOk = (App_FsmGetNextMgmtDueTime(&mgmtDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+        qrepOk = (App_FsmGetNextQrepDueTime(&qrepDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+
+        /* [WUT-EWDT] 주기 WUT 필요 여부와 첫 wake 주체를 계산한다.
+         * 알람이 tIP 여유(GUARD) 안에서 커버하면 WUT 생략, 아니면 무장한다.
+         * 계획값은 아래 SleepSchedule 줄과 [[WUT]] keepalive armed 줄에서 대조된다. */
+        {
+            AppDateTime_t nowX;
+            uint32_t nowXSec = 0u;
+            uint32_t aSecX = 0u;
+            uint32_t bSecX = 0u;
+            uint32_t nextRel = 0xFFFFFFFFu;
+            uint32_t minRel = 0xFFFFFFFFu;
+            uint8_t aCand = APP_FALSE;
+            uint8_t bCand = APP_FALSE;
+            uint8_t nowOk = APP_FALSE;
+
+            if ((RTC_GetTime(&nowX) == APP_STATUS_OK) &&
+                (App_SystemDateTimeToScalar(&nowX, &nowXSec) == APP_TRUE))
+            {
+                nowOk = APP_TRUE;
+            }
+
+            if ((nowOk == APP_TRUE) && (meterState[0] == 's') &&
+                (App_SystemDateTimeToScalar(&meterDue, &aSecX) == APP_TRUE) && (aSecX > nowXSec))
+            {
+                aCand = APP_TRUE;
+                nextRel = aSecX - nowXSec;
+            }
+            if ((nowOk == APP_TRUE) &&
+                ((txState[0] == 's') || (txState[0] == 'h')) &&
+                (App_SystemDateTimeToScalar(&txDue, &bSecX) == APP_TRUE) && (bSecX > nowXSec))
+            {
+                bCand = APP_TRUE;
+                if ((bSecX - nowXSec) < nextRel)
+                {
+                    nextRel = bSecX - nowXSec;
+                }
+            }
+
+            if ((nowOk != APP_TRUE) || (nextRel == 0xFFFFFFFFu) ||
+                (nextRel > APP_WUT_EWDT_GUARD_SEC) || (APP_WUT_EWDT_ALWAYS_ARM == APP_TRUE))
+            {
+                s_appWutPlanSeconds = App_SystemRtcWakeupTimerPlanSeconds(&s_appWutPlanOffset);
+                s_appWutPlanValid   = APP_TRUE;
+            }
+            else
+            {
+                s_appWutPlanSeconds = 0u;
+                s_appWutPlanValid   = APP_FALSE;
+            }
+
+            s_appFirstWake = "n/a";
+            if (aCand == APP_TRUE)
+            {
+                minRel = aSecX - nowXSec;
+                s_appFirstWake = "A";
+            }
+            if ((bCand == APP_TRUE) && ((bSecX - nowXSec) < minRel))
+            {
+                minRel = bSecX - nowXSec;
+                s_appFirstWake = "B";
+            }
+            if ((s_appWutPlanValid == APP_TRUE) && (s_appWutPlanSeconds < minRel))
+            {
+                s_appFirstWake = "wut";
+            }
+        }
+
+        {
+            char svcBuf[24];
+            char mgmtBuf[24];
+            char qrepBuf[24];
+            char wutBuf[24];
+
+            (void)snprintf(wutBuf, sizeof(wutBuf), "+%lus",
+                           (unsigned long)s_appWutPlanSeconds);
+
+            APP_LOGN("LP",
+                     "[[StopEnter]] next wake: meter(A)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | tx(B)=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | txby=%s | cand svc=%s mgmt=%s qrep=%s | wut=%s first=%s",
+                     meterState,
+                     (unsigned long)meterDue.year, (unsigned long)meterDue.month, (unsigned long)meterDue.day,
+                     (unsigned long)meterDue.hour, (unsigned long)meterDue.minute, (unsigned long)meterDue.second,
+                     txState,
+                     (unsigned long)txDue.year, (unsigned long)txDue.month, (unsigned long)txDue.day,
+                     (unsigned long)txDue.hour, (unsigned long)txDue.minute, (unsigned long)txDue.second,
+                     s_appTxByName,
+                     App_SystemFormatDueStr(&svcDue, svcOk, svcBuf, (uint32_t)sizeof(svcBuf)),
+                     App_SystemFormatDueStr(&mgmtDue, mgmtOk, mgmtBuf, (uint32_t)sizeof(mgmtBuf)),
+                     App_SystemFormatDueStr(&qrepDue, qrepOk, qrepBuf, (uint32_t)sizeof(qrepBuf)),
+                     (s_appWutPlanValid == APP_TRUE) ? wutBuf : "off",
+                     s_appFirstWake);
+        }
     }
 
     g_appSystemContext.stopCandidateCount++;
@@ -1657,7 +1851,14 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 bValid = App_SystemDateTimeToScalar(&alarmBDue, &bSec);
                 (void)App_SystemDateTimeToScalar(&now, &nowSec);
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s)",
+                /* [WUT-EWDT] 실제 무장될 주기 WUT 도 함께 남긴다. 계획값과 동일한
+                 * 초를 아래 [[WUT]] keepalive armed 줄에서 그대로 무장한다. */
+                char wutSleepBuf[24];
+
+                (void)snprintf(wutSleepBuf, sizeof(wutSleepBuf), "+%lus",
+                               (unsigned long)s_appWutPlanSeconds);
+
+                APP_LOGN("RTC", "[[SleepSchedule]] now=%04u-%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%04u-%02u-%02u %02u:%02u:%02u (+%s, %s) | WUT(ewdt)=%s | txby=%s | first=%s",
                          (unsigned)now.year, (unsigned)now.month, (unsigned)now.day,
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
                          (unsigned)alarmADue.year, (unsigned)alarmADue.month, (unsigned)alarmADue.day,
@@ -1667,7 +1868,10 @@ static AppStatus_t App_SystemEnterStopMode(void)
                          (unsigned)alarmBDue.year, (unsigned)alarmBDue.month, (unsigned)alarmBDue.day,
                          (unsigned)alarmBDue.hour, (unsigned)alarmBDue.minute, (unsigned)alarmBDue.second,
                          App_SystemFormatWakeDelta(bValid, bSec, nowSec),
-                         (alarmBConfigured == APP_TRUE) ? "armed" : "not-armed");
+                         (alarmBConfigured == APP_TRUE) ? "armed" : "not-armed",
+                         (s_appWutPlanValid == APP_TRUE) ? wutSleepBuf : "off",
+                         s_appTxByName,
+                         s_appFirstWake);
             }
         }
 
@@ -1720,7 +1924,33 @@ static AppStatus_t App_SystemEnterStopMode(void)
             allowPeriodicFallback = APP_TRUE;
         }
 
-        if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
+        if ((forcedShortConfigured != APP_TRUE) && (s_appWutPlanValid == APP_TRUE))
+        {
+            /* [WUT-EWDT 2026-12-11] StopEnter 계획대로 주기 WUT 를 무장한다.
+             * 알람이 함께 무장돼 있어도 유지한다 - 외부 워치독(TPL5010) DONE 피드용이며,
+             * WUT wake 는 알람을 소비하지 않으므로(hasAlarmA/B 만 검사) 전송 due 는 불변이다. */
+            status = App_SystemRtcArmWakeupTimerPlanned(s_appWutPlanSeconds,
+                                                       s_appWutPlanOffset,
+                                                       &wakeupSeconds);
+            s_appWutPlanValid = APP_FALSE;
+            if (status == APP_STATUS_OK)
+            {
+                long marginSec = (long)APP_WUT_EWDT_TIP_SEC - (long)wakeupSeconds;
+
+                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (TPL5010 tIP~%us, margin %lds, alarms A=%u B=%u)%s",
+                         (unsigned long)wakeupSeconds,
+                         (unsigned)APP_WUT_EWDT_TIP_SEC,
+                         marginSec,
+                         (unsigned int)alarmAConfigured,
+                         (unsigned int)alarmBConfigured,
+                         (marginSec <= 0L) ? " ** DANGER: tIP exceeded **" : "");
+            }
+            else
+            {
+                APP_LOGW("RTC", "[[WUT]] keepalive arm fail st=%ld -> alarms only", (long)status);
+            }
+        }
+        else if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
             (forcedShortConfigured != APP_TRUE))
         {
             App_SystemRtcDisableWakeupTimer();

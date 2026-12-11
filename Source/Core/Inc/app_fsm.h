@@ -88,6 +88,26 @@ AppStatus_t App_FsmQueueStateBack(uint8_t nextState, uint32_t eventParam, uint32
 AppStatus_t App_FsmRequestResetBoot(void);
 AppStatus_t App_FsmGetNextMeterDueTime(AppDateTime_t *p_dueTime);
 AppStatus_t App_FsmGetNextTxDueTime(AppDateTime_t *p_dueTime);
+
+/* [TX-BY 2026-12-11] App_FsmGetNextTxDueTime 은 service/mgmt/qrep 3후보의
+ * 최소값만 돌려주고 "누가 이겼는지" 를 버린다. 슬립 로그에서 tx(B) 시각의
+ * 주체를 남기려면 승자까지 받는 Ex 판을 쓴다. 동률(같은 초)일 때는 비교가
+ * <= 이므로 qrep > mgmt > service 순으로 이긴다. */
+typedef enum
+{
+    APP_FSM_TX_DUE_BY_NONE = 0,
+    APP_FSM_TX_DUE_BY_SERVICE,
+    APP_FSM_TX_DUE_BY_MGMT,
+    APP_FSM_TX_DUE_BY_QREP
+} AppFsmTxDueBy_t;
+
+AppStatus_t App_FsmGetNextTxDueTimeEx(AppDateTime_t *p_dueTime, AppFsmTxDueBy_t *p_dueBy);
+/* [TX-BY] 진단용 개별 조회. 셋 다 부작용 없는 조회 전용이며, 정규화는
+ * App_FsmGetNextTxDueTimeEx 가 담당한다(먼저 호출할 것). */
+AppStatus_t App_FsmGetNextServiceDueTime(AppDateTime_t *p_dueTime);
+AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime);
+AppStatus_t App_FsmGetNextQrepDueTime(AppDateTime_t *p_dueTime);
+
 void App_FsmInvalidateRtcSchedules(void);
 const AppFsmContext_t *App_FsmGetContext(void);
 const AppFsmSummary_t *App_FsmGetSummary(void);
