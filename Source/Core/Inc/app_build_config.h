@@ -120,7 +120,7 @@ extern "C" {
  *                          스텁을 보게 되며, AT+QLWFOTAIND=0 으로 URC 보고도 끈다.
  *   APP_TRUE  (= 1)      : 기존 DFOTA 대응 로직 전체를 포함한다.
  *  ※ 장치(앱) FOTA 는 위 APP_SUPPORT_FOTA 마스터 스위치로 별도 제어한다. */
-#define APP_SUPPORT_DFOTA                           (1)
+#define APP_SUPPORT_DFOTA                           (0)
 
 #if (APP_SUPPORT_DFOTA == 1)
 #define APP_MODULE_DFOTA_URC_ENABLE                 (APP_TRUE)

@@ -515,17 +515,39 @@ static uint8_t s_deviceOffsetApplied = APP_FALSE;
  * STOP 이 tIP 를 넘기면 무조건 NRST 리셋이다. 종전에는 알람(A/B)이 하나라도
  * 무장되면 주기 WUT 를 껐기 때문에, 검침/보고 주기를 2h 이상으로 설정하면
  * 90분마다 리셋이 발생했다. 이제 알람 간격이 길면 주기 WUT 를 함께 무장한다.
- *  - APP_WUT_EWDT_TIP_SEC   : TPL5010 tIP (하드웨어 고정, REXT 150k)
- *  - APP_WUT_EWDT_GUARD_SEC : 다음 알람이 이보다 늦으면 WUT 무장(여유 15분)
+ *  - APP_WUT_EWDT_TIP_SEC   : TPL5010 tIP (하드웨어 고정, REXT 150k -> ~5400s)
+ *  - APP_WUT_EWDT_MARGIN_SEC: tIP 대비 소프트웨어 안전 여유
+ *  - APP_WUT_EWDT_WUT_SEC   : 실제 무장하는 주기 WUT 초 (= tIP - 여유)
+ *  - APP_WUT_EWDT_GUARD_SEC : 다음 알람이 이보다 늦으면 WUT 무장. WUT_SEC 와 같은
+ *      값이므로 "WUT 가 알람보다 먼저 깨어나는 경우에만" 무장된다(불필요 무장 제거).
  *  - APP_WUT_EWDT_ALWAYS_ARM: APP_TRUE 면 알람 유무와 무관하게 항상 무장 */
 #define APP_WUT_EWDT_TIP_SEC        (5400u)
-#define APP_WUT_EWDT_GUARD_SEC      (4500u)
+#define APP_WUT_EWDT_MARGIN_SEC     (900u)
+#define APP_WUT_EWDT_WUT_SEC        (APP_WUT_EWDT_TIP_SEC - APP_WUT_EWDT_MARGIN_SEC)
+#define APP_WUT_EWDT_GUARD_SEC      (APP_WUT_EWDT_WUT_SEC)
 #define APP_WUT_EWDT_ALWAYS_ARM     (APP_FALSE)
+
+/* [WUT-EWDT 2026-12-14] 컴파일 타임 안전 검사.
+ * WUT 1회 + 지터 + 장치 고정 오프셋이 tIP 에 닿으면 매 슬립 NRST 리셋이다.
+ * TPL5010(SNAS651A) tIP 오차: 설정 정확도 ±0.6%(REXT 정밀도 제외) + 오실레이터
+ * ±0.5%, REXT 1% 사용 시 구간 오차 약 -2.2%%/+2.2%% (데이터시트 8.5.5 예시).
+ * -> 최악 tIP ~= 5400 * 0.973 ~= 5254s. WUT_MAX 4570s 는 여유 684s(13%%) 이다. */
+#define APP_WUT_EWDT_WUT_MAX_SEC    (APP_WUT_EWDT_WUT_SEC + \
+                                     APP_NBIOT_XMIT_JITTER_MAX_SEC + \
+                                     APP_NBIOT_XMIT_OFFSET_MAX_SEC)
+#if (APP_WUT_EWDT_WUT_SEC == 0u)
+#error "APP_WUT_EWDT_WUT_SEC must be greater than zero"
+#endif
+#if (APP_WUT_EWDT_WUT_MAX_SEC >= APP_WUT_EWDT_TIP_SEC)
+#error "WUT + jitter + offset >= TPL5010 tIP : EWDT reset risk"
+#endif
 
 /* [WUT-EWDT] StopEnter 에서 계산한 계획. 로그와 실제 무장이 같은 값을 쓰도록 보관한다. */
 static uint8_t  s_appWutPlanValid   = APP_FALSE;
 static uint8_t  s_appWutPlanOffset  = APP_FALSE;
 static uint32_t s_appWutPlanSeconds = 0u;
+/* [WUT-EWDT 2026-12-14] 계획 초가 tIP 안전 상한으로 잘렸는지(로그/진단용). */
+static uint8_t  s_appWutPlanCapped  = APP_FALSE;
 /* [TX-BY] StopEnter 에서 산출한 전송 주체/첫 wake 주체(아래 SleepSchedule 줄이 재사용). */
 static const char *s_appTxByName  = "n/a";
 static const char *s_appFirstWake = "n/a";
@@ -539,6 +561,8 @@ static uint32_t App_SystemRtcWakeupTimerPlanSeconds(uint8_t *p_offsetConsumed)
     uint32_t deviceHash;
     uint32_t jitterSeconds;
 
+    s_appWutPlanCapped = APP_FALSE;
+
     if (p_offsetConsumed != NULL)
     {
         *p_offsetConsumed = APP_FALSE;
@@ -546,7 +570,10 @@ static uint32_t App_SystemRtcWakeupTimerPlanSeconds(uint8_t *p_offsetConsumed)
 
 #if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
     wakeupSeconds = (APP_EPC_TEST3_SELFDIAG_PERIOD_SEC * 1000u + 999u) / 1000u;
-    return (wakeupSeconds == 0u) ? 1u : wakeupSeconds;
+    if (wakeupSeconds == 0u)
+    {
+        wakeupSeconds = 1u;
+    }
 #else
     wakeupSeconds = (APP_RTC_WAKEUP_PERIOD_MS + 999u) / 1000u;
     if (wakeupSeconds == 0u)
@@ -567,8 +594,18 @@ static uint32_t App_SystemRtcWakeupTimerPlanSeconds(uint8_t *p_offsetConsumed)
             *p_offsetConsumed = APP_TRUE;
         }
     }
-    return wakeupSeconds;
 #endif
+
+    /* [WUT-EWDT 2026-12-14] tIP 안전 상한 클램프.
+     * APP_RTC_WAKEUP_PERIOD_MS 를 APP_WUT_EWDT_WUT_SEC 보다 크게 잡은 설정(주기
+     * fallback 경로 포함)이 그대로 무장되면 매 슬립이 EWDT 리셋이 된다. 계산 경로와
+     * 무관하게 여기서 한 번 더 자른다. */
+    if (wakeupSeconds > APP_WUT_EWDT_WUT_SEC)
+    {
+        wakeupSeconds = APP_WUT_EWDT_WUT_SEC;
+        s_appWutPlanCapped = APP_TRUE;
+    }
+    return wakeupSeconds;
 }
 
 /* [WUT-EWDT] 계획한 초로 그대로 무장하고, 1회성 장치 오프셋 소모를 확정한다. */
@@ -1942,12 +1979,16 @@ static AppStatus_t App_SystemEnterStopMode(void)
             {
                 long marginSec = (long)APP_WUT_EWDT_TIP_SEC - (long)wakeupSeconds;
 
-                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (TPL5010 tIP~%us, margin %lds, alarms A=%u B=%u)%s",
+                /* [WUT-EWDT 2026-12-14] cfg = 설정 상한, tIP = 하드웨어 한계,
+                 * capped = 계산값이 상한을 넘어 잘렸다는 뜻(주기 설정이 tIP 근접). */
+                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (cfg %lus, tIP~%us, margin %lds, A=%u B=%u)%s%s",
                          (unsigned long)wakeupSeconds,
+                         (unsigned long)APP_WUT_EWDT_WUT_SEC,
                          (unsigned)APP_WUT_EWDT_TIP_SEC,
                          marginSec,
                          (unsigned int)alarmAConfigured,
                          (unsigned int)alarmBConfigured,
+                         (s_appWutPlanCapped == APP_TRUE) ? " ** capped **" : "",
                          (marginSec <= 0L) ? " ** DANGER: tIP exceeded **" : "");
             }
             else
@@ -1977,6 +2018,13 @@ static AppStatus_t App_SystemEnterStopMode(void)
         else if (allowPeriodicFallback == APP_TRUE)
         {
             APP_LOGD("LP", "RTCConfigureWakeupTimer fallback (test/debug/recovery only)");
+            /* [WUT-EWDT 2026-12-14] fallback 은 App_SystemRtcConfigureWakeupTimer 가 자체
+             * 식으로 초를 계산해 plan 클램프를 거치지 않는다. 여기서 한 번 더 자른다. */
+            if (wakeupSeconds > APP_WUT_EWDT_WUT_SEC)
+            {
+                wakeupSeconds = APP_WUT_EWDT_WUT_SEC;
+                s_appWutPlanCapped = APP_TRUE;
+            }
             status = App_SystemRtcConfigureWakeupTimer(&wakeupSeconds);
             if (status != APP_STATUS_OK)
             {
