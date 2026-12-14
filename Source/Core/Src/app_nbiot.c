@@ -7418,9 +7418,39 @@ static void App_Bc95AtDfotaListenWindow(void)
 }
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
 
+/* [FOTA-TWOSTAGE 2026-12-14 rev2] 부팅 1단(모듈 FOTA 차단) 단일 송신 지점.
+ *
+ * 왜 함수로 뺐는가: 종전에는 AT+QLWFOTAIND 를 kBootCfgSeq 표 안에서 1회,
+ * BKP 조기반환 분기에서 또 1회 송신했다(0172 E6). 같은 명령이 두 곳에 있으면
+ * 매크로/순서를 바꿀 때 한쪽만 고쳐지는 드리프트가 생긴다. 또 BKP 분기는 이
+ * 함수 맨 앞이라 "앞선 호출자가 모뎀을 ready 로 만들어 놨다" 는 암묵적 가정에
+ * 의존했다(ready 가 아니면 송신이 조용히 실패한다). 두 문제를 함께 없앤다.
+ *
+ * - BESTEFFORT: 모뎀이 거부하거나 ready 가 아니어도 부팅 흐름은 계속한다.
+ *   (실패는 로그로 남겨 "차단 안 걸린 상태" 를 조용히 넘기지 않는다) */
+static void App_Bc95AtApplyDfotaBootBlock(const char *p_tag)
+{
+    const char *tag = (p_tag != NULL) ? p_tag : "[[BootTrack]]";
+
+    if (App_Bc95AtWaitUntilReady(APP_BC95_BOOT_WAIT_BANNER_MS) != APP_STATUS_OK)
+    {
+        APP_LOGW("NBIOT", "[[DFOTA]] boot block SKIPPED: modem not ready (%s)", tag);
+        return;
+    }
+
+    (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWFOTAIND_BOOT,
+                                        APP_BC95_AT_RX_TIMEOUT_MS,
+                                        APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL, tag);
+    App_Bc95AtLogModuleDfotaSupport(1L);
+}
+
 static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
 {
     AppStatus_t status;
+
+    /* [FOTA-TWOSTAGE rev2] 모든 부팅 경로 공통 - BKP 신뢰/BKP 클리어 모두 적용된다.
+     * 종전 kBootCfgSeq 안에 있던 스텝을 여기로 올려 조기반환과 무관하게 실행한다. */
+    App_Bc95AtApplyDfotaBootBlock("[[BootTrack]]");
 
     /* [NCONFIG-QUERY-SKIP] BKP 캐시가 유효하면 255B NCONFIG? 쿼리를 생략한다.
      *  - state=FALSE(스티어링 완료): 부팅 sync 목적(AUTOCONNECT=FALSE)이 이미
@@ -7439,23 +7469,17 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
             g_appBc95NconfigSyncSetCount = 0u;
             /* 이 시퀀스의 나머지(NCONFIG sync + NRB)는 생략하고 종료:
              * QGMR/QREGSWT=2 등 선행 시퀀스는 이미 위에서 수행됨.
-             * [FOTA-TWOSTAGE 2026-12-14] 단 QLWFOTAIND 는 kBootCfgSeq 안에만
-             * 있었으므로 이 경로에서는 한 번도 송신되지 않았다. 부팅 1단(차단)은
-             * 모든 부팅 경로에서 보장되어야 하므로 여기서 직접 송신한다.
-             * 모듈은 이미 banner 응답 상태이며, 실패해도 부팅은 계속한다. */
-            (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWFOTAIND_BOOT,
-                                                APP_BC95_AT_RX_TIMEOUT_MS,
-                                                APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL,
-                                                "[[BootTrack]]");
-            App_Bc95AtLogModuleDfotaSupport(1L);
+             * [FOTA-TWOSTAGE rev2] QLWFOTAIND 는 이 함수 진입부의
+             * App_Bc95AtApplyDfotaBootBlock() 이 이미 처리했다(중복 송신 없음). */
             return APP_STATUS_OK;
         }
     }
 
     static const AppBc95SeqStep_t kBootCfgSeq[] =
     {
+        /* [FOTA-TWOSTAGE rev2] QLWFOTAIND 스텝은 함수 진입부 공통 블록으로 이동.
+         * 이 표는 NCONFIG 동기화 전 선행 AT 만 담는다. */
         { APP_BC95_SEQ_STEP_BESTEFFORT_QUERY, APP_BC95_AT_CMD_QGMR_QUERY,                APP_BC95_AT_RX_TIMEOUT_MS, "AT+QGMR" },
-        { APP_BC95_SEQ_STEP_BESTEFFORT_OK,    APP_BC95_AT_CMD_QLWFOTAIND_BOOT,        APP_BC95_AT_RX_TIMEOUT_MS, APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL },
         { APP_BC95_SEQ_STEP_REQUIRED_OK,      APP_BC95_AT_CMD_QREGSWT_SET_2,             APP_BC95_AT_RX_TIMEOUT_MS, "AT+QREGSWT=2" },
         /* NVM debug */
         /*
@@ -7472,9 +7496,8 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
                                    "[[BootTrack]]");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
-    /* [MOD-DFOTA 2026-11-25] 설정 직후 실제 적용값을 확인해 부팅 로그에 남긴다
-     * [FOTA-TWOSTAGE] 부팅 1단의 기대값은 항상 1(controlled = 차단)이다. */
-    App_Bc95AtLogModuleDfotaSupport(1L);
+    /* [FOTA-TWOSTAGE rev2] 실제 적용값 조회는 진입부 공통 블록에서 이미 수행했다
+     * (여기서 또 조회하면 AT 왕복 1회를 중복 지불한다). */
 
     status = App_Bc95AtNconfigSyncIfNeeded(
                  "AUTOCONNECT", "FALSE",

@@ -307,6 +307,34 @@ AppStatus_t App_MeterStoragePush(const AppMeterStorageRecord_t *p_record)
 
     APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
 
+#if (APP_METER_STORAGE_REQUIRE_TIME_VALID != 0)
+    /* [MSTOR-TIMEVALID 2026-12-14] 시각이 확정되지 않은 레코드는 저장하지 않는다.
+     * 배경: 부팅 1차 실측([[MeterProbeFront]])이 망 동기(TimeSync) 이전에 실행되므로
+     * eRTC 가 DEFAULT(2026-01-01) 인 상태에서 저장이 일어난다. flags 에 TIME_VALID 가
+     * 없어 서버에서 걸러지더라도 기기 이력에는 2026-01-01 데이터가 누적된다.
+     * 실측값 자체는 버리지 않는다 - 전송 경로가 App_MeterRestampRecord() 로 시각을
+     * 재기록한 뒤 보내므로 서버 수신 데이터는 정상이다. */
+    if ((p_record->flags & APP_METER_STORAGE_FLAG_TIME_VALID) == 0u)
+    {
+#if (APP_METER_STORAGE_TIMEVALID_EXEMPT_READ_FAILED != 0)
+        if ((p_record->flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+        {
+            APP_LOGW("MSTOR", "store read-failed record WITHOUT TIME_VALID (exempt on)");
+        }
+        else
+#endif
+        {
+            APP_LOGW("MSTOR", "skip store: no TIME_VALID src=%u meterType=%u ts=%02u/%02u/%02u %02u:%02u:%02u flags=0x%02X",
+                     (unsigned int)p_record->srcType,
+                     (unsigned int)p_record->meterType,
+                     (unsigned int)p_record->ts[0], (unsigned int)p_record->ts[1], (unsigned int)p_record->ts[2],
+                     (unsigned int)p_record->ts[3], (unsigned int)p_record->ts[4], (unsigned int)p_record->ts[5],
+                     (unsigned int)p_record->flags);
+            return APP_STATUS_OK;
+        }
+    }
+#endif
+
     temp = *p_record;
     temp.flags |= APP_METER_STORAGE_FLAG_VALID;
     temp.seq = g_appMeterStorageContext.info.nextSeq;

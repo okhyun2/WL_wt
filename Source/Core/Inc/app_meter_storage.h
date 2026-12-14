@@ -21,6 +21,17 @@ extern "C" {
  * 이 플래그가 세팅된 레코드는 meterId/readingScaled/meterBattery 가 sentinel 값이다. */
 #define APP_METER_STORAGE_FLAG_READ_FAILED      (1u << 4)
 
+/* [MSTOR-TIMEVALID 2026-12-14] 시각 미확정(TIME_VALID 없음) 레코드 저장 정책.
+ * 1 = 저장하지 않음(기본). 부팅 직후 eRTC 가 DEFAULT(2026-01-01) 인 구간에서
+ *     실측 레코드가 2026-01-01 타임스탬프로 EEPROM 에 쌓이는 것을 막는다.
+ *     해당 레코드는 저장소에만 안 들어가고, 부팅 1회성 전송 경로([[BootLiveTx]])는
+ *     App_MeterRestampRecord() 로 시각을 재기록한 뒤 그대로 전송한다.
+ * 0 = 종전 동작(시각 미확정 레코드도 저장).
+ * APP_METER_STORAGE_TIMEVALID_EXEMPT_READ_FAILED 가 1 이면 검침 실패(READ_FAILED)
+ * 치환 레코드는 시각이 없어도 저장한다(실패 이력 보존). */
+#define APP_METER_STORAGE_REQUIRE_TIME_VALID             (1)
+#define APP_METER_STORAGE_TIMEVALID_EXEMPT_READ_FAILED   (0)
+
 #define APP_METER_STORAGE_STATUS_OVERFLOW       (1u << 7)
 #define APP_METER_STORAGE_STATUS_REVERSE_FLOW   (1u << 6)
 #define APP_METER_STORAGE_STATUS_LEAK           (1u << 5)
