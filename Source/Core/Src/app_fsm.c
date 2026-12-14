@@ -4003,7 +4003,7 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             AppDateTime_t holdNow;
             if (RTC_GetTime(&holdNow) == APP_STATUS_OK)
             {
-                APP_LOGW("FSM", "[[TIMEBASE]] hold-calc now=%04u-%02u-%02u %02u:%02u:%02u src=%s baseSet=%u osc=%s",
+                APP_LOGW("FSM", "[[TIMEBASE]] hold-calc now=%04u%02u%02u %02u:%02u:%02u src=%s baseSet=%u osc=%s",
                          (unsigned int)holdNow.year, (unsigned int)holdNow.month, (unsigned int)holdNow.day,
                          (unsigned int)holdNow.hour, (unsigned int)holdNow.minute, (unsigned int)holdNow.second,
                          App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
@@ -4660,7 +4660,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                         uint8_t svcOk = (App_FsmGetNextTxDueTime(&svcDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
                         uint8_t txOk = (App_FsmGetNextMgmtDueTime(&txDue) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
                         APP_LOGN("FSM",
-                                 "[[TxSchedule]] skip attach/send before due | service next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu | mgmt next=%s %04lu-%02lu-%02lu %02lu:%02lu:%02lu",
+                                 "[[TxSchedule]] skip attach/send before due | service next=%s %04lu%02lu%02lu %02lu:%02lu:%02lu | mgmt next=%s %04lu%02lu%02lu %02lu:%02lu:%02lu",
                                  (svcOk == APP_TRUE) ? "ok" : "n/a",
                                  (unsigned long)svcDue.year, (unsigned long)svcDue.month, (unsigned long)svcDue.day,
                                  (unsigned long)svcDue.hour, (unsigned long)svcDue.minute, (unsigned long)svcDue.second,

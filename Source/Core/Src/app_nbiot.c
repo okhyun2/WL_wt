@@ -79,18 +79,20 @@
 #define APP_BC95_AT_CMD_NCONFIG_CELL_RESELECTION_ON "AT+NCONFIG=CELL_RESELECTION,TRUE\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_1        "AT+QREGSWT=1\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_2        "AT+QREGSWT=2\r\n"
-/* [MOD-DFOTA 2026-11-25] AT+QLWFOTAIND 값은 APP_MODULE_DFOTA_URC_ENABLE
- * (app_build_config.h) 이 결정한다. 명령 문자열과 로그 라벨을 같은 조건식에서
- * 파생시켜, 스위치를 바꿨을 때 로그와 실제 송신이 어긋나지 않게 한다.
- *   1 = URC 보고 ON  -> +QLWEVTIND:5 로 DFOTA 개시를 통보받아 hold 진입
- *   0 = URC 보고 OFF -> 종전 동작(hold 경로는 대기만 함)
+/* [FOTA-TWOSTAGE 2026-12-14] 2단 구조로 개편.
+ *  매뉴얼 5.8절: <type> 0=automatic(모듈이 스스로 DL+업그레이드+리부트),
+ *                1=controlled(MCU 가 2/3/4/5 로 지시할 때만 동작 = 실질 차단).
+ *  1단(모든 부팅, 빌드 무관) : AT+QLWFOTAIND=1 로 항상 시작한다. BKP 신뢰 경로처럼
+ *                             kBootCfgSeq 를 생략하는 부팅에서도 반드시 송신한다.
+ *  2단(APP_SUPPORT_DFOTA(1) 빌드에서만) : 서비스 전송이 끝난 뒤 =0 을 1회 송신해
+ *                             세션 후반만 허용하고, 종료 전 =1 로 복귀한다.
+ *  계층3(listen window / hold / MCU reset)도 같은 빌드 게이트 안에 있다.
  * 이 스텝은 BESTEFFORT 라 실패해도 부팅 시퀀스는 계속 진행한다. */
+#define APP_BC95_AT_CMD_QLWFOTAIND_BOOT       "AT+QLWFOTAIND=1\r\n" /* controlled = 차단 */
+#define APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL "AT+QLWFOTAIND=1"
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
-#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=0\r\n" /* automatic */
-#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=0"
-#else
-#define APP_BC95_AT_CMD_QLWFOTAIND_CFG       "AT+QLWFOTAIND=1\r\n" /* controlled = 차단 */
-#define APP_BC95_AT_CMD_QLWFOTAIND_LABEL     "AT+QLWFOTAIND=1"
+#define APP_BC95_AT_CMD_QLWFOTAIND_ALLOW        "AT+QLWFOTAIND=0\r\n" /* automatic = 허용 */
+#define APP_BC95_AT_CMD_QLWFOTAIND_ALLOW_LABEL  "AT+QLWFOTAIND=0"
 #endif
 /* [MOD-DFOTA 2026-11-25] 현재 적용값 조회 — 부팅 로그용 */
 #define APP_BC95_AT_CMD_QLWFOTAIND_QUERY     "AT+QLWFOTAIND?\r\n"
@@ -7268,8 +7270,10 @@ static AppStatus_t App_Bc95AtSendRebootBestEffort(void)
  *   (b) 실제 적용된 값이 빌드 스위치(APP_MODULE_DFOTA_URC_ENABLE)와 일치하는지
  *  를 한 줄로 보여준다. 조회 실패/미지원이어도 부팅 흐름에는 영향이 없다.
  *  ※ BESTEFFORT 설정 스텝(=0/=1)은 모듈이 거부해도 조용히 넘어가므로,
- *    이 줄이 "설정이 실제로 먹었는가" 를 판별하는 유일한 근거다. */
-static void App_Bc95AtLogModuleDfotaSupport(void)
+ *    이 줄이 "설정이 실제로 먹었는가" 를 판별하는 유일한 근거다.
+ *  [FOTA-TWOSTAGE 2026-12-14] 부팅 직후에는 항상 1(차단)을 기대하고,
+ *    허용(=0) 송신 직후에는 0 을 기대한다. 기대값을 인자로 받아 판정한다. */
+static void App_Bc95AtLogModuleDfotaSupport(long expectValue)
 {
     uint16_t rxLen = 0u;
     const char *p_resp;
@@ -7327,7 +7331,6 @@ static void App_Bc95AtLogModuleDfotaSupport(void)
      *  앱은 2~5 를 송신하지 않으므로 controlled 는 실질적 'FOTA 차단' 이다.
      *  종전 코드는 1=지원 / 0=미지원 으로 반대로 판정해, 0(automatic) 에서 MISMATCH 를 찍었다. */
     {
-        long expectValue = (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE) ? 0L : 1L;
         const char *p_mode = (indValue == 0L) ? "automatic"
                            : (indValue == 1L) ? "controlled"
                            : "unknown";
@@ -7435,7 +7438,16 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
                      (bkpIsFalse != 0u) ? "FALSE" : "TRUE");
             g_appBc95NconfigSyncSetCount = 0u;
             /* 이 시퀀스의 나머지(NCONFIG sync + NRB)는 생략하고 종료:
-             * QGMR/QLWFOTAIND/QREGSWT=2 등 선행 시퀀스는 이미 위에서 수행됨. */
+             * QGMR/QREGSWT=2 등 선행 시퀀스는 이미 위에서 수행됨.
+             * [FOTA-TWOSTAGE 2026-12-14] 단 QLWFOTAIND 는 kBootCfgSeq 안에만
+             * 있었으므로 이 경로에서는 한 번도 송신되지 않았다. 부팅 1단(차단)은
+             * 모든 부팅 경로에서 보장되어야 하므로 여기서 직접 송신한다.
+             * 모듈은 이미 banner 응답 상태이며, 실패해도 부팅은 계속한다. */
+            (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWFOTAIND_BOOT,
+                                                APP_BC95_AT_RX_TIMEOUT_MS,
+                                                APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL,
+                                                "[[BootTrack]]");
+            App_Bc95AtLogModuleDfotaSupport(1L);
             return APP_STATUS_OK;
         }
     }
@@ -7443,7 +7455,7 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
     static const AppBc95SeqStep_t kBootCfgSeq[] =
     {
         { APP_BC95_SEQ_STEP_BESTEFFORT_QUERY, APP_BC95_AT_CMD_QGMR_QUERY,                APP_BC95_AT_RX_TIMEOUT_MS, "AT+QGMR" },
-        { APP_BC95_SEQ_STEP_BESTEFFORT_OK,    APP_BC95_AT_CMD_QLWFOTAIND_CFG,            APP_BC95_AT_RX_TIMEOUT_MS, APP_BC95_AT_CMD_QLWFOTAIND_LABEL },
+        { APP_BC95_SEQ_STEP_BESTEFFORT_OK,    APP_BC95_AT_CMD_QLWFOTAIND_BOOT,        APP_BC95_AT_RX_TIMEOUT_MS, APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL },
         { APP_BC95_SEQ_STEP_REQUIRED_OK,      APP_BC95_AT_CMD_QREGSWT_SET_2,             APP_BC95_AT_RX_TIMEOUT_MS, "AT+QREGSWT=2" },
         /* NVM debug */
         /*
@@ -7460,8 +7472,9 @@ static AppStatus_t App_NbiotRunBootConfigurationSequenceCore(void)
                                    "[[BootTrack]]");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
-    /* [MOD-DFOTA 2026-11-25] 설정 직후 실제 적용값을 확인해 부팅 로그에 남긴다 */
-    App_Bc95AtLogModuleDfotaSupport();
+    /* [MOD-DFOTA 2026-11-25] 설정 직후 실제 적용값을 확인해 부팅 로그에 남긴다
+     * [FOTA-TWOSTAGE] 부팅 1단의 기대값은 항상 1(controlled = 차단)이다. */
+    App_Bc95AtLogModuleDfotaSupport(1L);
 
     status = App_Bc95AtNconfigSyncIfNeeded(
                  "AUTOCONNECT", "FALSE",
@@ -8334,8 +8347,50 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         APP_LOGN("NBIOT", "[[ServicePlatformWake]] done");
         App_NbiotServiceWakeSummary(p_wakeResult, wakeSent);
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
-        /* [MOD-DFOTA 2026-11-25] 전원 차단 직전 DFOTA URC 대기 창 */
-        App_Bc95AtDfotaListenWindow();
+        /* [FOTA-TWOSTAGE 2026-12-14] 계층2 : 서비스 전송이 끝난 뒤 모듈 FOTA 허용(=0).
+         *  이 지점까지는 부팅 1단으로 항상 =1(차단)이었으므로, 허용 구간은
+         *  "서비스 전송 완료 ~ 세션 종료" 로 한정된다. 송신이 실패하면 이번 세션은
+         *  차단을 유지하고 listen window 도 열지 않는다(허용되지 않은 상태에서
+         *  URC 를 기다릴 이유가 없다). */
+        if (App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWFOTAIND_ALLOW,
+                                          APP_BC95_AT_RX_TIMEOUT_MS,
+                                          APP_BC95_AT_CMD_QLWFOTAIND_ALLOW_LABEL,
+                                          "[[DFOTA]]") == APP_STATUS_OK)
+        {
+            App_Bc95AtLogModuleDfotaSupport(0L);
+
+            /* [MOD-DFOTA 2026-11-25] 전원 차단 직전 DFOTA URC 대기 창 */
+            App_Bc95AtDfotaListenWindow();
+
+            /* [FOTA-TWOSTAGE] 허용 창 종료 -> =1 복귀.
+             *  QLWFOTAIND 의 NV 보존 여부가 매뉴얼에 없으므로, =0 이 남으면 다음
+             *  부팅의 power-on~=1 송신 사이 수 초가 무방비 자동모드가 된다.
+             *  단 모듈이 이미 업데이트 중(hold active / 배너 확인)이면 매뉴얼 1.6.3
+             *  에 따라 AT 송신을 금지하므로 복귀를 생략한다. */
+            if ((App_Bc95AtDfotaHoldActive() != APP_TRUE) &&
+                (App_Bc95AtDfotaUpdateApplied() != APP_TRUE))
+            {
+                if (App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWFOTAIND_BOOT,
+                                                  APP_BC95_AT_RX_TIMEOUT_MS,
+                                                  APP_BC95_AT_CMD_QLWFOTAIND_BOOT_LABEL,
+                                                  "[[DFOTA]]") == APP_STATUS_OK)
+                {
+                    App_Bc95AtLogModuleDfotaSupport(1L);
+                }
+                else
+                {
+                    APP_LOGW("NBIOT", "[[DFOTA]] restore(=1) send failed -> next boot re-applies");
+                }
+            }
+            else
+            {
+                APP_LOGW("NBIOT", "[[DFOTA]] module updating -> skip restore(=1) (AT blocked)");
+            }
+        }
+        else
+        {
+            APP_LOGW("NBIOT", "[[DFOTA]] allow(=0) send failed -> FOTA stays blocked this session");
+        }
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
         return APP_STATUS_OK;
 

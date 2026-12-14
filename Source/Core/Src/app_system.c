@@ -593,7 +593,7 @@ static const char *App_SystemFormatDueStr(const AppDateTime_t *p_due,
     {
         return "n/a";
     }
-    (void)snprintf(p_buf, (size_t)bufLen, "%02lu-%02lu %02lu:%02lu:%02lu",
+    (void)snprintf(p_buf, (size_t)bufLen, "%02lu/%02lu %02lu:%02lu:%02lu",
                    (unsigned long)p_due->month, (unsigned long)p_due->day,
                    (unsigned long)p_due->hour, (unsigned long)p_due->minute,
                    (unsigned long)p_due->second);
@@ -779,7 +779,7 @@ static AppStatus_t App_SystemRtcConfigureAlarmInternal(const AppDateTime_t *p_du
     APP_RETURN_IF_FALSE(HAL_RTC_SetAlarm_IT(&hrtc, &alarm, RTC_FORMAT_BIN) == HAL_OK,
                         APP_STATUS_INIT_FAILED);
 
-    APP_LOGD("RTC", "%s set %02u-%02u %02u:%02u:%02u",
+    APP_LOGD("RTC", "%s set %02u/%02u %02u:%02u:%02u",
              p_label,
              (unsigned int)p_dueTime->month,
              (unsigned int)p_dueTime->day,
@@ -1693,7 +1693,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                            (unsigned long)s_appWutPlanSeconds);
 
             APP_LOGN("LP",
-                     "[[StopEnter]] next wake: meter(A)=%s %02lu-%02lu %02lu:%02lu:%02lu | tx(B)=%s %02lu-%02lu %02lu:%02lu:%02lu",
+                     "[[StopEnter]] next wake: meter(A)=%s %02lu/%02lu %02lu:%02lu:%02lu | tx(B)=%s %02lu/%02lu %02lu:%02lu:%02lu",
                      meterState,
                      (unsigned long)meterDue.month, (unsigned long)meterDue.day,
                      (unsigned long)meterDue.hour, (unsigned long)meterDue.minute, (unsigned long)meterDue.second,
@@ -1814,7 +1814,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                     alarmBDue = holdDue;   /* 퓨즈 보정 반영된 실무장 시각 */
                     alarmBConfigured = APP_TRUE;
                     APP_LOGN("LP",
-                             "[[AlarmB(tx)]] hold arm -> %02u-%02u %02u:%02u:%02u (%s)",
+                             "[[AlarmB(tx)]] hold arm -> %02u/%02u %02u:%02u:%02u (%s)",
                              (unsigned int)holdDue.month, (unsigned int)holdDue.day,
                              (unsigned int)holdDue.hour, (unsigned int)holdDue.minute, (unsigned int)holdDue.second,
                              (isExpiry == APP_TRUE) ? "hold expiry -> retry attach" : "hold keepalive (EWDT feed, no attach)");
@@ -1865,7 +1865,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 (void)snprintf(wutSleepBuf, sizeof(wutSleepBuf), "+%lus",
                                (unsigned long)s_appWutPlanSeconds);
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%02u-%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u-%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u-%02u %02u:%02u:%02u (+%s, %s) | WUT(ewdt)=%s",
+                APP_LOGN("RTC", "[[SleepSchedule]] now=%02u/%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u/%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u/%02u %02u:%02u:%02u (+%s, %s) | WUT(ewdt)=%s",
                          (unsigned)now.month, (unsigned)now.day,
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
                          (unsigned)alarmADue.month, (unsigned)alarmADue.day,
