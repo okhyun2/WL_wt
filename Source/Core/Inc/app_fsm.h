@@ -145,6 +145,11 @@ uint8_t App_FsmStorageModeGateNbiotWake(void); /* TRUE = 이번 사이클 라디
 void App_FsmStorageModeNotifyNfcTag(void);     /* NFC 태깅 = DORMANT 해제 경로 ⑤ */
 #endif /* APP_STORAGE_MODE_ENABLE */
 
+/* [NFC-ED-RESAMPLE 2026-12-15] ED 는 펄스가 아니라 레벨(active-low) 신호다.
+ * STOP 복귀 직후 ED 레벨을 한 번 샘플링해, 에지 IRQ 를 놓친 태깅을 되살린다.
+ * 이미 IRQ 가 래치돼 있으면(g_nfcIrqPending) 아무 것도 하지 않는다. 부작용 없음. */
+void App_FsmNfcEdLevelResample(void);
+
 AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                                      AppMeterStorageRecord_t *p_liveRecord);
 uint8_t App_FsmUsimHoldIsActive(void);

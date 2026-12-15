@@ -135,13 +135,27 @@ NFC_Result_t NFC_NTP53321_Init(NFC_NTP53321_Handle_t *hntag, I2C_HandleTypeDef *
         APP_LOGI("NFC", "Get Config Block: %02X %02X %02X %02X",
                  reg_block[0], reg_block[1], reg_block[2], reg_block[3]);
 
-        reg_block[1] |= NFC_CONFIG1_SRAM_ENABLED;
-        ret = nfc_i2c_mem_write(hntag,
-                                NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_CONFIG_ADDR),
-                                reg_block, 4U);
-        if (ret == NFC_RESULT_OK)
+        /* [CFG-SRAM-IDEM 2026-12-15] 0x1037 도 구성 EEPROM 이다. SRAM_EN 비트가 이미
+         * 서 있으면(정상 보드 실측: "Get Config Block: 08 02 FF 00" -> cfg1 bit1 = 1)
+         * 다시 쓰지 않는다. ED_CONF(0x103D) 와 같은 이유다 — 불필요한 EEPROM 쓰기가
+         * 그 자체로 쓰기 실패 확률을 만든다. 0178 의 SetEDMode 쓰기 생략과 짝을 이뤄
+         * 부팅당 구성 EEPROM 쓰기를 2회(0x1037 + 0x103D) -> 0회로 줄인다.
+         * 비트가 서 있지 않은 보드(신품/소거 후)에서는 종전과 동일하게 기록한다. */
+        if ((reg_block[1] & NFC_CONFIG1_SRAM_ENABLED) != 0u)
         {
-            APP_LOGI("NFC", "SRAM on");
+            APP_LOGI("NFC", "SRAM already on (cfg1=0x%02X) -> skip write",
+                     (unsigned int)reg_block[1]);
+        }
+        else
+        {
+            reg_block[1] |= NFC_CONFIG1_SRAM_ENABLED;
+            ret = nfc_i2c_mem_write(hntag,
+                                    NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_CONFIG_ADDR),
+                                    reg_block, 4U);
+            if (ret == NFC_RESULT_OK)
+            {
+                APP_LOGI("NFC", "SRAM on");
+            }
         }
     }
 

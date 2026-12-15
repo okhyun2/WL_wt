@@ -106,8 +106,22 @@ NFC_Result_t NFC_LP_HandleWakeup(NFC_LP_Handle_t *hlp)
 
     /* Measure processing time (callback only, excludes LED delays) */
     active_start = HAL_GetTick();
-    NFC_NTP53321_ExitStandby(hlp->hntag);
-
+    /* [NFC-STDBY-DUP 2026-12-15] STOP 복귀 경로는 App_SystemRecoverNfcAfterWake() 가
+     * 이미 NFC_NTP53321_ExitStandby() 를 마쳤다. 여기서 또 부르면 태깅 1회에
+     * ExitStandby 가 2회 실행된다(실측 12-15 15:55:57: "exit stdby ok" 2줄 연속).
+     * 1회당 settle 10ms + 최대 5회 IsDeviceReady 폴링 + STATUS0/1 읽기 +
+     * CONFIG_0 bit0 쓰기가 중복되므로 I2C 트랜잭션이 2배가 되고, 그만큼 순간
+     * 실패 확률도 2배가 된다. 칩이 아직 standby(state==STOP) 일 때만 호출한다. */
+    if (hlp->hntag->state == NFC_STATE_STOP)
+    {
+        NFC_NTP53321_ExitStandby(hlp->hntag);
+    }
+    else
+    {
+        APP_LOGD("NFC", "skip exit stdby (state=%u, already awake)",
+                 (unsigned int)hlp->hntag->state);
+    }
+ 
     if (hlp->OnWakeup_Callback != NULL)
         hlp->OnWakeup_Callback(event);
 

@@ -833,6 +833,15 @@ AppStatus_t App_NfcInit(void)
 #define APP_FSM_NFC_PT_READ_TIMEOUT_MS 300U
 #define APP_FSM_NFC_PT_READ_POLL_MS 10U
 
+/* [NFC-PT-RETRY 2026-12-15] 태깅 1회가 ED wake 2회로 쪼개지는 것을 막는다.
+ * 실측(12-15 16:09): 첫 ED wake 는 no sync-write 로 빈손 종료되고, 1.196초 뒤
+ * 두 번째 ED 에지에서야 폰 앱의 커맨드 프레임(01 D4 0E 00)이 SRAM 에 도착했다.
+ * 즉 첫 세션의 300ms 대기창이 짧아 폰 앱 쓰기 타이밍을 놓치고, 두 번째 에지가
+ * 오지 않으면 그 태깅은 그대로 실패한다.
+ * 총 대기 = 3회 x (300ms 창 + 200ms 간격) = 최악 약 1.3초 (관측 1.196초를 덮는다). */
+#define APP_FSM_NFC_PT_WAIT_RETRY_MAX       3U
+#define APP_FSM_NFC_PT_WAIT_RETRY_GAP_MS    200U
+
 static AppStatus_t App_FsmNfcWaitPtRxReady(uint8_t *p_status0,
                                            uint8_t *p_status1)
 {
@@ -1323,6 +1332,66 @@ static AppStatus_t App_FsmNfcWaitPtReadAck(uint8_t *p_status0,
     return APP_STATUS_INIT_FAILED;
 }
 
+/* [NFC-PT-RETRY 2026-12-15] PT RX 준비를 여러 번 시도한다.
+ *
+ * 배경: App_FsmNfcWaitPtRxReady() 의 대기창은 300ms 인데, 폰이 필드를 올린 뒤
+ *   커맨드 프레임을 SRAM 에 쓰기까지 실측 약 1.2초가 걸린다. 그래서 첫 세션이
+ *   빈손(no sync-write)으로 끝나 STOP 으로 돌아가고, 두 번째 ED 에지에 의존한다.
+ *   두 번째 에지가 오지 않으면 태깅은 실패한다 — "아주 가끔 태깅이 안 먹는" 경로.
+ *
+ * 동작:
+ *   · 각 재시도 전에 간격을 두고, 그 사이 도착한 ED 에지는 이번 세션이 소비한다.
+ *     (그대로 두면 FSM 이 같은 태깅을 awake-origin 세션으로 다시 잡아 busy-lite
+ *      응답을 중복 송신한다. 그래서 래치를 여기서 명시적으로 clear 한다.)
+ *   · 필드가 사라졌으면(폰을 뗐다) 더 기다리지 않고 즉시 포기한다.
+ *   · 첫 시도에서 성공하면 종전과 완전히 동일하게 동작한다(로그도 없다).
+ *
+ * 주의: 로그 레벨 설정에 따라 APP_LOGI 가 빈 매크로로 컴파일될 수 있으므로
+ *   로그에서만 쓰이는 상태 변수를 두지 않는다(미사용 경고 방지).
+ */
+static AppStatus_t App_FsmNfcWaitPtRxReadyRetry(void)
+{
+    uint8_t attempt;
+
+    for (attempt = 0U; attempt < APP_FSM_NFC_PT_WAIT_RETRY_MAX; attempt++)
+    {
+        if (attempt > 0U)
+        {
+            HAL_Delay(APP_FSM_NFC_PT_WAIT_RETRY_GAP_MS);
+
+            if (g_nfcIrqPending == APP_TRUE)
+            {
+                g_nfcIrqPending = APP_FALSE;
+                g_nfcWakeEvent = NFC_WAKEUP_EVENT_UNKNOWN;
+                g_appFsmNfcDropAwakeTagPending = APP_FALSE;
+                APP_LOGN("FSM", "[[Nfc]] pt retry absorbed ED edge attempt=%u",
+                         (unsigned int)(attempt + 1U));
+            }
+        }
+
+        if (App_FsmNfcWaitPtRxReady(NULL, NULL) == APP_STATUS_OK)
+        {
+            if (attempt > 0U)
+            {
+                APP_LOGI("FSM", "[[Nfc]] pt rx ready on retry %u/%u",
+                         (unsigned int)(attempt + 1U),
+                         (unsigned int)APP_FSM_NFC_PT_WAIT_RETRY_MAX);
+            }
+            return APP_STATUS_OK;
+        }
+
+        if (NFC_NTP53321_IsFieldPresent(&g_nfcTagHandle) != true)
+        {
+            APP_LOGI("FSM", "[[Nfc]] pt wait give up: field gone attempt=%u/%u",
+                     (unsigned int)(attempt + 1U),
+                     (unsigned int)APP_FSM_NFC_PT_WAIT_RETRY_MAX);
+            break;
+        }
+    }
+
+    return APP_STATUS_BUSY;
+}
+
 static AppStatus_t App_FsmNfcProcessWakeEvent(void)
 {
     AppNfcSeoulProcessResult_t seoulResult;
@@ -1420,19 +1489,37 @@ static AppStatus_t App_FsmNfcProcessWakeEvent(void)
     {
         (void)memset(&seoulResult, 0, sizeof(seoulResult));
 
-        if (App_FsmNfcWaitPtRxReady(NULL, NULL) != APP_STATUS_OK)
+        /* [NFC-PT-RETRY 2026-12-15] auth 트랜잭션 진행 중이면 종전과 동일하게
+         * 단일 300ms 창만 본다(인증 타이밍을 늘리면 프로토콜이 흔들린다).
+         * 일반 태깅 경로만 재시도를 쓴다. */
         {
+            uint8_t ptReady;
+
             if (authSameWakeWait != 0u)
             {
-                APP_LOGI("FSM", "trace nfc auth same-wake RESPONSE(0x03) wait timeout state=%s txn=%u",
-                         App_FsmNfcGetAuthStateName(g_nfcAuthHandle.state),
-                         (unsigned int)(g_nfcAuthHandle.txn_active ? 1u : 0u));
+                ptReady = (App_FsmNfcWaitPtRxReady(NULL, NULL) == APP_STATUS_OK)
+                          ? APP_TRUE : APP_FALSE;
             }
             else
             {
-                APP_LOGI("FSM", "trace nfc no sync-write -> release to idle");
+                ptReady = (App_FsmNfcWaitPtRxReadyRetry() == APP_STATUS_OK)
+                          ? APP_TRUE : APP_FALSE;
             }
-            return APP_STATUS_OK;
+
+            if (ptReady != APP_TRUE)
+            {
+                if (authSameWakeWait != 0u)
+                {
+                    APP_LOGI("FSM", "trace nfc auth same-wake RESPONSE(0x03) wait timeout state=%s txn=%u",
+                             App_FsmNfcGetAuthStateName(g_nfcAuthHandle.state),
+                             (unsigned int)(g_nfcAuthHandle.txn_active ? 1u : 0u));
+                }
+                else
+                {
+                    APP_LOGI("FSM", "trace nfc no sync-write -> release to idle");
+                }
+                return APP_STATUS_OK;
+            }
         }
 
         if (App_FsmNfcHandleIndicatedCommand(&seoulResult) != APP_STATUS_OK)
@@ -1545,6 +1632,56 @@ void App_FsmNfcEdIrqHandler(void)
              App_FsmNfcGetWakeEventName(g_nfcWakeEvent),
              (startedFromStop == APP_TRUE) ? "STOP" : "AWAKE",
              (unsigned int)g_appFsmNfcDropAwakeTagPending,
+             (unsigned int)g_appFsmNfcBusyReplyPending);
+}
+
+/* [NFC-ED-RESAMPLE 2026-12-15]
+ *
+ * 문제: NTP53321 의 ED 는 "필드 있음" 을 나타내는 레벨(active-low) 신호인데,
+ *   펌웨어는 EXTI falling edge IRQ 만 신뢰한다. 에지를 한 번 놓치면
+ *   (IRQ 마스킹 구간, STOP 진입 직전 짧은 창, 칩이 레벨을 유지한 채 재접촉 등)
+ *   그 태깅은 영구 소실되고 소프트웨어는 레벨을 다시 보지 않는다.
+ *   실측 증상: 폰을 대고 있는데도 ED 핀이 HIGH 고정, NRST 로만 복구.
+ *
+ * 해법: STOP 복귀 직후 = 칩이 standby 에서 막 깨어나 I2C 가 살아난 시점에
+ *   ED 레벨을 한 번 직접 읽는다. LOW(=필드 감지) 인데 래치된 IRQ 가 없으면
+ *   놓친 에지로 간주하고 IRQ 핸들러와 동일한 상태로 승격한다.
+ *   IRQ 가 이미 있으면 즉시 반환하므로 정상 태깅 경로에는 영향이 없다.
+ *
+ * 주의: 태그를 리더에 붙여둔 채로 두면 STOP wake 마다 세션이 한 번씩 돌아
+ *   소비전류가 늘어난다. 다만 필드가 있는 동안 칩은 이미 활성이고, 실제
+ *   태깅을 처리하는 것이 정상 동작이므로 그대로 둔다(태그 제거 시 소멸).
+ */
+void App_FsmNfcEdLevelResample(void)
+{
+    if (g_nfcReady != APP_TRUE)
+    {
+        return;
+    }
+
+    /* 이미 에지로 잡혀 있으면 중복 처리하지 않는다. */
+    if (g_nfcIrqPending == APP_TRUE)
+    {
+        return;
+    }
+
+    if (App_HwReadNfcEvent() != GPIO_PIN_RESET)
+    {
+        return;   /* HIGH = 필드 없음 = 놓친 에지 아님 */
+    }
+
+    g_nfcIrqPending = APP_TRUE;
+    g_nfcWakeEvent = NFC_WAKEUP_EVENT_ED_PIN;
+    g_appFsmNfcStopOriginPending = APP_TRUE;      /* 호출자는 STOP 복귀 직후 */
+    g_appFsmNfcDropAwakeTagPending = APP_FALSE;
+    g_appFsmNfcBusyReplyPending = APP_FALSE;
+
+    if (App_FsmIsNbiotBusyWindowActive() == APP_TRUE)
+    {
+        g_appFsmNfcBusyReplyPending = APP_TRUE;
+    }
+
+    APP_LOGN("FSM", "[[Nfc]] ED level resample -> irq latched (edge missed) busyReply=%u",
              (unsigned int)g_appFsmNfcBusyReplyPending);
 }
 

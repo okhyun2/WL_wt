@@ -2174,6 +2174,12 @@ static AppStatus_t App_SystemEnterStopMode(void)
 
     App_SystemRecoverNfcAfterWake(standbyPrepareState);
 
+    /* [NFC-ED-RESAMPLE 2026-12-15] STOP 에서 막 깨어난 시점은 칩이 standby 복귀를
+     * 마쳐 I2C 로 ED 레벨을 읽을 수 있는 유일한 창이다. 여기서 한 번 샘플링해
+     * 에지 IRQ 를 놓친 태깅을 되살린다(이미 래치돼 있으면 즉시 반환).
+     * dry-run 경로가 아닌 실제 STOP wake 경로에만 둔다. */
+    App_FsmNfcEdLevelResample();
+
     adcRestoreStatus = App_SystemRestoreAdcAfterWakeFromStop();
     if (adcRestoreStatus != APP_STATUS_OK)
     {
