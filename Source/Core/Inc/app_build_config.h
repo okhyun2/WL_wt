@@ -221,13 +221,17 @@ extern "C" {
 #define APP_BC95_PLATFORM_LGU_BOOTSTRAP_MODE        "BS"            //fix
 #define APP_BC95_PLATFORM_LGU_LWM2M_MODE            "LWM2M"         //fix
 #define APP_BC95_PLATFORM_LGU_EPNS_STRING           "ASN_CSE-D-8931f40c9a-ADJ1"
-#define APP_BC95_PLATFORM_LGU_SERVCODE_STRING       "ADJ1"          //fix. service-code
+/* [SERVCODE-CFG 2026-12-15] LG U+ 플랫폼 서비스 코드. AT+QLWEPNS=0,<code> 에 들어간다.
+ * 종전에는 이 매크로가 유일한 값이었으나, 이제 EEPROM(devcfg[226..229])에서 읽는다.
+ * 이 매크로는 "기본값" 이며 PC 툴(platform_servcode) / MCLI 로 현장에서 바꿀 수 있다.
+ * 규칙: 정확히 4자, 영문 대문자/숫자만(특수문자 불가). 슬롯이 비면 이 값이 쓰인다. */
+#define APP_BC95_PLATFORM_LGU_SERVCODE_STRING       "ADJ1"          //default. service-code
 #define APP_BC95_PLATFORM_LGU_MODEL_STRING          "ACO-WT-NB26"     //fix. device name
 //realtime 생성.
 //#define APP_BC95_PLATFORM_LGU_MBSPS_STRING          "ADJ1,4323800010,01226680136,919592,ACO-WT-NB26" //QLWMBSPS:<serv_code>,<ser_no>,<ctn>,<iccid>,<model>
 #define APP_BC95_PLATFORM_LGU_NBAND_STRING          "5"
 /* boot info banner ([[BootInfo]]) : 단말 정적 정보. 모듈 동적 정보는 AT 조회, 실패 시 아래 폴백 상수 사용 */
-#define APP_BOOT_INFO_DEVICE_MODEL_STRING           "ACO-WT-NB26"           /* 단말 모델명 */
+#define APP_BOOT_INFO_DEVICE_MODEL_STRING           APP_BC95_PLATFORM_LGU_MODEL_STRING /* 단말 모델명 */
 #define APP_BOOT_INFO_MODULE_NAME_STRING            "BC95-GV"               /* 폴백: AT+CGMM 실패 시 */
 #define APP_BOOT_INFO_MODULE_FW_STRING              "BC95GVBAR02A02_LGU"    /* 폴백: AT+QGMR 실패 시 */
 #define APP_BOOT_INFO_MODULE_MAKER_STRING           "Quectel"               /* 폴백: AT+CGMI 실패 시 */

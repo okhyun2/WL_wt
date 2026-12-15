@@ -38,41 +38,41 @@
  * ========================================================================== */
 #ifdef APP_TEST_PERIOD_ACCEL
 
-#define APP_TEST_METER_PERIOD_MIN           (2u)   /* 검침 주기(분) */
-#define APP_TEST_SERVICE_TX_PERIOD_MIN      (3u)   /* 주기보고(분) */
-#define APP_TEST_MGMT_TX_PERIOD_MIN         (15u)  /* MGMT 전송주기(분) */
+#define APP_TEST_METER_PERIOD_MIN (2u)      /* 검침 주기(분) */
+#define APP_TEST_SERVICE_TX_PERIOD_MIN (3u) /* 주기보고(분) */
+#define APP_TEST_MGMT_TX_PERIOD_MIN (15u)   /* MGMT 전송주기(분) */
 
 #if (APP_TEST_METER_PERIOD_MIN > 0u)
-#define APP_DEBUG_METER_PERIOD_MS           ((uint32_t)APP_TEST_METER_PERIOD_MIN * 60000u)
+#define APP_DEBUG_METER_PERIOD_MS ((uint32_t)APP_TEST_METER_PERIOD_MIN * 60000u)
 #endif
 #if (APP_TEST_SERVICE_TX_PERIOD_MIN > 0u)
-#define APP_DEBUG_TX_PERIOD_MS              ((uint32_t)APP_TEST_SERVICE_TX_PERIOD_MIN * 60000u)
+#define APP_DEBUG_TX_PERIOD_MS ((uint32_t)APP_TEST_SERVICE_TX_PERIOD_MIN * 60000u)
 #endif
 #if (APP_TEST_MGMT_TX_PERIOD_MIN > 0u)
-#define APP_DEBUG_MGMT_TX_PERIOD_MS         ((uint32_t)APP_TEST_MGMT_TX_PERIOD_MIN * 60000u)
+#define APP_DEBUG_MGMT_TX_PERIOD_MS ((uint32_t)APP_TEST_MGMT_TX_PERIOD_MIN * 60000u)
 #endif
 
 #undef APP_RTC_ALARM_COLLISION_TX_DELAY_SEC
-#define APP_RTC_ALARM_COLLISION_TX_DELAY_SEC        (10u)
+#define APP_RTC_ALARM_COLLISION_TX_DELAY_SEC (10u)
 
 #endif /* APP_TEST_PERIOD_ACCEL */
 
 ///////////////////////////////////////////////////////////////////////////////////
 #if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 1u)
 /* [[EPC TEST1]] 검침 데이터 수집 신뢰성 시험: 검침 주기만 10초로 단축. */
-#define APP_DEBUG_METER_PERIOD_MS      (APP_EPC_TEST1_METERING_PERIOD_SEC * 1000u)
+#define APP_DEBUG_METER_PERIOD_MS (APP_EPC_TEST1_METERING_PERIOD_SEC * 1000u)
 
 #elif (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 2u)
 /* [[EPC TEST2]] 체크섬 오류 검출 성능 시험: 검침 주기를 10초로 단축하여
    정상 500회 + 오류 500회 = 1000회를 짧은 시간에 반복 수행. */
-#define APP_DEBUG_METER_PERIOD_MS      (APP_EPC_TEST2_METERING_PERIOD_SEC * 1000u)
+#define APP_DEBUG_METER_PERIOD_MS (APP_EPC_TEST2_METERING_PERIOD_SEC * 1000u)
 
 #elif (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 3u)
 /* [[EPC TEST3]] 검침 주기를 10초로 단축 */
-#define APP_DEBUG_METER_PERIOD_MS      (APP_EPC_TEST3_SELFDIAG_PERIOD_SEC * 1000u)
+#define APP_DEBUG_METER_PERIOD_MS (APP_EPC_TEST3_SELFDIAG_PERIOD_SEC * 1000u)
 
 #elif (APP_EPC_TEST_MODE_ENABLE == APP_TRUE) && (APP_EPC_ACTIVE_TEST_ID == 7u)
-#define APP_DEBUG_TX_PERIOD_MS      (APP_EPC_TEST7_TX_PERIOD_MIN * 60000u)
+#define APP_DEBUG_TX_PERIOD_MS (APP_EPC_TEST7_TX_PERIOD_MIN * 60000u)
 #define APP_DEBUG_MGMT_TX_PERIOD_MS (APP_EPC_TEST7_TX_PERIOD_MIN * 60000u)
 
 #endif
@@ -96,7 +96,7 @@ static uint32_t App_FsmGetRuntimeServiceTxPeriodMs(void)
 #endif
 }
 
-#define APP_FSM_MGMT_TX_BUSY_DEFER_MS  (30u * 1000u)
+#define APP_FSM_MGMT_TX_BUSY_DEFER_MS (30u * 1000u)
 
 /*
  * Debug build only:
@@ -116,23 +116,23 @@ static uint8_t App_FsmTxScheduleBypassDebugGuards(void)
 static uint8_t App_FsmBootMeterSrcType(void)
 {
     return (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
-           ? (uint8_t)APP_METER_STORAGE_SRC_SC1XXX
-           : (uint8_t)APP_METER_STORAGE_SRC_DIGITAL_UART;
+               ? (uint8_t)APP_METER_STORAGE_SRC_SC1XXX
+               : (uint8_t)APP_METER_STORAGE_SRC_DIGITAL_UART;
 }
 
 static uint8_t App_FsmBootMeterType(void)
 {
     return (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
-           ? (uint8_t)APP_METER_STORAGE_METER_TYPE_SC1XXX
-           : (uint8_t)APP_METER_STORAGE_METER_TYPE_DIGITAL_UART;
+               ? (uint8_t)APP_METER_STORAGE_METER_TYPE_SC1XXX
+               : (uint8_t)APP_METER_STORAGE_METER_TYPE_DIGITAL_UART;
 }
- 
-#define APP_FSM_TX_SERVICE_SLOT_OFFSET_MS     (3u * 60000u)
-#define APP_FSM_TX_MGMT_SLOT_OFFSET_MS        (8u * 60000u)
-#define APP_FSM_TX_METER_PROXIMITY_GUARD_MS   (2u * 60000u)
-#define APP_FSM_TX_SERVICE_MGMT_GAP_MS        (2u * 60000u)
-#define APP_FSM_TX_DEVICE_SPREAD_MAX_MS       (APP_POLICY_REPORT_SPREAD_FALLBACK_MS)
-#define APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS   (30u * 60000u)
+
+#define APP_FSM_TX_SERVICE_SLOT_OFFSET_MS (3u * 60000u)
+#define APP_FSM_TX_MGMT_SLOT_OFFSET_MS (8u * 60000u)
+#define APP_FSM_TX_METER_PROXIMITY_GUARD_MS (2u * 60000u)
+#define APP_FSM_TX_SERVICE_MGMT_GAP_MS (2u * 60000u)
+#define APP_FSM_TX_DEVICE_SPREAD_MAX_MS (APP_POLICY_REPORT_SPREAD_FALLBACK_MS)
+#define APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS (30u * 60000u)
 
 typedef struct
 {
@@ -140,7 +140,7 @@ typedef struct
     uint8_t enabled;
     uint8_t periodHours;
     uint8_t rtcReadyLogged;
-    uint8_t holdSkipLogged;      /* [[HOLD-SKIP-LOG]] 1=현재 hour 버킷 skip 로그 출력됨 */
+    uint8_t holdSkipLogged; /* [[HOLD-SKIP-LOG]] 1=현재 hour 버킷 skip 로그 출력됨 */
     uint8_t holdSkipLoggedHour;
     uint32_t holdSkipLoggedDateKey;
     uint32_t nextDueDateKey;
@@ -170,13 +170,13 @@ typedef struct
     uint8_t active;
     uint8_t rtcValidMode;
     uint8_t phase;
-    uint8_t permanent;      /* [[TERMINATED-HOLD]] 1=해지 유심: 재시도 없이 리셋까지 차단 */
+    uint8_t permanent; /* [[TERMINATED-HOLD]] 1=해지 유심: 재시도 없이 리셋까지 차단 */
     uint32_t holdUntilDateKey;
     uint32_t holdUntilMsOfDay;
 } AppFsmUsimHoldContext_t;
 
-#define APP_FSM_USIM_SUSPEND_HOLD_HOURS      (48u)
-#define APP_FSM_USIM_TERMINATED_HOLD_HOURS   (168u)
+#define APP_FSM_USIM_SUSPEND_HOLD_HOURS (48u)
+#define APP_FSM_USIM_TERMINATED_HOLD_HOURS (168u)
 
 /* [[TERMINATED-HOLD]] 해지 유심(EMM 8 / 2 / 26)은 Attach 를 재시도하지 않는다.
  * 근거: 체크리스트 해지 시나리오 - "단말은 지속적으로 망접속 이력이 없어야 함",
@@ -194,11 +194,11 @@ typedef struct
  * "48시간 후 재시도" 규격이 깨지므로, 1시간마다 깨어 게이트만 확인하고 다시 잠든다.
  * (attach/send 는 게이트가 차단하므로 망접속 이력은 0회 유지)
  * 반드시 TPL5010 tIP(90분) - 여유 보다 작아야 한다. */
-#define APP_FSM_USIM_HOLD_KEEPALIVE_MS       (3600000u)   /* 1h */
+#define APP_FSM_USIM_HOLD_KEEPALIVE_MS (3600000u) /* 1h */
 
 static AppFsmContext_t g_appFsmContext;
 static AppFsmMeterScheduleContext_t g_appFsmMeterSchedule;
-static AppFsmTxScheduleContext_t g_appFsmTxSchedule;      /* service server */
+static AppFsmTxScheduleContext_t g_appFsmTxSchedule; /* service server */
 static AppFsmUsimHoldContext_t g_appFsmUsimHold;
 /* [[TERMINATED-HOLD]] 부팅 후 첫 게이트 평가에서 hold 상태를 1회 출력하기 위한 플래그.
  * hold 컨텍스트는 RAM(.bss) 전용이므로 리셋하면 초기화된다 - 그 사실을 로그로 남긴다. */
@@ -213,7 +213,7 @@ static void App_FsmMarkComponent(AppFsmComponentId_t id,
 static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags);
 static AppStatus_t App_FsmMeterProbeAndStore(void);
 static uint32_t App_FsmMeterApplyPostNbiotPowerOffGuard(const char *p_logTag);
-static AppStatus_t App_FsmBootMeterProbeOnce(const char *p_tag);   /* [METER-PROBE-FRONT] */
+static AppStatus_t App_FsmBootMeterProbeOnce(const char *p_tag); /* [METER-PROBE-FRONT] */
 static AppStatus_t App_FsmMeterScheduleConsumeDueNow(void);
 static AppStatus_t App_FsmTxScheduleConsumeDueNow(uint8_t *p_consumed);
 static AppStatus_t App_FsmTxScheduleCheckDue(uint8_t *p_due);
@@ -224,7 +224,7 @@ static uint8_t App_FsmScheduleIsEarlierOrEqual(uint32_t lhsDateKey,
                                                uint32_t rhsMsOfDay);
 static AppStatus_t App_FsmTxScheduleApplyMeterProximityGuard(uint32_t *p_dueDateKey,
                                                              uint32_t *p_dueMsOfDay);
-AppStatus_t App_FsmGetNextQrepDueTime(AppDateTime_t *p_dueTime);   /* [QREP-SCHEDULE] 3단계 min-due 합류용 */
+AppStatus_t App_FsmGetNextQrepDueTime(AppDateTime_t *p_dueTime); /* [QREP-SCHEDULE] 3단계 min-due 합류용 */
 static void App_FsmUsimHoldClear(void);
 static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase);
 static AppStatus_t App_FsmUsimHoldGateNbiotWake(uint8_t *p_blocked);
@@ -270,7 +270,7 @@ static uint8_t g_appFsmMgmtTxCarryPendingAfterAbort = APP_FALSE;
 static uint8_t g_appFsmMgmtTxFirePending = APP_FALSE;
 /* [TX-AFTER-METER 2026-11-26] 충돌 wake 에서 검침 완료 후 전송 판정을 이어가기 위한 예약.
  * g_appFsmWakeCollectionPending 과 분리한다(그 플래그는 부팅/NFC/hold 등 다수 경로가 공유). */
-static uint8_t  g_appFsmTxAfterMeterPending = APP_FALSE;
+static uint8_t g_appFsmTxAfterMeterPending = APP_FALSE;
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 dedupe(날짜키). RAM 전용(리셋 시 초기화). */
 static uint32_t g_appFsmMgmtTxLastFiredDateKey = 0u;
 static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx);
@@ -291,14 +291,14 @@ static void App_FsmNfcWakeupCallback(NFC_WakeupEvent_t event)
 static AppStatus_t App_FsmMeterApplyKindBaud(void)
 {
     uint32_t want = (uint32_t)APP_METER_BAUDRATE_FOR_KIND(App_DeviceConfigGetMeterKind());
-    uint32_t ovr  = App_DeviceConfigGetMeterBaudOverride();
+    uint32_t ovr = App_DeviceConfigGetMeterBaudOverride();
 
     /* [DEVCFG-NET] baud 강제값(devcfg[118..121])이 있으면 종류 기반 값보다 우선한다. */
     if (ovr != 0u)
     {
         want = ovr;
     }
- 
+
     if ((uint32_t)APP_UART_METER_HANDLE->Init.BaudRate == want)
     {
         return APP_STATUS_OK;
@@ -407,73 +407,73 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
     /* [METER-KIND] 런타임 분기: 저장값이 SC1XXX 이면 아래 블록 수행 */
     if (App_DeviceConfigGetMeterKind() == (uint8_t)APP_METER_KIND_SC1XXX)
     {
-    uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
-    uint8_t storageEnabledPrev;
-    AppStatus_t status;
-    uint32_t elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[MeterWake]]");
+        uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
+        uint8_t storageEnabledPrev;
+        AppStatus_t status;
+        uint32_t elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard("[[MeterWake]]");
 
-    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter probe start (since NBIOT power-off done=%lu ms)",
-             (unsigned long)elapsedSincePowerOffDoneMs);
+        APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter probe start (since NBIOT power-off done=%lu ms)",
+                 (unsigned long)elapsedSincePowerOffDoneMs);
 
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-    HAL_Delay(125u);
-    HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    HAL_Delay(300u);
- 
-    status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] uart reinit failed status=%ld -> store placeholder record",
-                 (long)status);
-        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
-        return status;
-    }
+        App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
+        HAL_Delay(125u);
+        HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        HAL_Delay(300u);
 
-    status = App_FsmMeterReceiveBlocking(meterReply,
-                                         APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
-                                         APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
-
-    HAL_Delay(100u);
-    App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] uart rx failed/timeout status=%ld -> store placeholder record",
-                 (long)status);
-        /* [DIAG-BITS] TX0_MON 판독: 단선(HIGH 정적)=bit12, 불량(ACTIVE)=bit13 */
-        if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
+        status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
+        if (status != APP_STATUS_OK)
         {
-            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
+            APP_LOGW("FSM", "[[MeterWake]] uart reinit failed status=%ld -> store placeholder record",
+                     (long)status);
+            (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+            return status;
         }
-        (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
-        return status;
-    }
 
-    App_LogHexDump(APP_LOG_LEVEL_DEBUG,
-                   "FSM",
-                   (const uint8_t *)meterReply,
-                   APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+        status = App_FsmMeterReceiveBlocking(meterReply,
+                                             APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
+                                             APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
 
-    storageEnabledPrev = App_MeterIsStorageEnabled();
-    App_MeterSetStorageEnabled(APP_TRUE);
-    status = App_MeterSC1xxxProcessReceivedData((const uint8_t *)meterReply,
-                                                APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
-    App_MeterSetStorageEnabled(storageEnabledPrev);
-    if (status != APP_STATUS_OK)
-    {
-        APP_LOGW("FSM", "[[MeterWake]] process received data reported status=%ld", (long)status);
-        return status;
-    }
+        HAL_Delay(100u);
+        App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "[[MeterWake]] uart rx failed/timeout status=%ld -> store placeholder record",
+                     (long)status);
+            /* [DIAG-BITS] TX0_MON 판독: 단선(HIGH 정적)=bit12, 불량(ACTIVE)=bit13 */
+            if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
+            {
+                App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
+            }
+            (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+            return status;
+        }
 
-    APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter record stored");
-    return APP_STATUS_OK;
+        App_LogHexDump(APP_LOG_LEVEL_DEBUG,
+                       "FSM",
+                       (const uint8_t *)meterReply,
+                       APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+
+        storageEnabledPrev = App_MeterIsStorageEnabled();
+        App_MeterSetStorageEnabled(APP_TRUE);
+        status = App_MeterSC1xxxProcessReceivedData((const uint8_t *)meterReply,
+                                                    APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN);
+        App_MeterSetStorageEnabled(storageEnabledPrev);
+        if (status != APP_STATUS_OK)
+        {
+            APP_LOGW("FSM", "[[MeterWake]] process received data reported status=%ld", (long)status);
+            return status;
+        }
+
+        APP_LOGN("FSM", "[[MeterWake]] scheduled SC1xxx meter record stored");
+        return APP_STATUS_OK;
     }
-    static const uint8_t meterWakeFrame[] = { 0x10, 0x5B, 0x01, 0x5C, 0x16 };
+    static const uint8_t meterWakeFrame[] = {0x10, 0x5B, 0x01, 0x5C, 0x16};
     uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
     uint8_t storageEnabledPrev;
     AppStatus_t status;
@@ -521,7 +521,7 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
         /* [DIAG-BITS] TX0_MON 판독: 단선(HIGH 정적)=bit12, 불량(ACTIVE)=bit13 */
         if (App_SelfTestProbeTx0MonActivityPublic() == APP_FALSE)
         {
-            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);   /* 단선(HIGH 정적)만 보고 */
+            App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
         }
         (void)App_MeterStorePlaceholderRecord(App_FsmBootMeterSrcType(), App_FsmBootMeterType());
         return status;
@@ -3382,7 +3382,7 @@ static uint32_t s_offPeakPassSec;
 
 static uint32_t App_FsmOffPeakDayOfYear(const AppDateTime_t *p_now)
 {
-    static const uint16_t kMonthStart[12] = {0u,31u,59u,90u,120u,151u,181u,212u,243u,273u,304u,334u};
+    static const uint16_t kMonthStart[12] = {0u, 31u, 59u, 90u, 120u, 151u, 181u, 212u, 243u, 273u, 304u, 334u};
     uint32_t m = ((p_now->month >= 1u) && (p_now->month <= 12u)) ? (uint32_t)p_now->month : 1u;
     uint32_t doy = (uint32_t)kMonthStart[m - 1u] + (uint32_t)p_now->day;
 
@@ -3408,14 +3408,17 @@ static uint8_t App_FsmOffPeakBlockedTooLong(const AppDateTime_t *p_now)
                    (uint32_t)p_now->second;
     uint32_t elapsed;
 
-    if (s_offPeakPassDoy == 0u) { return APP_FALSE; }
+    if (s_offPeakPassDoy == 0u)
+    {
+        return APP_FALSE;
+    }
     if (doy >= s_offPeakPassDoy)
     {
         elapsed = ((doy - s_offPeakPassDoy) * 86400u) + sec - s_offPeakPassSec;
     }
     else
     {
-        elapsed = 0u;   /* 연도 넘김 - 보수적으로 막지 않는다 */
+        elapsed = 0u; /* 연도 넘김 - 보수적으로 막지 않는다 */
     }
     return (elapsed >= (24u * 3600u)) ? APP_TRUE : APP_FALSE;
 }
@@ -3445,8 +3448,8 @@ static uint8_t App_FsmTxScheduleApplyOffPeakOnlyGate(const char *p_tag)
      * 결과라 부팅 직후에는 낡았다. auto 면 알고리즘에 매번 직접 물어, stale TRUE 때문에
      * 창 밖 송신이 몇 시간씩 밀리는 일을 막는다. */
     wantOffPeak = (opt.offPeakMode == APP_OFFPEAK_MODE_AUTO)
-                  ? App_CommWantsOffPeakOnly()
-                  : opt.offPeakOnly;
+                      ? App_CommWantsOffPeakOnly()
+                      : opt.offPeakOnly;
 
     if (wantOffPeak != APP_TRUE)
     {
@@ -4003,7 +4006,7 @@ static AppStatus_t App_FsmUsimHoldActivate(uint8_t phase)
             AppDateTime_t holdNow;
             if (RTC_GetTime(&holdNow) == APP_STATUS_OK)
             {
-                APP_LOGW("FSM", "[[TIMEBASE]] hold-calc now=%04u%02u%02u %02u:%02u:%02u src=%s baseSet=%u osc=%s",
+                APP_LOGW("FSM", "[[TIMEBASE]] hold-calc now=%04u%02u-%02u %02u:%02u:%02u src=%s baseSet=%u osc=%s",
                          (unsigned int)holdNow.year, (unsigned int)holdNow.month, (unsigned int)holdNow.day,
                          (unsigned int)holdNow.hour, (unsigned int)holdNow.minute, (unsigned int)holdNow.second,
                          App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc),
@@ -4817,7 +4820,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                     APP_LOGW("FSM", "[[BootLiveTx]] boot probe cache empty -> probe here");
                     liveProbeStatus = App_FsmMeterProbeNoStore("[[BootLiveTx]]", &bootLiveRecord);
                 }
- 
+
                 if (liveProbeStatus != APP_STATUS_OK)
                 {
                     APP_LOGW("FSM", "[[BootLiveTx]] live meter probe failed status=%d, fallback to placeholder to force first send",
@@ -5181,10 +5184,13 @@ static const char *App_FsmStorageModeName(AppFsmStorageMode_t mode)
 {
     switch (mode)
     {
-        case APP_FSM_STORAGE_MODE_NORMAL:  return "NORMAL";
-        case APP_FSM_STORAGE_MODE_DORMANT: return "DORMANT";
-        case APP_FSM_STORAGE_MODE_BOOT_PROBE:
-        default:                           return "BOOT_PROBE";
+    case APP_FSM_STORAGE_MODE_NORMAL:
+        return "NORMAL";
+    case APP_FSM_STORAGE_MODE_DORMANT:
+        return "DORMANT";
+    case APP_FSM_STORAGE_MODE_BOOT_PROBE:
+    default:
+        return "BOOT_PROBE";
     }
 }
 

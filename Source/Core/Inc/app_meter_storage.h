@@ -151,10 +151,13 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  3 : 128B 레이아웃 (현재). 서버 주소/포트·baud·통신 임계값 포함.
  * 양산 전이므로 구 슬롯과의 호환(마이그레이션)은 두지 않는다. payloadSize 가 바뀌면
  * 종전 슬롯은 크기 불일치로 무효 처리되고 기본값으로 재시작한다. */
-#define APP_DEVCFG_VERSION                (7u)
+#define APP_DEVCFG_VERSION                (8u)
 
 /* [DEVCFG-NET] 서버 도메인 최대 길이(바이트, NUL 제외). */
 #define APP_DEVCFG_DOMAIN_LEN             (40u)
+/* [SERVCODE-CFG 2026-12-15] LG U+ 플랫폼 서비스 코드 길이(NUL 제외, 고정 4자).
+ * EEPROM 에는 NUL 없이 4바이트만 저장하고, RAM 구조체에서는 +1 로 NUL 을 붙인다. */
+#define APP_DEVCFG_SERVCODE_LEN           (4u)
 #define APP_DEVCFG_DOMAIN_MAX_STRLEN      (APP_DEVCFG_DOMAIN_LEN - 1u)
 /* [DEVCFG-NET] 서버 설정 기록 마커. 이 값이 아니면 미설정 -> build_config 기본값 사용. */
 #define APP_DEVCFG_NET_MARKER             (0x6Eu)
@@ -193,6 +196,8 @@ typedef struct
     uint16_t qrepPort;                             /* 0 = 기본 */
     uint16_t platformPort;                            /* [PLATFORM-CFG] 0 = 기본 */
     uint32_t meterBaudOverride;                    /* 0 = kind 기반 자동 */
+    /* [SERVCODE-CFG] 플랫폼 서비스 코드 4자 + NUL. 미설정/무효면 기본값(ADJ1). */
+    char     servCode[APP_DEVCFG_SERVCODE_LEN + 1u];
 } AppDevCfgNet_t;
 
 typedef union
@@ -204,7 +209,7 @@ typedef union
     /* [DEVCFG-NET 2026-12-03] 64B -> 128B. 앞 64B 는 종전 레이아웃 그대로 두고
      * 64..127 에 서버 주소/포트·계량기 baud·통신 임계값을 배치한다.
      * 슬롯 stride 는 1024/4 = 256B 이므로 128B payload 는 여유 있게 들어간다. */
-    uint8_t raw[226];
+    uint8_t raw[230];
 
     struct
     {
@@ -273,13 +278,19 @@ typedef union
         uint8_t platformDomain[APP_DEVCFG_DOMAIN_LEN];  /* [185..224] */
 
         /* ===== [SNR-XWEAK 2026-12-04] 225 : 극약전계 SNR 임계값 =====
-         * 기존 225B 레이아웃을 한 바이트도 건드리지 않고 뒤에 덧붙인다. -> 총 226B */
+         * 기존 225B 레이아웃을 한 바이트도 건드리지 않고 뒤에 덧붙인다. -> 여기까지 226B */
         int8_t  snrExtremeWeakDb;      /* [225] SNR(dB) 이 값 이하면 극약전계 (기본 0) */
+
+        /* ===== [SERVCODE-CFG 2026-12-15] 226..229 : LG U+ 플랫폼 서비스 코드 =====
+         * AT+QLWEPNS=0,<code> 및 QLWMBSPS 첫 필드에 쓰는 4자. NUL 패딩 없이 4바이트 고정.
+         * 영문 대문자/숫자만 허용(특수문자 불가). 4바이트가 모두 0x00 이면 미설정 ->
+         * APP_BC95_PLATFORM_LGU_SERVCODE_STRING(ADJ1) 기본값을 쓴다. -> 총 230B */
+        uint8_t servCode[APP_DEVCFG_SERVCODE_LEN];  /* [226..229] 서비스 코드 ASCII */
     };
 } AppDeviceConfig_t;
 
 /* 모든 멤버가 바이트 폭 정수이므로 패딩 없이 176B 여야 한다. */
-typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 226u) ? 1 : -1];
+typedef char AppDeviceConfig_t_size_check[(sizeof(AppDeviceConfig_t) == 230u) ? 1 : -1];
 
 /* Bank1 low-level EEPROM I/O */
 AppStatus_t App_StorageConfigEepromRead (uint32_t offset, void *p_data, uint32_t sizeBytes);
@@ -327,6 +338,11 @@ AppStatus_t App_DeviceConfigSetBuzzerEnabled(uint8_t enable);
  *  - 저장: 도메인은 1..47자 출력가능 ASCII, 포트 1..65535, baud 0 또는 300..115200. */
 void        App_DeviceConfigGetNet(AppDevCfgNet_t *p_out);
 AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in);
+/* [SERVCODE-CFG 2026-12-15] 플랫폼 서비스 코드.
+ *  - Valid(): 정확히 4자, 영문 대문자/숫자만. NULL/짧음/특수문자/소문자 = 무효.
+ *  - GetServCode(): 항상 유효한 4자+NUL 을 돌려준다(미설정이면 기본값). */
+uint8_t     App_DeviceConfigServCodeValid(const char *p_code);
+const char *App_DeviceConfigGetServCode(void);
 /* 개별 조회 편의 (내부에서 위 캐시를 재사용). */
 const char *App_DeviceConfigGetServerDomain(void);
 uint16_t    App_DeviceConfigGetServicePort(void);

@@ -105,7 +105,9 @@
 /* [PLATFORM-CFG 2026-12-04] AT+QLWSERVERIP 명령은 EEPROM 값
  * (platform_domain / platform_port)으로 런타임 생성한다. */
 #define APP_BC95_AT_CMD_LGU_QBOOTSTRAPHOLDOFF_SET_0 "AT+QBOOTSTRAPHOLDOFF=0\r\n"
-#define APP_BC95_AT_CMD_LGU_QLWEPNS_AUTO_SET      "AT+QLWEPNS=0," APP_BC95_PLATFORM_LGU_SERVCODE_STRING "\r\n"
+/* [SERVCODE-CFG 2026-12-15] 서비스 코드는 EEPROM(devcfg[226..229])에서 읽어
+ * 런타임에 명령을 만든다. 접두부만 매크로로 두고 코드는 호출 지점에서 붙인다. */
+#define APP_BC95_AT_CMD_LGU_QLWEPNS_SET_PREFIX     "AT+QLWEPNS=0,"
 //realtime 생성.
 //#define APP_BC95_AT_CMD_LGU_QLWMBSPS_SET     "AT+QLWMBSPS=" APP_BC95_PLATFORM_LGU_MBSPS_STRING "\r\n"
 
@@ -7770,7 +7772,7 @@ static AppStatus_t App_NbiotBuildMbspsParams(char *p_out, size_t outSize)
     }
 
     n = snprintf(p_out, outSize, "%s,%s,%s,%s,%s",
-                 APP_BC95_PLATFORM_LGU_SERVCODE_STRING,
+                 App_DeviceConfigGetServCode(),
                  serial,
                  mdn,
                  tail6,
@@ -7842,7 +7844,15 @@ static AppStatus_t App_NbiotSyncPlatformParams(void)
     /* EPNS */
     //same = (App_NbiotQueryNormalized(APP_BC95_AT_CMD_QLWEPNS_QUERY) == APP_TRUE) ? App_NbiotRxHas(APP_BC95_PLATFORM_LGU_EPNS_STRING) : APP_FALSE;
     same = APP_FALSE; //default use auto mode.
-    status = App_NbiotApplyParam(same, APP_BC95_AT_CMD_LGU_QLWEPNS_AUTO_SET, "AT+QLWEPNS=0,...");
+    {
+        /* "AT+QLWEPNS=0," (13) + 코드 4 + "\r\n" (2) + NUL = 20B. 32B 면 충분하다. */
+        char epnsCmd[32];
+
+        (void)snprintf(epnsCmd, sizeof(epnsCmd), "%s%s\r\n",
+                       APP_BC95_AT_CMD_LGU_QLWEPNS_SET_PREFIX,
+                       App_DeviceConfigGetServCode());
+        status = App_NbiotApplyParam(same, epnsCmd, "AT+QLWEPNS=0,...");
+    }
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     /* MBSPS: SIM 정보로 런타임 조립. 정보가 없으면 쓰지 않고 모뎀 기존값 유지 */

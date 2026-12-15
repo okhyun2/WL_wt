@@ -7,6 +7,13 @@
 #include "app_nbiot.h"            /* [SIM-GUARD] App_NBIoTGetSimIccid / ForceReadSimIccid */
 #include "app_meter_server_format.h"  /* [SIM-GUARD] App_MeterServerOptionsClear */
 
+/* [SERVCODE-CFG 2026-12-15] 기본 서비스 코드 길이 검사.
+ *  #if 로는 sizeof 를 쓸 수 없으므로(전처리기는 sizeof 를 평가하지 않는다),
+ *  파일 스코프 typedef 의 배열 크기로 검사한다. 길이가 APP_DEVCFG_SERVCODE_LEN 과
+ *  다르면 -1 이 되어 "size of array is negative" 로 컴파일이 막힌다. */
+typedef char app_devcfg_servcode_len_check
+    [(sizeof(APP_BC95_PLATFORM_LGU_SERVCODE_STRING) == (APP_DEVCFG_SERVCODE_LEN + 1u)) ? 1 : -1];
+
 typedef struct APP_METER_STORAGE_PACKED
 {
     uint32_t magic;
@@ -1020,6 +1027,12 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
         (void)memcpy(p_config->mgmtDomain, APP_DEFAULT_MGMT_DOMAIN, mlen);
     }
 
+    /* [SERVCODE-CFG 2026-12-15] 플랫폼 서비스 코드 기본값.
+     * 매크로 길이 검사는 파일 스코프 typedef(app_devcfg_servcode_len_check)가 한다.
+     * #if 는 sizeof 를 평가할 수 없어 "missing binary operator before token (" 가 난다. */
+    (void)memcpy(p_config->servCode, APP_BC95_PLATFORM_LGU_SERVCODE_STRING,
+                 (size_t)APP_DEVCFG_SERVCODE_LEN);
+
     /* [PROD-SPLIT 2026-12-01] 겹침 제거 전에는 simMarker(0xA5)가 resetEnable 자리에
      * 있어 provision 이후 실효값이 항상 '허용'이었다. 필드를 분리하면서 현장 동작이
      * 바뀌지 않도록 같은 기본값(허용)으로 둔다. 원격 리셋을 막으려면 0u. */
@@ -1330,6 +1343,10 @@ static void app_net_cache_load(void)
     s_appNetCache.platformPort = (uint16_t)APP_DEFAULT_PLATFORM_PORT;
     (void)memcpy(s_appNetCache.platformDomain, APP_DEFAULT_PLATFORM_DOMAIN,
                  strlen(APP_DEFAULT_PLATFORM_DOMAIN));
+    /* [SERVCODE-CFG] 슬롯이 비었거나 무효면 기본값을 쓴다. */
+    (void)memcpy(s_appNetCache.servCode, APP_BC95_PLATFORM_LGU_SERVCODE_STRING,
+                 (size_t)APP_DEVCFG_SERVCODE_LEN);
+    s_appNetCache.servCode[APP_DEVCFG_SERVCODE_LEN] = '\0';
 
     /* [MGMT-DEFAULT 2026-12-04] 관제 서버도 로드 전에 기본값을 채운다.
      * 종전에는 로드 성공 분기에서만 채워서, 슬롯이 무효(payload 크기 변경 등)면
@@ -1380,6 +1397,19 @@ static void app_net_cache_load(void)
         if (s_appNetCache.platformPort == 0u)
         {
             s_appNetCache.platformPort = (uint16_t)APP_DEFAULT_PLATFORM_PORT;
+        }
+
+        /* [SERVCODE-CFG 2026-12-15] 서비스 코드. 4바이트 고정이라 NUL 이 없으므로
+         * 지역 버퍼에 옮겨 NUL 을 붙인 뒤 검증한다. 무효(전부 0x00 포함)면 기본값 유지. */
+        {
+            char sc[APP_DEVCFG_SERVCODE_LEN + 1u];
+
+            (void)memcpy(sc, dev.servCode, (size_t)APP_DEVCFG_SERVCODE_LEN);
+            sc[APP_DEVCFG_SERVCODE_LEN] = '\0';
+            if (App_DeviceConfigServCodeValid(sc) == APP_TRUE)
+            {
+                (void)memcpy(s_appNetCache.servCode, sc, sizeof(s_appNetCache.servCode));
+            }
         }
 
         s_appNetCache.qrepDomain[APP_DEVCFG_DOMAIN_LEN - 1u] = '\0';
@@ -1444,6 +1474,32 @@ uint16_t App_DeviceConfigGetPlatformPort(void)
 {
     app_net_cache_load();
     return s_appNetCache.platformPort;
+}
+
+/* [SERVCODE-CFG 2026-12-15] 정확히 APP_DEVCFG_SERVCODE_LEN 자, 영문 대문자/숫자만.
+ * 소문자·특수문자·짧은 문자열은 모두 무효다(모뎀 AT 파라미터라 공백/쉼표가 특히 위험). */
+uint8_t App_DeviceConfigServCodeValid(const char *p_code)
+{
+    size_t i;
+
+    if (p_code == NULL) { return APP_FALSE; }
+
+    for (i = 0u; i < (size_t)APP_DEVCFG_SERVCODE_LEN; i++)
+    {
+        char c = p_code[i];
+
+        if (!(((c >= 'A') && (c <= 'Z')) || ((c >= '0') && (c <= '9'))))
+        {
+            return APP_FALSE;
+        }
+    }
+    return (uint8_t)((p_code[APP_DEVCFG_SERVCODE_LEN] == '\0') ? APP_TRUE : APP_FALSE);
+}
+
+const char *App_DeviceConfigGetServCode(void)
+{
+    app_net_cache_load();
+    return s_appNetCache.servCode;
 }
 
 uint32_t App_DeviceConfigGetMeterBaudOverride(void)
@@ -1595,6 +1651,13 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
         return APP_STATUS_INVALID_PARAM;
     }
 
+    /* [SERVCODE-CFG 2026-12-15] 서비스 코드 형식 검증. RAM 구조체는 NUL 포함 5바이트이므로
+     * 4자 + NUL 을 요구한다(빈 값도 거부 — 기본값을 쓰려면 명시적으로 ADJ1 을 넣는다). */
+    if (App_DeviceConfigServCodeValid(p_in->servCode) != APP_TRUE)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+
     (void)memset(&dev, 0, sizeof(dev));
     status = App_DeviceConfigLoad(&dev);
     if (status != APP_STATUS_OK)
@@ -1635,6 +1698,8 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     }
     dev.platformPortLe[0] = (uint8_t)(p_in->platformPort & 0xFFu);
     dev.platformPortLe[1] = (uint8_t)((p_in->platformPort >> 8) & 0xFFu);
+    /* [SERVCODE-CFG] 4바이트 고정 (NUL 없이 저장). */
+    (void)memcpy(dev.servCode, p_in->servCode, (size_t)APP_DEVCFG_SERVCODE_LEN);
 
     status = App_DeviceConfigSave(&dev);
     if (status == APP_STATUS_OK)
@@ -1649,8 +1714,9 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
                  (unsigned)p_in->qrepPort,
                  (qlen != 0u) ? p_in->qrepDomain : APP_DEFAULT_QREP_DOMAIN,
                  (unsigned long)p_in->meterBaudOverride);
-        APP_LOGN("CFG", "[[NetCfg]] platform=%u@%s", (unsigned)p_in->platformPort,
-                 (plen != 0u) ? p_in->platformDomain : APP_DEFAULT_PLATFORM_DOMAIN);
+        APP_LOGN("CFG", "[[NetCfg]] platform=%u@%s servcode=%s", (unsigned)p_in->platformPort,
+                 (plen != 0u) ? p_in->platformDomain : APP_DEFAULT_PLATFORM_DOMAIN,
+                 p_in->servCode);
     }
     return status;
 }
@@ -1685,8 +1751,8 @@ void App_DeviceConfigInfo(void)
                  (net.mgmtDomain[0] != '\0') ? net.mgmtDomain : APP_DEFAULT_MGMT_DOMAIN,
                  (unsigned)net.qrepPort, net.qrepDomain,
                  (unsigned long)net.meterBaudOverride);
-        APP_LOGI("CFG", "platform: %u@%s (devcfg[185..224])",
-                 (unsigned)net.platformPort, net.platformDomain);
+        APP_LOGI("CFG", "platform: %u@%s servcode=%s (devcfg[185..229])",
+                 (unsigned)net.platformPort, net.platformDomain, net.servCode);
     }
 }
  

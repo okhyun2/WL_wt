@@ -85,6 +85,7 @@ typedef enum
     MCLI_F_MGMT_DOMAIN,         /* [DEVCFG-MGMT-INDEP] 관제 전용 호스트 (서비스와 독립) */
     MCLI_F_PLATFORM_DOMAIN,     /* [PLATFORM-CFG] 플랫폼 등록 서버 */
     MCLI_F_PLATFORM_PORT,       /* [PLATFORM-CFG] 플랫폼 등록 포트 */
+    MCLI_F_PLATFORM_SERVCODE,   /* [SERVCODE-CFG] 플랫폼 서비스 코드 4자 (A-Z0-9) */
     MCLI_F_RSRP_MARGIN,         /* [DEVCFG-NET] 약전계 복귀 여유 (dB) */
     MCLI_F_PRE_ABORT_RSRP,      /* [DEVCFG-NET] pre-attach 중단 RSRP */
     MCLI_F_PRE_ABORT_RSSI,      /* [DEVCFG-NET] pre-attach 중단 RSSI */
@@ -142,6 +143,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "mgmt_domain",      1u, MCLI_F_MGMT_DOMAIN,   MCLI_CAT_DEV },
     { "platform_domain",  1u, MCLI_F_PLATFORM_DOMAIN, MCLI_CAT_DEV },
     { "platform_port",    1u, MCLI_F_PLATFORM_PORT,   MCLI_CAT_DEV },
+    { "platform_servcode",1u, MCLI_F_PLATFORM_SERVCODE, MCLI_CAT_DEV },
     { "rsrp_margin",      1u, MCLI_F_RSRP_MARGIN,    MCLI_CAT_DEV },
     { "pre_abort_rsrp",   1u, MCLI_F_PRE_ABORT_RSRP, MCLI_CAT_DEV },
     { "pre_abort_rssi",   1u, MCLI_F_PRE_ABORT_RSSI, MCLI_CAT_DEV },
@@ -672,6 +674,9 @@ static void McliEmitConfig(uint8_t cat)
             McliWrite(buf);
             (void)snprintf(buf, sizeof(buf), "platform_port=%u\r\n", (unsigned)net.platformPort);
             McliWrite(buf);
+            /* [SERVCODE-CFG 2026-12-15] AT+QLWEPNS=0,<code> 에 쓰이는 4자 코드 */
+            (void)snprintf(buf, sizeof(buf), "platform_servcode=%s\r\n", net.servCode);
+            McliWrite(buf);
         }
 
         /* [OFFPEAK-CAT 2026-12-04] OP -> DEV 이동. 사용자 의도(auto/on/off)와
@@ -963,6 +968,27 @@ static void McliHandleSet(const char *p_key, const char *p_val)
 
     switch (kMcliKeys[(uint8_t)keyIdx].field)
     {
+        /* [SERVCODE-CFG 2026-12-15] 서비스 코드: 정확히 4자, 영문 대문자/숫자만.
+         * 도메인/포트와 달리 "빈 값=기본값" 을 허용하지 않는다(모뎀 AT 인자라
+         * 빈 문자열이면 AT+QLWEPNS=0, 가 되어 파라미터 오류가 난다). */
+        case MCLI_F_PLATFORM_SERVCODE:
+        {
+            AppDevCfgNet_t net;
+
+            App_DeviceConfigGetNet(&net);
+            (void)memset(net.servCode, 0, sizeof(net.servCode));
+            if (strlen(p_val) != (size_t)APP_DEVCFG_SERVCODE_LEN)
+            {
+                McliWrite("ERR 3 bad_value\r\n"); return;
+            }
+            (void)memcpy(net.servCode, p_val, (size_t)APP_DEVCFG_SERVCODE_LEN);
+            if (App_DeviceConfigSetNet(&net) != APP_STATUS_OK)
+            {
+                McliWrite("ERR 3 bad_value\r\n"); return;
+            }
+            McliWrite("OK\r\n");
+            return;
+        }
         case MCLI_F_QREP_DOMAIN:
         case MCLI_F_PLATFORM_DOMAIN:
         case MCLI_F_PLATFORM_PORT:
