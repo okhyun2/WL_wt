@@ -59,6 +59,19 @@ def _save_settings(data: dict) -> None:
         pass
 
 
+# [CLI-ONLY 2026-12-15] CLI 경로 판별.
+#  STM32CubeProgrammer.exe(GUI) 가 CLI 로 채택되면 verify() 의 '--version' 실행이
+#  GUI 를 띄우고 java 오류/타임아웃을 낸다. 파일 이름으로 엄격히 거른다.
+CLI_NAMES = ("stm32_programmer_cli.exe", "stm32_programmer_cli")
+
+
+def _is_cli_path(p) -> bool:
+    try:
+        return bool(p) and os.path.basename(str(p)).lower() in CLI_NAMES and os.path.isfile(p)
+    except Exception:
+        return False
+
+
 # 창/작업표시줄 아이콘 (64x64 PNG, base64)
 # exe 파일 아이콘은 빌드 시 wlwt.ico 로 지정한다(build_exe.bat / make_release.bat 참조).
 _ICON_PNG_B64 = (
@@ -117,7 +130,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.20.3"   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
+APP_VERSION = "3.20.4"   # [CLI-ONLY 2026-12-15] GUI exe 를 CLI 로 오인해 실행하던 문제 수정   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -846,10 +859,17 @@ class ProgrammerCli:
     # ── 탐색 ─────────────────────────────────────────────
     def _load_override(self) -> Optional[str]:
         d = _load_settings()
+        dirty = False
         for key in ("programmer_cli", "programmer_cli_cached"):
             p = d.get(key)
-            if p and os.path.isfile(p):
+            if _is_cli_path(p):
                 return p
+            if p:
+                # [CLI-ONLY] 예전 버전이 저장한 GUI exe 등 잘못된 값 제거
+                d.pop(key, None)
+                dirty = True
+        if dirty:
+            _save_settings(d)
         return None
 
     def _remember(self, path: str) -> None:
@@ -957,9 +977,11 @@ class ProgrammerCli:
                                 continue
                             v = str(v).strip('"')
                             if v.lower().endswith(".exe"):
-                                out.append(v)
-                                d = os.path.dirname(os.path.dirname(v))
-                                add_dir(d)
+                                # [CLI-ONLY] DisplayIcon 은 GUI exe 를 가리킨다.
+                                # exe 자체가 아니라 같은 폴더의 CLI 를 후보로 넣는다.
+                                exe_dir = os.path.dirname(v)
+                                out.append(os.path.join(exe_dir, exe))
+                                add_dir(os.path.dirname(exe_dir))
                             else:
                                 add_dir(v)
                 except OSError:
@@ -1048,7 +1070,7 @@ class ProgrammerCli:
         우선순위: 사용자 지정 > 레지스트리 > 표준 경로 > 드라이브 스캔.
         self.last_search 에 탐색 근거를 남겨 진단에 사용한다.
         """
-        if not force and self._cache and os.path.isfile(self._cache):
+        if not force and _is_cli_path(self._cache):
             self.path = self._cache
             return self._cache
 
@@ -1072,7 +1094,7 @@ class ProgrammerCli:
                 if not c or c in seen:
                     continue
                 seen.add(c)
-                if os.path.isfile(c):
+                if _is_cli_path(c):
                     self.last_search.append(f"  발견: {c}")
                     self._cache, self.path = c, c
                     self._remember(c)
@@ -1086,13 +1108,25 @@ class ProgrammerCli:
         exe = path or self.path or self.locate()
         if not exe:
             return False, "경로 없음"
+        if not _is_cli_path(exe):
+            # [CLI-ONLY] GUI(STM32CubeProgrammer.exe)를 '--version' 으로 실행하지 않는다.
+            return False, f"CLI 실행 파일이 아닙니다: {os.path.basename(str(exe))}"
+        kw = {}
+        if platform.system() == "Windows":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             r = subprocess.run([exe, "--version"], capture_output=True, text=True,
-                               timeout=15, cwd=os.path.dirname(exe) or None)
+                               timeout=15, cwd=os.path.dirname(exe) or None,
+                               errors="replace", **kw)
             out = (r.stdout or "") + (r.stderr or "")
-            line = next((l.strip() for l in out.splitlines() if l.strip()), "")
+            # 첫 줄은 '-----' 장식선이므로 버전 번호를 직접 찾는다.
+            m = re.search(r"STM32CubeProgrammer\s+(?:version\s*:?\s*)?v?(\d+(?:\.\d+)+)",
+                          out, re.I)
+            line = next((l.strip() for l in out.splitlines()
+                         if l.strip() and l.strip().strip("-")), "")
             if r.returncode == 0:
-                return True, line[:80] or "정상"
+                return True, (f"v{m.group(1)}" if m else line[:80]) or "정상"
+
             return False, f"종료 코드 {r.returncode}: {line[:60]}"
         except subprocess.TimeoutExpired:
             return False, "응답 시간 초과 (15초)"
@@ -1148,9 +1182,10 @@ class ProgrammerCli:
 
     def read_info(self, port: str) -> Tuple[bool, str, dict]:
         """칩 정보 + 옵션바이트를 읽는다 (장치가 BOOT0 상태여야 한다)."""
-        if not self.path:
+        if not _is_cli_path(self.path):
+            self.path = None
             self.locate()
-        if not self.path:
+        if not _is_cli_path(self.path):
             return False, "STM32CubeProgrammer 를 찾을 수 없습니다.", {}
         kwargs = {}
         if platform.system() == "Windows":
@@ -1266,80 +1301,110 @@ class ProgrammerCli:
 
     @staticmethod
     def _clean_gui_env(exe_dir: str) -> dict:
-        """GUI 런처가 자기 번들 JRE 를 쓰도록 자바 관련 환경변수를 제거한 env 를 만든다.
+        """GUI 자식 프로세스용 깨끗한 환경을 만든다.
 
-        [CUBE-GUI-FIX 2026-12-15] STM32CubeProgrammer.exe 는 자기 폴더의 JRE 를 쓰는데,
-        부모 프로세스에 JAVA_HOME / JRE_HOME / JAVA_TOOL_OPTIONS / _JAVA_OPTIONS /
-        JDK_HOME / CLASSPATH 가 있으면 그쪽을 먼저 물는다. 그 JRE 가 32bit 이거나
-        버전이 맞지 않으면 GUI 가 뜨자마자
-
-            CubeProgrammer_API or one of its dependencies is missing.
-            Please try reinstalling the program or check your java architecture.
-
-        로 죽는다(실측 v3.20.2, COM4 세션 중 GUI 실행 시).
-        또 exe 폴더를 PATH 앞에 넣어 동반 DLL(CubeProgrammer_API.dll 등)을 찾게 한다.
+        [FROZEN-ENV 2026-12-15] PyInstaller onefile 은 _MEIPASS 를 PATH/DLL 검색 경로에
+        넣고 TCL/TK 등 변수를 설정한다. 이것이 CubeProgrammer GUI 로 상속되면
+        CubeProgrammer_API.dll 의존 DLL(MSVCP140 등)을 _MEI 폴더에서 잘못 읽어
+        'CubeProgrammer_API or one of its dependencies is missing' 로 죽는다(exe 에서만 재현).
         """
         env = dict(os.environ)
         for k in ("JAVA_HOME", "JRE_HOME", "JDK_HOME",
-                  "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH"):
+                  "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH",
+                  "TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2",
+                  "PYTHONHOME", "PYTHONPATH"):
             env.pop(k, None)
+        for k in list(env.keys()):
+            if k.upper().startswith("_PYI"):
+                env.pop(k, None)
+
+        mei = getattr(sys, "_MEIPASS", None)
+        parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+        if mei:
+            mei_n = os.path.normcase(os.path.abspath(mei))
+            parts = [p for p in parts
+                     if not os.path.normcase(os.path.abspath(p)).startswith(mei_n)]
         if exe_dir:
-            env["PATH"] = exe_dir + os.pathsep + env.get("PATH", "")
+            parts.insert(0, exe_dir)
+        env["PATH"] = os.pathsep.join(parts)
         return env
 
-    def open_gui(self) -> Tuple[bool, str]:
-        """STM32CubeProgrammer GUI 를 실행한다(기록은 사용자가 GUI 에서 수행).
+    @staticmethod
+    def _reset_dll_dir():
+        """[FROZEN-ENV] 부트로더가 설정한 SetDllDirectory(_MEIPASS) 를 해제한다.
+        자식 프로세스는 생성 시점의 DLL 검색 경로를 상속하므로 생성 직전에 호출한다."""
+        if platform.system() != "Windows" or not getattr(sys, "frozen", False):
+            return None
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+            return getattr(sys, "_MEIPASS", None)
+        except Exception:
+            return None
 
-        [NO-FUSING 2026-11-30] 이 툴은 플래시 기록을 제공하지 않는다. 기록은
-        검증된 STM32CubeProgrammer GUI 에서 하고, 툴은 칩 정보 확인과 안내만 한다.
-        """
+    @staticmethod
+    def _restore_dll_dir(prev):
+        if prev:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetDllDirectoryW(prev)
+            except Exception:
+                pass
+
+    def open_gui(self) -> Tuple[bool, str]:
+        """STM32CubeProgrammer GUI 를 실행한다(기록은 사용자가 GUI 에서 수행)."""
         exe = self.find_gui()
         if not exe:
             return False, ("STM32CubeProgrammer GUI 실행 파일을 찾지 못했습니다.\n"
                            "다음 화면에서 STM32CubeProgrammer.exe 를 직접 선택해 주십시오.\n"
                            "(보통 ...\\STMicroelectronics\\STM32Cube\\STM32CubeProgrammer\\bin\\"
                            "STM32CubeProgrammer.exe)")
+        if platform.system() != "Windows":
+            try:
+                subprocess.Popen([exe], **self.run_kwargs())
+                return True, exe
+            except Exception as e:
+                return False, f"GUI 실행 실패: {e}"
+
+        is_lnk = exe.lower().endswith(".lnk")
+        exe_dir = "" if is_lnk else (os.path.dirname(exe) or "")
+        env = self._clean_gui_env(exe_dir)
+        flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                 | getattr(subprocess, "DETACHED_PROCESS", 0))
+
+        prev = self._reset_dll_dir()
         try:
-            if platform.system() == "Windows":
-                if exe.lower().endswith(".lnk"):
-                    # .lnk 는 탐색기 셸이 처리한다(작업 폴더/인자/target 이 바로가기 안에 있음).
-                    os.startfile(exe)   # type: ignore[attr-defined]
-                    return True, exe
-
-                # [CUBE-GUI-FIX] 자바 환경변수를 걷어낸 env + exe 폴더 cwd/PATH 로 실행.
-                exe_dir = os.path.dirname(exe) or ""
-                proc = subprocess.Popen(
-                    [exe],
-                    cwd=exe_dir or None,
-                    env=self._clean_gui_env(exe_dir),
-                    close_fds=True,
-                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            if is_lnk:
+                # [FROZEN-ENV] os.startfile 은 env 를 지정할 수 없다.
+                # 정리된 env 로 cmd 의 start 를 거쳐 바로가기를 연다.
+                subprocess.Popen(
+                    ["cmd.exe", "/c", "start", "", exe],
+                    env=env, close_fds=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
-
-                # [CUBE-GUI-FIX] Popen 은 "띄우기만" 하면 성공이다. GUI 가 1~2초 뒤
-                # java 오류로 죽어도 True 를 돌려줘 로그에는 "실행했습니다" 가 찍혔다.
-                # 실제로 살아 있는지 확인하고, 죽었으면 그 사실을 그대로 보고한다.
-                time.sleep(1.5)
-                rc = proc.poll()
-                if rc is not None:
-                    return False, (
-                        "STM32CubeProgrammer 가 즉시 종료했습니다(exit code "
-                        f"{rc}).\n\n"
-                        "이 증상은 대개 GUI 가 자기 번들 JRE 대신 다른 Java 를 잡아\n"
-                        "생기는 것입니다(CubeProgrammer_API ... check your java architecture).\n\n"
-                        "확인 순서:\n"
-                        "  1) 시작 메뉴의 STM32CubeProgrammer 바로가기로 직접 실행\n"
-                        "  2) JAVA_HOME / JRE_HOME / _JAVA_OPTIONS 환경변수 제거 후 재시도\n"
-                        "  3) 32bit JRE 가 PATH 앞에 있으면 64bit 로 교체\n"
-                        "  4) 그래도 안 되면 [칩 정보 읽기] 는 정상이므로 CLI 로 기록"
-                    )
                 return True, exe
 
-            subprocess.Popen([exe], **self.run_kwargs())
-            return True, exe
+            proc = subprocess.Popen(
+                [exe], cwd=exe_dir or None, env=env,
+                close_fds=True, creationflags=flags,
+            )
         except Exception as e:
             return False, f"GUI 실행 실패: {e}"
+        finally:
+            self._restore_dll_dir(prev)
 
+        time.sleep(1.5)
+        rc = proc.poll()
+        if rc is not None:
+            return False, (
+                f"STM32CubeProgrammer 가 즉시 종료했습니다(exit code {rc}).\n\n"
+                "확인 순서:\n"
+                "  1) 시작 메뉴의 STM32CubeProgrammer 바로가기로 직접 실행\n"
+                "  2) JAVA_HOME / JRE_HOME / _JAVA_OPTIONS 환경변수 제거 후 재시도\n"
+                "  3) Microsoft Visual C++ 2015-2022 재배포 패키지(x64) 설치/복구\n"
+                "  4) 그래도 안 되면 [칩 정보 읽기] 는 정상이므로 CLI 로 기록"
+            )
+        return True, exe
 
 # ──────────────────────────────────────────────────────────────
 # 색상 / 스타일
@@ -2048,10 +2113,32 @@ class FieldToolApp(tk.Tk):
                             r'"<CubeProgrammer>\bin\STM32_Programmer_CLI.exe" -c port=COM4 br=115200 '
                             "-w firmware.hex 0x08000000 -v -rst")
 
-        self._check_cli()
+        # [CLI-ASYNC 2026-12-15] 부팅 중에는 탐색/실행하지 않는다(6단계 진입 시 확인).
+        self.lbl_cli.configure(text="6단계 진입 시 STM32CubeProgrammer 를 확인합니다.",
+                               fg=C_MUTED)
 
     def _check_cli(self, force: bool = False):
-        p = self.prog.locate(force=force)
+        """[CLI-ASYNC 2026-12-15] 탐색·검증을 작업 스레드에서 수행한다.
+
+        종전에는 UI 스레드에서 locate()(드라이브 스캔)와 verify()(최대 15초)를
+        실행해 화면이 멈췄다. 결과는 큐("ui", ("cli", ...))로 받아 _apply_cli_result 에서 표시한다.
+        """
+        try:
+            self.lbl_cli.configure(text="STM32CubeProgrammer 확인 중\u2026", fg=C_MUTED)
+        except Exception:
+            pass
+
+        def worker():
+            try:
+                p = self.prog.locate(force=force)
+                ok, msg = self.prog.verify(p) if p else (False, "")
+            except Exception as e:  # noqa: BLE001
+                p, ok, msg = None, False, str(e)[:80]
+            self.q.put(("ui", ("cli", p, ok, msg), None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_cli_result(self, p, ok, msg):
         if not p:
             self.lbl_cli.configure(
                 text="STM32CubeProgrammer 실행 파일을 자동으로 찾지 못했습니다.\n"
@@ -2061,7 +2148,6 @@ class FieldToolApp(tk.Tk):
                      "STM32CubeProgrammer\\bin\\STM32_Programmer_CLI.exe",
                 fg=C_ERR)
             return
-        ok, msg = self.prog.verify(p)
         if ok:
             self.lbl_cli.configure(text=f"STM32CubeProgrammer 확인됨 ({msg})\n{p}", fg=C_OK)
         else:
@@ -2086,6 +2172,12 @@ class FieldToolApp(tk.Tk):
             return
         if not os.path.isfile(path):
             messagebox.showerror(APP_TITLE, "선택한 파일이 없습니다.")
+            return
+        if not _is_cli_path(path):
+            messagebox.showerror(
+                APP_TITLE,
+                "STM32_Programmer_CLI.exe 를 선택하십시오.\n"
+                "(STM32CubeProgrammer.exe 는 GUI 이며 [STM32CubeProgrammer 열기] 에서 사용됩니다)")
             return
         self.prog.set_override(path)
         self._check_cli(force=True)
@@ -2217,6 +2309,13 @@ class FieldToolApp(tk.Tk):
         if payload[0] == "ports":
             _tag, ports = payload
             self._apply_ports(ports)
+            return
+        if payload[0] == "cli":
+            _tag, p, ok, msg = payload
+            try:
+                self._apply_cli_result(p, ok, msg)
+            except Exception:
+                pass
             return
     def _poll_queue(self):
         # [POLL-ROBUST 2026-11-30] 항목 하나에서 예외가 나도 큐 감시를 멈추지 않는다.
