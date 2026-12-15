@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.20.2"
+APP_VERSION = "3.20.3"   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -1190,6 +1190,14 @@ class ProgrammerCli:
         if ov:
             return ov
 
+        # [CUBE-GUI-FIX 2026-12-15] 시작 메뉴 바로가기(.lnk)를 exe 보다 먼저 본다.
+        #  설치 프로그램이 만든 .lnk 는 작업 폴더와 실행 컨텍스트가 올바르게 설정돼 있어
+        #  번들 JRE 를 정상적으로 찾는다. exe 를 직접 때리면 아래 open_gui 주석의
+        #  java architecture 오류가 나는 환경이 있다.
+        lnk = self._find_gui_lnk()
+        if lnk:
+            return lnk
+
         cli = self.path or self.locate()
         roots: List[str] = []
         if cli:
@@ -1225,26 +1233,59 @@ class ProgrammerCli:
             except Exception:
                 pass
 
-        # (c) 시작 메뉴 바로가기
-        if platform.system() == "Windows":
-            bases = [
-                os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
-                             "Microsoft", "Windows", "Start Menu", "Programs"),
-                os.path.join(os.environ.get("APPDATA", ""),
-                             "Microsoft", "Windows", "Start Menu", "Programs"),
-            ]
-            for base in bases:
-                if not base or not os.path.isdir(base):
-                    continue
-                for dirpath, dirnames, filenames in os.walk(base):
-                    if dirpath.count(os.sep) - base.count(os.sep) > 3:
-                        dirnames[:] = []
-                        continue
-                    for f in filenames:
-                        low = f.lower()
-                        if low.endswith(".lnk") and "cubeprogrammer" in low and "cli" not in low:
-                            return os.path.join(dirpath, f)
+        # (c) 시작 메뉴 바로가기 — 위에서 먼저 시도했으므로 여기서는 재시도하지 않는다.
         return None
+
+    def _find_gui_lnk(self):
+        """시작 메뉴의 STM32CubeProgrammer 바로가기(.lnk)를 찾는다.
+
+        [CUBE-GUI-FIX 2026-12-15] exe 직접 실행보다 .lnk 가 안전하다.
+        설치 프로그램이 만든 바로가기는 작업 폴더/타깃 인자를 올바르게 갖고 있어,
+        부모 프로세스의 자바 환경변수 영향을 덜 받는다.
+        """
+        if platform.system() != "Windows":
+            return None
+        bases = [
+            os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
+                         "Microsoft", "Windows", "Start Menu", "Programs"),
+            os.path.join(os.environ.get("APPDATA", ""),
+                         "Microsoft", "Windows", "Start Menu", "Programs"),
+        ]
+        for base in bases:
+            if not base or not os.path.isdir(base):
+                continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                if dirpath.count(os.sep) - base.count(os.sep) > 3:
+                    dirnames[:] = []
+                    continue
+                for f in filenames:
+                    low = f.lower()
+                    if low.endswith(".lnk") and "cubeprogrammer" in low and "cli" not in low:
+                        return os.path.join(dirpath, f)
+        return None
+
+    @staticmethod
+    def _clean_gui_env(exe_dir: str) -> dict:
+        """GUI 런처가 자기 번들 JRE 를 쓰도록 자바 관련 환경변수를 제거한 env 를 만든다.
+
+        [CUBE-GUI-FIX 2026-12-15] STM32CubeProgrammer.exe 는 자기 폴더의 JRE 를 쓰는데,
+        부모 프로세스에 JAVA_HOME / JRE_HOME / JAVA_TOOL_OPTIONS / _JAVA_OPTIONS /
+        JDK_HOME / CLASSPATH 가 있으면 그쪽을 먼저 물는다. 그 JRE 가 32bit 이거나
+        버전이 맞지 않으면 GUI 가 뜨자마자
+
+            CubeProgrammer_API or one of its dependencies is missing.
+            Please try reinstalling the program or check your java architecture.
+
+        로 죽는다(실측 v3.20.2, COM4 세션 중 GUI 실행 시).
+        또 exe 폴더를 PATH 앞에 넣어 동반 DLL(CubeProgrammer_API.dll 등)을 찾게 한다.
+        """
+        env = dict(os.environ)
+        for k in ("JAVA_HOME", "JRE_HOME", "JDK_HOME",
+                  "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH"):
+            env.pop(k, None)
+        if exe_dir:
+            env["PATH"] = exe_dir + os.pathsep + env.get("PATH", "")
+        return env
 
     def open_gui(self) -> Tuple[bool, str]:
         """STM32CubeProgrammer GUI 를 실행한다(기록은 사용자가 GUI 에서 수행).
@@ -1261,14 +1302,40 @@ class ProgrammerCli:
         try:
             if platform.system() == "Windows":
                 if exe.lower().endswith(".lnk"):
+                    # .lnk 는 탐색기 셸이 처리한다(작업 폴더/인자/target 이 바로가기 안에 있음).
                     os.startfile(exe)   # type: ignore[attr-defined]
-                else:
-                    # CLI 는 자기 폴더의 DLL 을 찾으므로 작업 폴더를 exe 위치로 둔다.
-                    subprocess.Popen([exe], cwd=os.path.dirname(exe) or None,
-                                     close_fds=True,
-                                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-            else:
-                subprocess.Popen([exe], **self.run_kwargs())
+                    return True, exe
+
+                # [CUBE-GUI-FIX] 자바 환경변수를 걷어낸 env + exe 폴더 cwd/PATH 로 실행.
+                exe_dir = os.path.dirname(exe) or ""
+                proc = subprocess.Popen(
+                    [exe],
+                    cwd=exe_dir or None,
+                    env=self._clean_gui_env(exe_dir),
+                    close_fds=True,
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                )
+
+                # [CUBE-GUI-FIX] Popen 은 "띄우기만" 하면 성공이다. GUI 가 1~2초 뒤
+                # java 오류로 죽어도 True 를 돌려줘 로그에는 "실행했습니다" 가 찍혔다.
+                # 실제로 살아 있는지 확인하고, 죽었으면 그 사실을 그대로 보고한다.
+                time.sleep(1.5)
+                rc = proc.poll()
+                if rc is not None:
+                    return False, (
+                        "STM32CubeProgrammer 가 즉시 종료했습니다(exit code "
+                        f"{rc}).\n\n"
+                        "이 증상은 대개 GUI 가 자기 번들 JRE 대신 다른 Java 를 잡아\n"
+                        "생기는 것입니다(CubeProgrammer_API ... check your java architecture).\n\n"
+                        "확인 순서:\n"
+                        "  1) 시작 메뉴의 STM32CubeProgrammer 바로가기로 직접 실행\n"
+                        "  2) JAVA_HOME / JRE_HOME / _JAVA_OPTIONS 환경변수 제거 후 재시도\n"
+                        "  3) 32bit JRE 가 PATH 앞에 있으면 64bit 로 교체\n"
+                        "  4) 그래도 안 되면 [칩 정보 읽기] 는 정상이므로 CLI 로 기록"
+                    )
+                return True, exe
+
+            subprocess.Popen([exe], **self.run_kwargs())
             return True, exe
         except Exception as e:
             return False, f"GUI 실행 실패: {e}"
