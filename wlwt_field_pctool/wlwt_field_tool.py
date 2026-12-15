@@ -130,7 +130,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.20.4"   # [CLI-ONLY 2026-12-15] GUI exe 를 CLI 로 오인해 실행하던 문제 수정   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
+APP_VERSION = "3.21.1"   # [CLI-ONLY 2026-12-15] GUI exe 를 CLI 로 오인해 실행하던 문제 수정   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -1402,7 +1402,7 @@ class ProgrammerCli:
                 "  1) 시작 메뉴의 STM32CubeProgrammer 바로가기로 직접 실행\n"
                 "  2) JAVA_HOME / JRE_HOME / _JAVA_OPTIONS 환경변수 제거 후 재시도\n"
                 "  3) Microsoft Visual C++ 2015-2022 재배포 패키지(x64) 설치/복구\n"
-                "  4) 그래도 안 되면 [칩 정보 읽기] 는 정상이므로 CLI 로 기록"
+                "  4) 그래도 안 되면 칩 정보 읽기(CLI)는 정상이므로 CLI 로 기록"
             )
         return True, exe
 
@@ -2062,19 +2062,18 @@ class FieldToolApp(tk.Tk):
                  wraplength=780, justify="left", anchor="w").pack(
             fill="x", padx=26, pady=(14, 6))
 
-        self.lbl_chip = tk.Label(f, text="칩 정보: 아직 읽지 않음 — 아래 [칩 정보 읽기] 를 누르십시오",
+        self.lbl_chip = tk.Label(f, text="칩 정보: 6단계에 들어오면 업데이트 모드 전환을 묻고 자동으로 읽습니다 (2단계 진입 상태 필요)",
                                  bg=C_WHITE, fg=C_MUTED, font=ui_font(10, True),
                                  wraplength=780, justify="left", anchor="w")
         self.lbl_chip.pack(fill="x", padx=26, pady=(0, 10))
 
         btnrow = tk.Frame(f, bg=C_WHITE)
         btnrow.pack(anchor="w", padx=26, pady=(0, 10))
-        self.btn_chip = ttk.Button(btnrow, text="칩 정보 읽기", style="Accent.TButton",
-                                   command=self._do_chip_info)
-        self.btn_chip.pack(side="left")
-        self.btn_cube = ttk.Button(btnrow, text="STM32CubeProgrammer 열기", style="Big.TButton",
+        # [AUTO-CHIP 2026-12-15] [칩 정보 읽기] 버튼 삭제 — 6단계 진입 시 자동 실행.
+        self.btn_chip = None
+        self.btn_cube = ttk.Button(btnrow, text="STM32CubeProgrammer 열기", style="Accent.TButton",
                                    command=self._do_open_cube)
-        self.btn_cube.pack(side="left", padx=(10, 0))
+        self.btn_cube.pack(side="left")
         ttk.Button(btnrow, text="경로 직접 지정", style="Big.TButton",
                    command=self._pick_cli).pack(side="left", padx=(10, 0))
         ttk.Button(btnrow, text="탐색 내역", style="Big.TButton",
@@ -2090,7 +2089,7 @@ class FieldToolApp(tk.Tk):
         tk.Label(guide, text="기록 절차 (STM32CubeProgrammer)", bg="#f4f7fb", fg=C_NAVY,
                  font=ui_font(10, True), anchor="w").pack(fill="x", padx=14, pady=(10, 4))
         steps = (
-            "1. 이 화면에서 [칩 정보 읽기] — 장치를 부트로더로 넘기고 칩/RDP 를 확인합니다.",
+            "1. 6단계에 들어오면 업데이트 모드 전환을 확인한 뒤, 장치를 부트로더로 넘기고 칩/RDP 를 표시합니다.",
             "2. [STM32CubeProgrammer 열기] 로 GUI 실행 → UART 선택 → "
             "Port: COM4 / Baudrate: 115200 / Parity: Even / Data: 8 / Stop: 1",
             "3. 필요하면 [Full chip erase] → [Open file] 로 .hex 선택 → "
@@ -2206,7 +2205,8 @@ class FieldToolApp(tk.Tk):
         self.btn_prev.configure(state="normal" if idx > 0 else "disabled")
         self.btn_next.configure(text="다음 →" if idx < len(self.STEPS) - 1 else "완료")
         if idx == 5:
-            self._check_cli()
+            # [AUTO-CHIP 2026-12-15] 전환 확인 → CLI 확인 + 칩 정보 자동 읽기
+            self.after(200, self._auto_fw_prepare)
         # [AUTO-READ 2026-12-02] 장치 진입 직후 상태 확인 단계로 자동 전환되면
         # 설정 읽기를 자동 실행한다(사용자가 [설정 읽기]를 누를 필요 없음).
         if idx == 2:
@@ -2561,6 +2561,7 @@ class FieldToolApp(tk.Tk):
                 self.lbl_enter.configure(text="대기 종료 — 장치가 응답하지 않았습니다", fg=C_WARN)
                 return
             self.state_.entered = True
+            self._fw_ready = False      # [AUTO-CHIP] 재진입 → 앱(유지보수) 모드
             self.link.start_keepalive(self._th_log)
             self.btn_enter.configure(text="장치 진입 대기 시작", command=self._do_enter)
             self.lbl_enter.configure(text="✓ 장치 진입 성공 — 유지보수 모드", fg=C_OK)
@@ -2830,6 +2831,17 @@ class FieldToolApp(tk.Tk):
 
     # ── STEP6 동작 ───────────────────────────────────────
     def _do_open_cube(self):
+        # [BOOT-GUARD 2026-12-15] 부트로더 상태가 아니면 GUI Connect 가
+        # 'Timeout ... waiting for acknowledgement' 로 실패한다.
+        if not self._fw_ready:
+            if not messagebox.askyesno(
+                    APP_TITLE,
+                    "장치가 아직 업데이트 모드(BOOT0)가 아닙니다.\n"
+                    "이대로 GUI 에서 Connect 하면 응답 시간 초과로 실패합니다.\n\n"
+                    "2단계에서 장치를 진입시킨 뒤 [6. 펌웨어 업데이트] 를 누르면\n"
+                    "업데이트 모드 전환을 묻고 자동으로 전환합니다.\n\n"
+                    "그래도 GUI 를 여시겠습니까? (수동으로 BOOT0 진입한 경우)"):
+                return
         # GUI 가 COM4 를 열 수 있도록 먼저 포트를 놓는다.
         if self.link.is_open:
             self._release_port_for_cube()
@@ -2855,32 +2867,148 @@ class FieldToolApp(tk.Tk):
         else:
             messagebox.showwarning(APP_TITLE, msg)
 
+    def _auto_fw_prepare(self, tries: int = 0):
+        """[AUTO-CHIP 2026-12-15] 6단계 진입 시 처리.
+
+        - 유지보수 모드(2단계 진입)면: 전환 확인 → 부트로더 전환 → 칩 정보 표시.
+        - 이미 부트로더 상태(_fw_ready)면: FW 명령을 다시 보낼 수 없으므로 CLI 확인만.
+        - 진입 전이면: 안내만 표시(팝업 없음). 진입 후 6단계를 다시 누르면 재시도.
+        """
+        if self.state_.step != 5:
+            return
+        if self._busy:
+            # 설정 읽기 등 앞 작업이 끝날 때까지 잠시 기다린다(최대 약 6초).
+            if tries < 20:
+                self.after(300, lambda: self._auto_fw_prepare(tries + 1))
+            else:
+                self._check_cli()
+            return
+        if self._fw_ready:
+            self._check_cli()
+            return
+        if not (self.link.is_open and self.state_.entered):
+            self._check_cli()
+            self.lbl_chip.configure(
+                text="칩 정보: 장치가 유지보수 모드가 아닙니다 — "
+                     "2단계에서 진입한 뒤 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
+                fg=C_WARN)
+            return
+        self._confirm_fw_mode()
+
+    def _confirm_fw_mode(self):
+        """[FW-CONFIRM 2026-12-15] 실수로 6단계에 들어온 경우를 막는다.
+
+        확인 시에만 부트로더(업데이트 모드)로 전환한다. 취소하면 장치는
+        유지보수 모드 그대로이며 포트도 열린 채 유지된다(3~5단계 작업 계속 가능).
+        """
+        if getattr(self, "_fw_ask_open", False):
+            return                          # 이미 확인 창이 떠 있음
+        self._fw_ask_open = True
+        try:
+            ok = messagebox.askokcancel(
+                APP_TITLE,
+                "장치를 업데이트 모드로 전환할까요?\n\n"
+                "· 장치가 부트로더(BOOT0)로 재시작되고 COM 포트가 해제됩니다.\n"
+                "· 전환 후 설정 변경(3~5단계)을 하려면 2단계에서 다시 진입해야 합니다.\n\n"
+                "[확인] 업데이트 모드로 전환하고 칩 정보를 읽습니다.\n"
+                "[취소] 전환하지 않습니다.",
+                icon="warning", default="cancel", parent=self)
+        finally:
+            self._fw_ask_open = False
+
+        if not ok:
+            self.log("업데이트 모드 전환을 취소했습니다 — 장치는 유지보수 모드 그대로입니다.")
+            self.lbl_chip.configure(
+                text="칩 정보: 업데이트 모드 전환 취소됨 — "
+                     "[6. 펌웨어 업데이트] 를 다시 누르면 다시 묻습니다.",
+                fg=C_MUTED)
+            self._check_cli()               # CLI 확인은 장치에 영향이 없으므로 수행
+            return
+
+        # 창을 띄운 사이 상태가 바뀌었을 수 있으므로 다시 확인한다.
+        if self.state_.step != 5 or self._busy or self._fw_ready \
+                or not (self.link.is_open and self.state_.entered):
+            self.log("업데이트 모드 전환을 진행할 수 없는 상태입니다 — 6단계를 다시 누르십시오.")
+            return
+        self.log("업데이트 모드로 전환합니다…")
+        self._do_chip_info()
+
     def _do_chip_info(self):
-        if not self.link.is_open:
-            messagebox.showwarning(APP_TITLE, "먼저 1단계에서 포트를 열고 장치를 FW 모드로 두십시오.")
-            return
-        if not self.prog.locate():
-            messagebox.showerror(APP_TITLE, "STM32CubeProgrammer 를 찾을 수 없습니다.")
-            return
+        """[AUTO-CHIP 2026-12-15] CLI 확인 → 부트로더 전환 → 칩 정보 읽기.
+
+        버튼 없이 자동 실행되므로 실패해도 팝업 없이 화면/로그로만 알린다.
+        CLI 를 확인하지 못하면 장치를 부트로더로 넘기지 않는다.
+        """
         port = self.state_.port
-        self.lbl_chip.configure(text="칩 정보를 읽는 중…", fg=C_MUTED)
+        self.lbl_chip.configure(text="칩 정보를 읽는 중\u2026 (장치를 업데이트 모드로 전환합니다)",
+                                fg=C_MUTED)
+        try:
+            self.lbl_cli.configure(text="STM32CubeProgrammer 확인 중\u2026", fg=C_MUTED)
+        except Exception:
+            pass
+        # keepalive 가 FW 명령 사이에 끼어들지 않도록 먼저 멈춘다.
+        try:
+            self.link.stop_keepalive()
+        except Exception:
+            pass
 
         def job():
-            if self.link.is_open:
+            p = self.prog.locate()
+            ok_cli, msg_cli = self.prog.verify(p) if p else (False, "")
+            self.q.put(("ui", ("cli", p, ok_cli, msg_cli), None))
+            if not (p and ok_cli):
+                return ("nocli", msg_cli)
+            try:
                 self.link.enter_fw_mode()
+            except Exception as e:      # noqa: BLE001 - 자동 경로는 팝업 없이 표시
+                return ("fwfail", str(e))
+            try:
                 self.link.close()
-                time.sleep(1.6)
-            res = self.prog.read_info(port)
-            self._fw_ready = True      # 부트로더 상태 · 포트 닫힘
-            return res
+            except Exception:
+                pass
+            self._fw_ready = True       # 부트로더 상태 · 포트 닫힘
+            time.sleep(1.6)
+            return ("ok", self.prog.read_info(port))
 
         def done(res):
+            if self._fw_ready:
+                self.state_.entered = False
+                self._set_port_state(False)
             if not res:
                 self.lbl_chip.configure(text="칩 정보를 읽지 못했습니다", fg=C_WARN)
                 return
-            ok, log, info = res
+            kind, val = res
+            if kind == "nocli":
+                self.lbl_chip.configure(
+                    text="칩 정보: STM32CubeProgrammer CLI 를 확인하지 못해 전환하지 않았습니다 — "
+                         "[경로 직접 지정] 후 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
+                    fg=C_WARN)
+                if self.link.is_open and self.state_.entered:
+                    try:
+                        self.link.start_keepalive(self._th_log)
+                    except Exception:
+                        pass
+                return
+            if kind == "fwfail":
+                self.lbl_chip.configure(
+                    text=f"칩 정보: 업데이트 모드 전환 실패 — {val}\n"
+                         "2단계에서 다시 진입한 뒤 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
+                    fg=C_WARN)
+                self.log(f"업데이트 모드 전환 실패: {val}")
+                if self.link.is_open and self.state_.entered:
+                    try:
+                        self.link.start_keepalive(self._th_log)
+                    except Exception:
+                        pass
+                return
+
+            self.log("포트를 놓았습니다 — 이제 STM32CubeProgrammer 가 COM 포트를 사용할 수 있습니다.")
+            ok, log, info = val
             if not ok and not info:
-                self.lbl_chip.configure(text=f"칩 정보를 읽지 못했습니다 — {log[:160]}", fg=C_WARN)
+                self.lbl_chip.configure(
+                    text=f"칩 정보를 읽지 못했습니다 — {log[:160]}\n"
+                         "(장치는 업데이트 모드입니다. GUI 에서 Connect 를 시도해 보십시오)",
+                    fg=C_WARN)
                 return
             name = info.get("device name") or info.get("device type") or "?"
             rdp = info.get("rdp level") or info.get("rdp") or "?"
@@ -2892,13 +3020,10 @@ class FieldToolApp(tk.Tk):
             if str(rdp).strip() in ("1", "0x1", "0x01"):
                 self.log("주의: RDP level 1 — 읽기 보호가 걸려 있습니다. "
                          "STM32CubeProgrammer GUI 에서 [Full chip erase] 로 해제하십시오.")
-            self.log("이제 [STM32CubeProgrammer 열기] 로 GUI 에서 기록하십시오. "
+            self.log("이제 [STM32CubeProgrammer 열기] 로 GUI 를 띄우고 바로 Connect 하십시오. "
                      "기록 후 전원 재인가 → 2단계 재진입 → 3단계에서 버전 확인.")
 
-        # 부트로더로 넘기며 포트를 닫았으므로 화면 표시도 닫힘으로 맞춘다.
-        self._set_port_state(False)
-        self.log("포트를 놓았습니다 — 이제 STM32CubeProgrammer 가 COM4 를 열 수 있습니다.")
-        self._run_async(job, done, watchdog_sec=120.0)
+        self._run_async(job, done, label="칩 정보 읽는 중", watchdog_sec=120.0)
 
     # ── 종료 ─────────────────────────────────────────────
     def _on_close(self):
