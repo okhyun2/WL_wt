@@ -833,15 +833,27 @@ AppStatus_t App_NfcInit(void)
 #define APP_FSM_NFC_PT_READ_TIMEOUT_MS 300U
 #define APP_FSM_NFC_PT_READ_POLL_MS 10U
 
-/* [NFC-PT-RETRY 2026-12-15] 태깅 1회가 ED wake 2회로 쪼개지는 것을 막는다.
- * 실측(12-15 16:09): 첫 ED wake 는 no sync-write 로 빈손 종료되고, 1.196초 뒤
- * 두 번째 ED 에지에서야 폰 앱의 커맨드 프레임(01 D4 0E 00)이 SRAM 에 도착했다.
- * 즉 첫 세션의 300ms 대기창이 짧아 폰 앱 쓰기 타이밍을 놓치고, 두 번째 에지가
- * 오지 않으면 그 태깅은 그대로 실패한다.
- * 총 대기 = 3회 x (300ms 창 + 200ms 간격) = 최악 약 1.3초 (관측 1.196초를 덮는다). */
-#define APP_FSM_NFC_PT_WAIT_RETRY_MAX       3U
-#define APP_FSM_NFC_PT_WAIT_RETRY_GAP_MS    200U
-
+/* [NFC-PT-RETRY 2026-12-15 / P7b] 태깅 1회가 ED wake 2회로 쪼개지는 것을 막는다.
+ *
+ * 관측(실측 12-15 16:09 / 16:21, 같은 보드, 0179+0180 적용):
+ *   wake#1 (tick 86289) -> 300ms 창 실패 -> "field gone attempt=1/3" -> STOP
+ *   wake#2 (tick 87472) -> 1,183ms 뒤, 이때 프레임(01 D4 0E 00) 도착 -> 정상 응답
+ *   즉 폰은 RF 필드를 두 번 올리고, 그 사이(약 1.18초) FLD 는 0 이다.
+ *
+ * P7(0180)이 실패한 이유: IsFieldPresent()==false 를 "폰을 뗐다" 로 보고 즉시
+ *   포기했는데, 실제로는 필드가 꺼진 구간이라도 곧 두 번째 펄스와 함께 프레임이
+ *   온다. 게다가 그 false 는 I2C 읽기 실패와 구분되지 않았다.
+ *
+ * P7b: 필드 상태와 무관하게 고정 예산(1600ms) 동안 재시도한다.
+ *   · 예산 1600ms = 관측 1,183ms + 여유.
+ *   · FLD=0(ABSENT) 이면 간격을 100->200->400ms 로 늘려 I2C 폴링을 줄인다(backoff).
+ *   · READ_FAIL 은 판정 불가이므로 최소 간격으로 계속 시도한다.
+ *   · 예산 초과 또는 시도 상한 도달 시 종전과 동일한 실패 경로로 복귀한다. */
+#define APP_FSM_NFC_PT_RETRY_BUDGET_MS      1600U
+#define APP_FSM_NFC_PT_RETRY_GAP_MIN_MS     100U
+#define APP_FSM_NFC_PT_RETRY_GAP_MAX_MS     400U
+#define APP_FSM_NFC_PT_RETRY_ATTEMPT_MAX    8U
+ 
 static AppStatus_t App_FsmNfcWaitPtRxReady(uint8_t *p_status0,
                                            uint8_t *p_status1)
 {
@@ -1351,43 +1363,79 @@ static AppStatus_t App_FsmNfcWaitPtReadAck(uint8_t *p_status0,
  */
 static AppStatus_t App_FsmNfcWaitPtRxReadyRetry(void)
 {
-    uint8_t attempt;
+    uint32_t startTick = HAL_GetTick();
+    uint32_t gapMs     = APP_FSM_NFC_PT_RETRY_GAP_MIN_MS;
+    uint8_t  attempt   = 0U;
+    uint8_t  fieldState;
 
-    for (attempt = 0U; attempt < APP_FSM_NFC_PT_WAIT_RETRY_MAX; attempt++)
+    for (;;)
     {
-        if (attempt > 0U)
-        {
-            HAL_Delay(APP_FSM_NFC_PT_WAIT_RETRY_GAP_MS);
-
-            if (g_nfcIrqPending == APP_TRUE)
-            {
-                g_nfcIrqPending = APP_FALSE;
-                g_nfcWakeEvent = NFC_WAKEUP_EVENT_UNKNOWN;
-                g_appFsmNfcDropAwakeTagPending = APP_FALSE;
-                APP_LOGN("FSM", "[[Nfc]] pt retry absorbed ED edge attempt=%u",
-                         (unsigned int)(attempt + 1U));
-            }
-        }
+        attempt++;
 
         if (App_FsmNfcWaitPtRxReady(NULL, NULL) == APP_STATUS_OK)
         {
-            if (attempt > 0U)
+            if (attempt > 1U)
             {
-                APP_LOGI("FSM", "[[Nfc]] pt rx ready on retry %u/%u",
-                         (unsigned int)(attempt + 1U),
-                         (unsigned int)APP_FSM_NFC_PT_WAIT_RETRY_MAX);
+                APP_LOGI("FSM", "[[Nfc]] pt rx ready on retry %u after %lums",
+                         (unsigned int)attempt,
+                         (unsigned long)(HAL_GetTick() - startTick));
             }
             return APP_STATUS_OK;
         }
 
-        if (NFC_NTP53321_IsFieldPresent(&g_nfcTagHandle) != true)
+        if ((HAL_GetTick() - startTick) >= APP_FSM_NFC_PT_RETRY_BUDGET_MS)
         {
-            APP_LOGI("FSM", "[[Nfc]] pt wait give up: field gone attempt=%u/%u",
-                     (unsigned int)(attempt + 1U),
-                     (unsigned int)APP_FSM_NFC_PT_WAIT_RETRY_MAX);
             break;
         }
+        if (attempt >= APP_FSM_NFC_PT_RETRY_ATTEMPT_MAX)
+        {
+            break;
+        }
+
+        fieldState = (uint8_t)NFC_NTP53321_GetFieldState(&g_nfcTagHandle);
+
+        APP_LOGD("FSM", "[[Nfc]] pt retry attempt=%u field=%u gap=%lums elapsed=%lums",
+                 (unsigned int)attempt,
+                 (unsigned int)fieldState,
+                 (unsigned long)gapMs,
+                 (unsigned long)(HAL_GetTick() - startTick));
+
+        HAL_Delay(gapMs);
+
+        /* 간격 사이에 도착한 ED 에지는 이번 세션이 흡수한다.
+         * 그대로 두면 FSM 이 같은 태깅을 awake-origin 세션으로 다시 잡아
+         * busy-lite 응답을 중복 송신한다. */
+        if (g_nfcIrqPending == APP_TRUE)
+        {
+            g_nfcIrqPending = APP_FALSE;
+            g_nfcWakeEvent = NFC_WAKEUP_EVENT_UNKNOWN;
+            g_appFsmNfcDropAwakeTagPending = APP_FALSE;
+            APP_LOGN("FSM", "[[Nfc]] pt retry absorbed ED edge attempt=%u",
+                     (unsigned int)attempt);
+        }
+
+        /* 필드가 없으면 폴링 간격을 늘린다(backoff). 판정 불가(READ_FAIL)면
+         * 최소 간격을 유지해 일시적 버스 오류를 놓치지 않는다. */
+        if ((NFC_FieldState_t)fieldState == NFC_FIELD_STATE_ABSENT)
+        {
+            if (gapMs < APP_FSM_NFC_PT_RETRY_GAP_MAX_MS)
+            {
+                gapMs *= 2U;
+                if (gapMs > APP_FSM_NFC_PT_RETRY_GAP_MAX_MS)
+                {
+                    gapMs = APP_FSM_NFC_PT_RETRY_GAP_MAX_MS;
+                }
+            }
+        }
+        else
+        {
+            gapMs = APP_FSM_NFC_PT_RETRY_GAP_MIN_MS;
+        }
     }
+
+    APP_LOGI("FSM", "[[Nfc]] pt wait budget exhausted attempts=%u elapsed=%lums",
+             (unsigned int)attempt,
+             (unsigned long)(HAL_GetTick() - startTick));
 
     return APP_STATUS_BUSY;
 }

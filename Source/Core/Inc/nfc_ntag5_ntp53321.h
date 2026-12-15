@@ -348,7 +348,20 @@ void         NFC_NTP53321_ClearEDFlag(NFC_NTP53321_Handle_t *hntag);
 void         NFC_NTP53321_ED_EXTI_IRQHandler(NFC_NTP53321_Handle_t *hntag);
 void         NFC_NTP53321_NotifyDeferredEdEvent(NFC_NTP53321_Handle_t *hntag);
 
-/* RF 필드 유지 여부 확인 (STATUS0_REG Byte0 bit1 = NFC_FIELD_OK) */
+/* [NFC-FIELD-3STATE 2026-12-15] RF 필드 상태 3분류.
+ * 종전 IsFieldPresent() 는 I2C 읽기 실패와 "필드 없음" 을 모두 false 로 뭉쳐
+ * 반환했다. 그래서 재시도 로직이 버스 일시 오류를 "폰을 뗐다" 로 오판해
+ * 조기 포기했다(실측 12-15 16:21: "pt wait give up: field gone attempt=1/3"
+ * 직후 약 1.18초 뒤 두 번째 에지에서 프레임 도착). 로그에서도 두 경우가
+ * 구분되지 않아 오진 위험이 있었다. */
+typedef enum {
+    NFC_FIELD_STATE_ABSENT    = 0x00,   /* STATUS0 읽기 성공, 필드 없음 */
+    NFC_FIELD_STATE_PRESENT   = 0x01,   /* STATUS0 읽기 성공, 필드 있음 */
+    NFC_FIELD_STATE_READ_FAIL = 0x02    /* I2C/레지스터 읽기 실패 — 판정 불가 */
+} NFC_FieldState_t;
+
+/* RF 필드 유지 여부 확인 (STATUS0_REG Byte0 bit0 = NFC_FIELD_OK) */
+NFC_FieldState_t NFC_NTP53321_GetFieldState(NFC_NTP53321_Handle_t *hntag);
 bool         NFC_NTP53321_IsFieldPresent(NFC_NTP53321_Handle_t *hntag);
 bool         NFC_NTP53321_IsSRAMDataReady(NFC_NTP53321_Handle_t *hntag);
 

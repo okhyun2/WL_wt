@@ -899,22 +899,34 @@ void NFC_NTP53321_ED_EXTI_IRQHandler(NFC_NTP53321_Handle_t *hntag)
 
 /* ============================================================
  * RF 필드 감지 확인
- * STATUS_REG(0x10A0) Byte0 bit1 = NFC_FIELD_OK
+ * STATUS0_REG(0x10A0 Byte0) bit0 = NFC_FIELD_OK
+ *   (헤더 정의 확인: NFC_STATUS0_NFC_FIELD_OK = (1U << 0),
+ *    NFC_STATUS0_VCC_SUPPLY_OK = (1U << 1). 종전 주석의 "bit1" 은 오기였다.)
  * 트랜잭션 진행 중 태그가 리더에서 떨어졌는지 판단하는 용도.
  * ============================================================ */
-bool NFC_NTP53321_IsFieldPresent(NFC_NTP53321_Handle_t *hntag)
+NFC_FieldState_t NFC_NTP53321_GetFieldState(NFC_NTP53321_Handle_t *hntag)
 {
     NFC_Result_t ret;
     uint8_t      status0 = 0U;
 
-    if (hntag == NULL) return false;
+    if (hntag == NULL) return NFC_FIELD_STATE_READ_FAIL;
 
     ret = NFC_NTP53321_ReadSessionReg(hntag, NFC_SESSION_STATUS_ADDR, 0U, &status0);
-    if (ret != NFC_RESULT_OK) {
-        /* I2C 자체가 응답 없으면 필드도 없다고 간주(안전 측) */
-        return false;
+    if (ret != NFC_RESULT_OK)
+    {
+        /* I2C/레지스터 읽기 실패 = 판정 불가. "필드 없음" 과 구분해 돌려준다. */
+        return NFC_FIELD_STATE_READ_FAIL;
     }
-    return ((status0 & NFC_STATUS0_NFC_FIELD_OK) != 0U);
+
+    return ((status0 & NFC_STATUS0_NFC_FIELD_OK) != 0U)
+           ? NFC_FIELD_STATE_PRESENT
+           : NFC_FIELD_STATE_ABSENT;
+}
+
+bool NFC_NTP53321_IsFieldPresent(NFC_NTP53321_Handle_t *hntag)
+{
+    /* 종전 호출부 호환용. 읽기 실패는 보수적으로 "없음" 으로 본다. */
+    return (NFC_NTP53321_GetFieldState(hntag) == NFC_FIELD_STATE_PRESENT);
 }
 
 bool NFC_NTP53321_IsSRAMDataReady(NFC_NTP53321_Handle_t *hntag)
