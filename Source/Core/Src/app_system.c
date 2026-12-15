@@ -1390,7 +1390,11 @@ uint8_t App_SystemPrepareNfcStandbyForStop(void)
         return APP_SYSTEM_NFC_STANDBY_PREP_ENTERED;
     }
 
-    APP_LOGN("NFC", "[[Nfc]] standby entered before MCU STOP");
+    /* [NFC-STDBY-LOG 2026-12-15] 종전에는 EnterStandby 실패 경로에서도 성공 문구
+     * "[[Nfc]] standby entered before MCU STOP" 를 찍어, STOP 마다 로그를 보면 항상
+     * 성공으로 읽혔다(오진 유발). 실제 결과를 남긴다. */
+    APP_LOGE("NFC", "[[Nfc]] standby FAILED before MCU STOP ret=%d state=%u",
+             (int)nfcRet, (unsigned int)g_nfcTagHandle.state);
 #endif
     return APP_SYSTEM_NFC_STANDBY_PREP_NONE;
 }

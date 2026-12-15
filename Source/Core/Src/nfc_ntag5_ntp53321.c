@@ -190,34 +190,102 @@ NFC_Result_t NFC_NTP53321_Reset(NFC_NTP53321_Handle_t *hntag)
  * CONFIG_REG(0x10A1)는 세션 레지스터이며 POR 시 CONFIG(0x1037)에서 복사됩니다.
  * ED 기능 활성화는 ED_CONF 필드(0x103D Byte2)로 제어합니다.
  */
+/* [ED-CONF-VERIFY 2026-12-15] 로그용 이름. 종전에는 SetEDMode 안의 삼항 연산자로만
+ * 존재했는데, 아래 검증 경로(이미 설정됨/검증 성공)에서도 같은 이름이 필요해 분리했다. */
+static const char *nfc_ed_mode_name(NFC_EDMode_t mode)
+{
+    switch (mode)
+    {
+        case NFC_ED_MODE_DISABLED:     return "Disabled";
+        case NFC_ED_MODE_FIELD_DETECT: return "Field Detect";
+        case NFC_ED_MODE_DATA_READY:   return "NFC->I2C PT";
+        case NFC_ED_MODE_INTERRUPT:    return "SW Interrupt";
+        default:                       return "Unknown";
+    }
+}
+
 NFC_Result_t NFC_NTP53321_SetEDMode(NFC_NTP53321_Handle_t *hntag, NFC_EDMode_t mode)
 {
     uint8_t      blk[4] = {0};
+    uint8_t      want;
+    uint8_t      attempt;
     NFC_Result_t ret;
 
     if (hntag == NULL) return NFC_RESULT_ERROR_INVALID_PARAM;
 
-    /* 0x103D 블록 읽기 (Byte0=EH_CONF, Byte1=RFU, Byte2=ED_CONF, Byte3=RFU) */
-    ret = nfc_i2c_mem_read(hntag,
-                           NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_EH_ED_CONFIG_ADDR),
-                           blk, 4U);
-    if (ret != NFC_RESULT_OK) return ret;
+    want = (uint8_t)((uint8_t)mode & 0x0FU);
 
-    /* Byte2 = ED_CONF 필드 수정 (하위 4비트만 사용, 상위 4비트는 RFU=0) */
-    blk[2] = (uint8_t)((blk[2] & 0xF0U) | ((uint8_t)mode & 0x0FU));
+    /* [ED-CONF-VERIFY 2026-12-15] ED_CONF 는 구성 EEPROM 이라 런타임에 깨지면 스스로
+     * 복구되지 않고, 이 함수는 부팅 시 Init() 에서 한 번만 불린다. 종전 코드는
+     *   (a) 이미 목표값이어도 매 부팅 4바이트를 무조건 read-modify-write 로 재기록했고
+     *       (Byte0 EH_CONF 까지 함께 되쓴다)
+     *   (b) 쓰기 후 되읽지 않아 EEPROM 반영이 실패해도 "ED=0x01 (Field Detect)" 를
+     *       정상처럼 찍었다.
+     * 그 결과 칩이 field detect 를 하지 않는 상태(ED 핀 HIGH 고정, 폰을 대도 무반응)로
+     * 업타임 내내 살아남고, 다음 NRST 의 재기록으로만 복구되는 증상이 있었다
+     * (실측 2026-12-15: NRST 로는 칩 전원이 끊기지 않으므로 복구 원인은 이 I2C 재기록).
+     * 아래는 ① 일치 시 쓰기 생략 ② 쓰기 후 readback 검증 ③ 불일치 시 1회 재시도. */
+    for (attempt = 0U; attempt < 2U; attempt++)
+    {
+        /* 0x103D 블록 읽기 (Byte0=EH_CONF, Byte1=RFU, Byte2=ED_CONF, Byte3=RFU) */
+        ret = nfc_i2c_mem_read(hntag,
+                               NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_EH_ED_CONFIG_ADDR),
+                               blk, 4U);
+        if (ret != NFC_RESULT_OK) return ret;
 
-    ret = nfc_i2c_mem_write(hntag,
-                            NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_EH_ED_CONFIG_ADDR),
-                            blk, 4U);
-    if (ret == NFC_RESULT_OK) {
-        hntag->ed_mode = mode;
-        APP_LOGI("NFC", "ED=0x%02X (%s)", (uint8_t)mode,
-            (mode == NFC_ED_MODE_DISABLED)     ? "Disabled"      :
-            (mode == NFC_ED_MODE_FIELD_DETECT) ? "Field Detect"  :
-            (mode == NFC_ED_MODE_DATA_READY)   ? "NFC->I2C PT"   :
-                                                 "SW Interrupt");
+        /* 이미 목표값이면 EEPROM 을 건드리지 않는다(불필요한 쓰기가 실패 확률을 만든다). */
+        if ((blk[2] & 0x0FU) == want)
+        {
+            hntag->ed_mode = mode;
+            APP_LOGI("NFC", "ED=0x%02X (%s) already set EH=0x%02X",
+                     (unsigned int)want, nfc_ed_mode_name(mode), (unsigned int)blk[0]);
+            return NFC_RESULT_OK;
+        }
+
+        /* Byte2 = ED_CONF 필드 수정 (하위 4비트만 사용, 상위 4비트는 RFU=0) */
+        blk[2] = (uint8_t)((blk[2] & 0xF0U) | want);
+
+        ret = nfc_i2c_mem_write(hntag,
+                                NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_EH_ED_CONFIG_ADDR),
+                                blk, 4U);
+        if (ret != NFC_RESULT_OK)
+        {
+            APP_LOGE("NFC", "ED_CONF write fail ret=%d try=%u",
+                     (int)ret, (unsigned int)(attempt + 1U));
+            return ret;
+        }
+
+        /* 되읽기 검증: HAL OK 는 버스 전송 성공일 뿐 EEPROM 반영 보장이 아니다. */
+        {
+            uint8_t chk[4] = {0};
+
+            ret = nfc_i2c_mem_read(hntag,
+                                   NFC_BLOCK_TO_I2C_ADDR(NFC_CFG_EH_ED_CONFIG_ADDR),
+                                   chk, 4U);
+            if (ret != NFC_RESULT_OK)
+            {
+                APP_LOGE("NFC", "ED_CONF verify read fail ret=%d", (int)ret);
+                return ret;
+            }
+
+            if ((chk[2] & 0x0FU) == want)
+            {
+                hntag->ed_mode = mode;
+                APP_LOGI("NFC", "ED=0x%02X (%s) verified EH=0x%02X",
+                         (unsigned int)want, nfc_ed_mode_name(mode), (unsigned int)chk[0]);
+                return NFC_RESULT_OK;
+            }
+
+            APP_LOGE("NFC", "ED_CONF mismatch rd=0x%02X want=0x%02X try=%u",
+                     (unsigned int)(chk[2] & 0x0FU), (unsigned int)want,
+                     (unsigned int)(attempt + 1U));
+        }
     }
-    return ret;
+
+    /* 여기까지 왔다면 EEPROM 이 요청값을 받아들이지 않는다는 뜻이다.
+     * 조용히 성공으로 넘기면 field detect 없는 칩이 정상으로 보이므로 ERROR 로 남긴다. */
+    hntag->state = NFC_STATE_ERROR;
+    return NFC_RESULT_ERROR;
 }
 
 /**
@@ -714,6 +782,26 @@ static NFC_Result_t nfc_wait_i2c_ready_after_standby(NFC_NTP53321_Handle_t *hnta
     return NFC_RESULT_ERROR_BUSY;
 }
 
+/* [STANDBY-EXIT 2026-12-15] CONFIG_0_REG bit0(AUTO_STANDBY_EN) 클리어를 보장한다.
+ * 종전 ExitStandby 는 STATUS 읽기 실패 등으로 조기 반환할 때 bit0 을 1 로 남긴 채
+ * 끝났고, 호출측(app_system.c)은 WARN 한 줄만 남기고 재시도하지 않았다.
+ * 칩이 auto-standby 로 되돌아가면 I2C 가 죽어 ED 상태를 확인할 수도 없다.
+ * 여기서는 best-effort 이며, 실패해도 상위 흐름을 막지 않는다. */
+static void nfc_standby_release_bit0_besteffort(NFC_NTP53321_Handle_t *hntag)
+{
+    NFC_Result_t ret;
+
+    ret = NFC_NTP53321_WriteSessionReg(hntag,
+                                       NFC_SESSION_CONFIG_REG_ADDR, /* 0x10A1 */
+                                       0U,    /* Byte0 */
+                                       0x01U, /* MASK: bit0 */
+                                       0x00U);/* bit0 = 0 */
+    if (ret != NFC_RESULT_OK)
+    {
+        APP_LOGW("NFC", "stdby bit0 clear failed ret=%d", (int)ret);
+    }
+}
+
 NFC_Result_t NFC_NTP53321_ExitStandby(NFC_NTP53321_Handle_t *hntag)
 {
     NFC_Result_t ret;
@@ -725,7 +813,10 @@ NFC_Result_t NFC_NTP53321_ExitStandby(NFC_NTP53321_Handle_t *hntag)
     ret = nfc_wait_i2c_ready_after_standby(hntag);
     if (ret != NFC_RESULT_OK)
     {
-        APP_LOGE("NFC", "exit stdby poll fail ret=%d", ret);
+        /* I2C 가 살아나지 않았다. 여기서 레지스터를 쓰면 100ms x 3 재시도만 소모하므로
+         * 시도하지 않는다. 대신 state 를 STOP 으로 남겨, App_SystemRecoverNfcAfterWake 가
+         * 다음 wake 에서 ExitStandby 를 다시 시도하게 한다(조기 반환 경로 문서화). */
+        APP_LOGE("NFC", "exit stdby poll fail ret=%d state=STOP(retry next wake)", ret);
         return NFC_RESULT_ERROR_BUSY;
     }
 
@@ -736,6 +827,8 @@ NFC_Result_t NFC_NTP53321_ExitStandby(NFC_NTP53321_Handle_t *hntag)
                                       &status0);
     if (ret != NFC_RESULT_OK) {
         APP_LOGE("NFC", "exit stdby i2c off ret=%d", ret);
+        /* [STANDBY-EXIT] 조기 반환 전에 bit0 을 0 으로 되돌린다(가능한 경우). */
+        nfc_standby_release_bit0_besteffort(hntag);
         return NFC_RESULT_ERROR_BUSY;
     }
 
