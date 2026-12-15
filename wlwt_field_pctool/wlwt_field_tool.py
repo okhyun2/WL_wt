@@ -117,7 +117,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.20.1"
+APP_VERSION = "3.20.2"
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -216,6 +216,10 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
     ("platform_env",    "플랫폼 등록 서버",   "dev", "combo", "", None, None,
      [PLATFORM_ENV_DEV_LABEL, PLATFORM_ENV_PROD_LABEL],
      "개발기 lbk.onem2mstp.uplus.co.kr:5783 / 상용기 mef.onem2mstp.uplus.co.kr:443"),
+    # [SERVCODE-CFG 2026-12-15] LG U+ 플랫폼 서비스 코드. AT+QLWEPNS=0,<code> 에 들어간다.
+    #  정확히 4자 / 영문 대문자 + 숫자 / 특수문자 불가. 펌웨어 devcfg[226..229] 저장.
+    ("platform_servcode", "서비스 코드",      "dev", "text", "", None, None, None,
+     "플랫폼 등록 서비스 코드 4자리 · 영문 대문자와 숫자만 · 기본 ADJ1"),
     ("rsrp_weak",      "약전계 RSRP",         "dev", "int",  "dBm", -140, -40, None,
      "이 값 이하 = 약전계 · 보고 주기를 자동으로 늘림"),
     ("rssi_weak",      "약전계 RSSI",         "dev", "int",  "dBm", -140, -40, None,
@@ -323,6 +327,15 @@ def check_value(key: str, raw: str) -> Tuple[str, str]:
         if len(val) >= 48:
             return val, "주소는 47자 이내여야 합니다."
         return (val, "") if valid_host(val) else (val, "도메인 또는 IPv4 형식이 아닙니다.")
+    # [SERVCODE-CFG 2026-12-15] 정확히 4자, 영문 대문자/숫자만. 소문자·특수문자·공백 거부.
+    #  펌웨어 App_DeviceConfigServCodeValid 와 같은 규칙(한쪽만 느슨하면 저장 시 ERR).
+    if key == "platform_servcode":
+        if len(val) != 4:
+            return val, "서비스 코드는 정확히 4자여야 합니다."
+        if not re.fullmatch(r"[A-Z0-9]{4}", val):
+            return val, "영문 대문자와 숫자만 사용할 수 있습니다(특수문자·소문자 불가)."
+        return val, ""
+
     if key == "buzzer":
         # 펌웨어는 on/off · 1/0 · true/false 를 모두 받는다. 화면 표기는 on/off 로 통일.
         nb = norm_buzzer(val)
