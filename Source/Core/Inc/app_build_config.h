@@ -382,24 +382,12 @@ extern "C" {
 #define APP_SELFTEST_UART_METER_REINIT_PREP_DELAY_MS             (20u)
 #define APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS           (100u)
 #define APP_SELFTEST_UART_METER_POST_NBIOT_SETTLE_DELAY_MS       (300u)
-/* [[METER-GUARD 2026-11-27]] 정기 검침 wake(NBIOT 전원 차단 직후)의 계량기 UART 가드.
- *  실측(11-27 10:2x 로그, 정상 8회/실패 2회): 전원차단 후 320 ms 에서 시작한 2회는
- *  모두 `uart rx failed/timeout status=13`(meter rx line IDLE 0H/16L) -> placeholder
- *  저장, 555 ms 이상에서 시작한 회차는 전부 정상 응답. 즉 300 ms 가드는 짧다.
- *  자가진단용 SETTLE_DELAY(300)와 분리해 검침 wake 만 600 ms 로 올린다. */
-/* [METER-WAKE-RETRY 2026-12-16] 600 ms 가드로는 부족한 회차가 실측됐다.
- *  12-16 가속 시험(검침 2분/TX 3분): 전원차단 후 620 ms 에 시작한 5회가 전부
- *  `uart rx failed/timeout status=13`(무응답)이었고, 1204~1205 ms 3회 /
- *  1555 ms 1회 / 4026~4032 ms 4회는 전부 정상 응답했다. 즉 임계값이 620 ms 초과
- *  ~ 1204 ms 이하 구간에 있다. 1204 ms 에 맞추면 경계에 걸리므로 여유를 두어
- *  1500 ms 로 올린다. 영향은 TX 와 겹치는 회차에서만 약 0.9 초 추가이고,
- *  4시간 주기에서는 전력 영향이 미미하다. */
-#define APP_FSM_METER_WAKE_POST_NBIOT_GUARD_MS                   (1500u)
-/* [METER-WAKE-RETRY 2026-12-16] 그래도 실패하면 wake 프레임을 1회 더 보낸다.
- * IEC 62056-21 mode C 의 wake 프레임은 계량기에 부담을 주지 않는다.
- * 총 2회 시도 = 최악 응답대기 1200 ms x 2 + 재시도 지연 200 ms. */
-#define APP_FSM_METER_WAKE_ATTEMPTS                              (2u)
-#define APP_FSM_METER_WAKE_RETRY_DELAY_MS                        (200u)
+/* [[METER-GUARD 2026-11-27]] 정기 검침 wake(NBIOT 전원 차단 직후)의 계량기 UART 가드.*/
+/* 실험치로 권장 적용. */
+#define APP_FSM_METER_WAKE_POST_NBIOT_GUARD_MS                   (1000u)
+#define APP_FSM_METER_WAKE_ATTEMPTS                              (3u)
+#define APP_FSM_METER_WAKE_RETRY_DELAY_MS                        (1200u)
+
 #define APP_SELFTEST_UART_METER_POST_CFUN_FAIL_SETTLE_DELAY_MS   (2500u)
 #define APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN (15u)
 #define APP_SELFTEST_UART_RX_BUFFER_SIZE            (32u)

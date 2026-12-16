@@ -39,7 +39,7 @@
 #ifdef APP_TEST_PERIOD_ACCEL
 
 #define APP_TEST_METER_PERIOD_MIN (2u)      /* 검침 주기(분) */
-#define APP_TEST_SERVICE_TX_PERIOD_MIN (3u) /* 주기보고(분) */
+#define APP_TEST_SERVICE_TX_PERIOD_MIN (4u) /* 주기보고(분) */
 #define APP_TEST_MGMT_TX_PERIOD_MIN (15u)   /* MGMT 전송주기(분) */
 
 #if (APP_TEST_METER_PERIOD_MIN > 0u)
