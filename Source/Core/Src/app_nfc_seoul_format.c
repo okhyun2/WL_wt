@@ -326,7 +326,8 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
     AppMeterServerFormatOptions_t options;
     AppMeterStorageInfo_t info;
     AppMeterStorageRecord_t record;
-    AppStatus_t status;
+    AppStatus_t infoStatus = APP_STATUS_NOT_INITIALIZED;
+    AppStatus_t readStatus = APP_STATUS_NOT_INITIALIZED;
     uint16_t rsrpValue;
     uint8_t hasRecord;
 
@@ -370,15 +371,16 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
     }
 
     hasRecord = APP_FALSE;
-    status = App_MeterStorageGetInfo(&info);
-    if (status == APP_STATUS_OK)
+    (void)memset(&info, 0, sizeof(info));   /* [NFC-DIAG] GetInfo 실패 시 쓰레기 로그 방지 */
+    infoStatus = App_MeterStorageGetInfo(&info);
+    if (infoStatus == APP_STATUS_OK)
     {
         p_snapshot->recordCount = info.count;
 
         if (info.count != 0u)
         {
-            status = App_MeterStorageReadAt((uint8_t)(info.count - 1u), &record);
-            if (status == APP_STATUS_OK)
+            readStatus = App_MeterStorageReadAt((uint8_t)(info.count - 1u), &record);
+            if (readStatus == APP_STATUS_OK)
             {
                 App_NfcSeoulApplyRecordToSnapshot(p_snapshot, &record);
                 if ((record.flags & APP_METER_STORAGE_FLAG_READ_FAILED) == 0u)
@@ -402,6 +404,13 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
 
     if (hasRecord != APP_TRUE)
     {
+        /* [NFC-DIAG 2026-12-16] 캐시 대체 사유 1줄. 정상이면 이 경로 자체가 실행되지
+         * 않는다. readSt 는 ReadAt 을 시도하지 않았으면 NOT_INITIALIZED 로 남는다. */
+        APP_LOGW("NFC", "snapshot fallback: infoSt=%d count=%u readSt=%d liveValid=%u lastGood=%u",
+                 (int)infoStatus, (unsigned int)info.count, (int)readStatus,
+                 (unsigned int)g_appNfcSeoulLiveRecordValid,
+                 (unsigned int)g_appNfcSeoulLastGoodSnapshotValid);
+
         if (g_appNfcSeoulLastGoodSnapshotValid == APP_TRUE)
         {
             App_NfcSeoulApplyLastGoodSnapshot(p_snapshot);

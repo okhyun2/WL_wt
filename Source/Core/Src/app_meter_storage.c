@@ -516,9 +516,16 @@ AppStatus_t App_MeterStoragePush(const AppMeterStorageRecord_t *p_record)
     g_appMeterStorageContext.info.nextSeq++;
     APP_RETURN_IF_FALSE(App_MeterStorageCommitMeta() == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
 
-    APP_LOGI("MSTOR", "Record save count=%u/%u(%s)", App_MeterStorageCount(), APP_METER_STORAGE_MAX_RECORDS,
-        (App_MeterStorageCount() == APP_METER_STORAGE_MAX_RECORDS) ? "rolling":"static");
-
+    /* [REC-SEQ 2026-12-16] Push 성공 후 '저장된' 값을 남긴다. 종전 로그는 Push 이전
+     * 원본(app_meter.c 의 덤프)만 찍혀 항상 seq=0 / valid=0 이었고, 실제 저장 seq 와
+     * nextSeq 증가, 그리고 옵션 무변경 skip(0186) 효과를 로그로 볼 수 없었다. */
+    APP_LOGI("MSTOR", "Record save count=%u/%u(%s) idx=%u seq=%u fl=0x%02X crc=0x%02X head=%u nextSeq=%u",
+        App_MeterStorageCount(), APP_METER_STORAGE_MAX_RECORDS,
+        (App_MeterStorageCount() == APP_METER_STORAGE_MAX_RECORDS) ? "rolling":"static",
+        (unsigned int)writeIndex, (unsigned int)temp.seq, (unsigned int)temp.flags,
+        (unsigned int)temp.crc8, (unsigned int)g_appMeterStorageContext.info.head,
+        (unsigned int)g_appMeterStorageContext.info.nextSeq);
+ 
     return APP_STATUS_OK;
 }
 
@@ -543,11 +550,46 @@ AppStatus_t App_MeterStorageReadAt(uint8_t logicalIndex, AppMeterStorageRecord_t
     }
 
     APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
-    APP_RETURN_IF_FALSE(logicalIndex < g_appMeterStorageContext.info.count, APP_STATUS_INVALID_PARAM);
 
+    /* [NFC-DIAG 2026-12-16] 실패 사유를 남긴다. 실기 로그에서 NFC 스냅샷이
+     * last-good 캐시로 대체되는데(= 이 함수 실패) 사유를 알 수 없었다.
+     * 반환값은 종전과 완전히 동일하다 - 분기만 나눴다. */
+    if (logicalIndex >= g_appMeterStorageContext.info.count)
+    {
+        APP_LOGW("MSTOR", "ReadAt range: idx=%u count=%u head=%u",
+                 (unsigned int)logicalIndex,
+                 (unsigned int)g_appMeterStorageContext.info.count,
+                 (unsigned int)g_appMeterStorageContext.info.head);
+        return APP_STATUS_INVALID_PARAM;
+    }
+ 
     physicalIndex = App_MeterStorageGetPhysicalIndex(logicalIndex);
-    APP_RETURN_IF_FALSE(App_MeterStorageReadPhysical(physicalIndex, p_record) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
-    APP_RETURN_IF_FALSE(p_record->crc8 == App_MeterStorageCalcRecordCrc8(p_record), APP_STATUS_INIT_FAILED);
+    {
+        AppStatus_t readStatus = App_MeterStorageReadPhysical(physicalIndex, p_record);
+        if (readStatus != APP_STATUS_OK)
+        {
+            APP_LOGW("MSTOR", "ReadAt eeprom fail: idx=%u phys=%u st=%d count=%u",
+                     (unsigned int)logicalIndex, (unsigned int)physicalIndex,
+                     (int)readStatus, (unsigned int)g_appMeterStorageContext.info.count);
+            return APP_STATUS_INIT_FAILED;
+        }
+    }
+
+    {
+        uint8_t crcCalc = App_MeterStorageCalcRecordCrc8(p_record);
+        if (p_record->crc8 != crcCalc)
+        {
+            APP_LOGW("MSTOR", "ReadAt crc: idx=%u phys=%u got=0x%02X calc=0x%02X seq=%u fl=0x%02X ts=%02u/%02u/%02u %02u:%02u:%02u",
+                     (unsigned int)logicalIndex, (unsigned int)physicalIndex,
+                     (unsigned int)p_record->crc8, (unsigned int)crcCalc,
+                     (unsigned int)p_record->seq, (unsigned int)p_record->flags,
+                     (unsigned int)p_record->ts[0], (unsigned int)p_record->ts[1],
+                     (unsigned int)p_record->ts[2], (unsigned int)p_record->ts[3],
+                     (unsigned int)p_record->ts[4], (unsigned int)p_record->ts[5]);
+            return APP_STATUS_INIT_FAILED;
+        }
+    }
+
     return APP_STATUS_OK;
 }
 
