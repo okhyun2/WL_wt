@@ -541,6 +541,25 @@ uint8_t App_SelfTestProbeTx0MonActivityPublic(void)
     return App_SelfTestProbeTx0MonActivity();
 }
 
+/* [METER-STATUS-UNIFY 2026-12-16] 검침기 무응답 상태코드를 한 가지로 통일한다.
+ *
+ * 배경: 같은 "계량기 무응답" 이 경로에 따라 다른 번호로 로그에 남았다.
+ *   · 일일 검침 경로 : app_fsm.c 가 수행한 검침 프로브 결과 -> APP_STATUS_UART_TIMEOUT(13)
+ *   · 부팅 selftest   : App_SelfTestUartReceiveIt() 내부 타임아웃 -> APP_STATUS_SELFTEST_TIMEOUT(22)
+ *   두 값은 의미가 같으므로(수신 데이터 없음) 계량기 항목에서는 13 으로 맞춘다.
+ *
+ * 적용 범위: 검침기 UART 항목(Normal/SC1xxx)만. 이 함수 안에서만 치환하므로 같은 22 를
+ *   쓰는 다른 항목(NB-IoT ping, UART line)의 코드는 변하지 않는다.
+ */
+static AppStatus_t App_SelfTestNormalizeMeterStatus(AppStatus_t status)
+{
+    if (status == APP_STATUS_SELFTEST_TIMEOUT)
+    {
+        return APP_STATUS_UART_TIMEOUT;
+    }
+    return status;
+}
+
 static AppStatus_t App_SelfTestCheckMeterNormalUart(void)
 {
     APP_RETURN_IF_FALSE(APP_UART_METER_HANDLE->Instance == USART2, APP_STATUS_HW_HANDLE_INVALID);
@@ -579,6 +598,7 @@ static AppStatus_t App_SelfTestCheckMeterNormalUart(void)
     {
         /* [TX0MON-DIAG] 수신 실패 원인 분리 + [DIAG-BITS] 저장:
          * 단선(HIGH 정적)=bit12만 보고. 라인 ACTIVE(통신 불량)는 비트 미보고. */
+        status = App_SelfTestNormalizeMeterStatus(status);
         if (App_SelfTestProbeTx0MonActivity() == APP_FALSE)
         {
             App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN);
@@ -646,7 +666,10 @@ static AppStatus_t App_SelfTestCheckMeterSC1xxxUart(void)
                                            meterReply,
                                            APP_SELFTEST_UART_METER_SC1xxx_EXPECTED_RX_MIN_LEN,
                                            APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS);
-        APP_RETURN_IF_FALSE((status == APP_STATUS_OK), status);
+        if (status != APP_STATUS_OK)
+        {
+            return App_SelfTestNormalizeMeterStatus(status);
+        }
 
         (void)memcpy(g_appSelfTestMeterLastReply,
                      meterReply,
