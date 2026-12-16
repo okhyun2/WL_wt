@@ -247,6 +247,23 @@ static void App_NfcSeoulApplyRecordToSnapshot(AppNfcSeoulSnapshot_t *p_snapshot,
         return;
     }
 
+    /* [NFC-PLACEHOLDER 2026-12-16] 검침 실패(placeholder) 레코드는 기물번호/검침값/
+     * 구경소수점 필드를 채우지 않는다.
+     * 배경(실기 15:38:37 가속 로그): 계량기 응답 타임아웃(status=13) 시 치환 레코드가
+     * 저장되고, 그 값(meterId=0xFFFFFFFF reading=0xFFFFFFFF caldec=0xFF)이 그대로
+     * 스냅샷에 실려 외부 리더가 기물번호 "94967295" / 검침값 "4294967295" 를 읽었다.
+     * 종전에는 commState 만 OFF 로 바꾸고 신원/검침 필드는 덮어썼다.
+     * 이제 실패 시각만 남기고 나머지는 호출자가 채운 last-good 값을 유지한다. */
+    if ((p_record->flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+    {
+        if ((p_record->flags & APP_METER_STORAGE_FLAG_TIME_VALID) != 0u)
+        {
+            (void)memcpy(p_snapshot->reportTime, p_record->ts, sizeof(p_record->ts));
+        }
+        p_snapshot->commState = APP_NFC_SEOUL_COMM_OFF;
+        return;
+    }
+
     App_NfcSeoulEncodeBcdBe(p_record->meterId,
                             p_snapshot->meterIdBcd,
                             (uint8_t)sizeof(p_snapshot->meterIdBcd));
@@ -263,15 +280,7 @@ static void App_NfcSeoulApplyRecordToSnapshot(AppNfcSeoulSnapshot_t *p_snapshot,
         (void)memcpy(p_snapshot->readingTime, p_record->ts, sizeof(p_record->ts));
     }
 
-    if ((p_record->flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
-    {
-        /* 검침 실패(placeholder) 레코드: 계량기 미연결 상태로 응답 */
-        p_snapshot->commState = APP_NFC_SEOUL_COMM_OFF;
-    }
-    else
-    {
-        p_snapshot->commState = APP_NFC_SEOUL_COMM_ON;
-    }
+    p_snapshot->commState = APP_NFC_SEOUL_COMM_ON;
 }
 
 static void App_NfcSeoulCopyMeterFields(AppNfcSeoulSnapshot_t *p_dst,
@@ -319,6 +328,50 @@ static void App_NfcSeoulApplyLastGoodSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
              (unsigned int)p_snapshot->meterIdBcd[1],
              (unsigned int)p_snapshot->meterIdBcd[2],
              (unsigned int)p_snapshot->meterIdBcd[3]);
+}
+
+/* [NFC-PLACEHOLDER 2026-12-16] 최신 레코드가 검침 실패일 때, 저장소를 뒤로 훑어
+ * 가장 최근의 정상 레코드로 신원/검침 필드를 채운다. last-good 캐시가 비어 있는
+ * 경우(부팅 직후 첫 조회)를 위한 보조 경로다.
+ * 최대 APP_NFC_SEOUL_GOOD_SCAN_MAX 슬롯만 본다 - 24B 읽기 수 회로 끝난다. */
+#define APP_NFC_SEOUL_GOOD_SCAN_MAX    (8u)
+
+static void App_NfcSeoulApplyRecentGoodRecord(AppNfcSeoulSnapshot_t *p_snapshot,
+                                              const AppMeterStorageInfo_t *p_info)
+{
+    AppMeterStorageRecord_t older;
+    uint8_t reportTimeBackup[6];
+    uint8_t commStateBackup;
+    uint8_t step;
+
+    if ((p_snapshot == NULL) || (p_info == NULL) || (p_info->count < 2u))
+    {
+        return;
+    }
+
+    (void)memcpy(reportTimeBackup, p_snapshot->reportTime, sizeof(reportTimeBackup));
+    commStateBackup = p_snapshot->commState;
+
+    for (step = 1u; (step < p_info->count) && (step <= APP_NFC_SEOUL_GOOD_SCAN_MAX); step++)
+    {
+        uint8_t logical = (uint8_t)(p_info->count - 1u - step);
+
+        (void)memset(&older, 0, sizeof(older));
+        if (App_MeterStorageReadAt(logical, &older) != APP_STATUS_OK)
+        {
+            continue;
+        }
+        if ((older.flags & APP_METER_STORAGE_FLAG_READ_FAILED) != 0u)
+        {
+            continue;
+        }
+        App_NfcSeoulApplyRecordToSnapshot(p_snapshot, &older);
+        (void)memcpy(p_snapshot->reportTime, reportTimeBackup, sizeof(reportTimeBackup));
+        p_snapshot->commState = commStateBackup;
+        APP_LOGW("NFC", "Seoul snapshot meter fields from recent good record idx=%u seq=%u",
+                 (unsigned int)logical, (unsigned int)older.seq);
+        return;
+    }
 }
 
 static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
@@ -382,12 +435,27 @@ static void App_NfcSeoulBuildSnapshot(AppNfcSeoulSnapshot_t *p_snapshot)
             readStatus = App_MeterStorageReadAt((uint8_t)(info.count - 1u), &record);
             if (readStatus == APP_STATUS_OK)
             {
+                hasRecord = APP_TRUE;
                 App_NfcSeoulApplyRecordToSnapshot(p_snapshot, &record);
                 if ((record.flags & APP_METER_STORAGE_FLAG_READ_FAILED) == 0u)
                 {
                     App_NfcSeoulUpdateLastGoodSnapshot(p_snapshot);
                 }
-                hasRecord = APP_TRUE;
+                else if (g_appNfcSeoulLastGoodSnapshotValid == APP_TRUE)
+                {
+                    /* [NFC-PLACEHOLDER 2026-12-16] 최신 레코드가 검침 실패다.
+                     * 신원/검침 필드는 last-good 값으로 되돌리고 실패 시각만 남긴다. */
+                    App_NfcSeoulCopyMeterFields(p_snapshot, &g_appNfcSeoulLastGoodSnapshot);
+                    (void)memcpy(p_snapshot->reportTime, record.ts, sizeof(record.ts));
+                    p_snapshot->commState = APP_NFC_SEOUL_COMM_OFF;
+                }
+                else
+                {
+                    /* last-good 캐시가 비어 있는 경우(부팅 직후 첫 조회). */
+                    App_NfcSeoulApplyRecentGoodRecord(p_snapshot, &info);
+                    (void)memcpy(p_snapshot->reportTime, record.ts, sizeof(record.ts));
+                    p_snapshot->commState = APP_NFC_SEOUL_COMM_OFF;
+                }
             }
         }
     }

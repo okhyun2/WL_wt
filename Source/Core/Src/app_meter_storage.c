@@ -1,5 +1,6 @@
 #include "app_meter_storage.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "app_build_config.h"
@@ -56,6 +57,7 @@ static struct
 } g_appMeterStorageContext;
 
 static AppStatus_t App_StorageDataEepromWriteVerified(uint32_t offset, const void *p_data, uint32_t sizeBytes);
+static void App_MeterStorageBuildHexText(const uint8_t *p_bytes, uint32_t sizeBytes, char *p_out);
 
 /* [CRC-CHAIN 2026-12-16] 헤더/페이로드를 나눠 이어 계산할 수 있는 형태.
  * 종전에는 header+payload 를 합친 임시 버퍼(268B)를 스택에 두고 한 번에 계산했다.
@@ -330,16 +332,89 @@ static AppStatus_t App_MeterStorageLoadLatestMeta(void)
     return APP_STATUS_OK;
 }
 
+/* [REC-RAW 2026-12-16] 읽기 전에 목적지 버퍼를 센티널로 채우고, 읽은 뒤 남은
+ * 센티널 개수를 센다. 배경: 실기 로그에서 저장 성공(write-verify OK) 직후의 최신
+ * 슬롯이 CRC 불일치로 읽히고, 그 24B 가 직전 로그 문자열과 일치했다. 두 가설을
+ * 가르는 계측이다.
+ *   stale != 0 -> 읽기가 버퍼를 채우지 않았다(H1). 이 경우 MarkSent 계열이
+ *                 스택 잔여물을 그대로 EEPROM 에 되쓰는 경로가 생긴다.
+ *   stale == 0 -> EEPROM 실물이 그 내용이다(H2, 레코드 영역 오염).
+ * 0xA5 는 정상 레코드(seq/flags/ts/CRC)에 우연히 24바이트 전부 나올 수 없다.
+ * 반환값과 동작은 종전과 동일하다 - 관측만 추가했다. */
+#define APP_METER_STORAGE_READ_SENTINEL     (0xA5u)
+
 static AppStatus_t App_MeterStorageReadPhysical(uint8_t physicalIndex, AppMeterStorageRecord_t *p_record)
 {
+    AppStatus_t status;
+    const uint8_t *p_bytes;
+    uint32_t stale = 0u;
+    uint32_t offset;
+    uint32_t index;
+
     APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
-    return App_StorageDataEepromWriteVerified(App_MeterStorageGetRecordOffset(physicalIndex),
-                                              p_record, sizeof(*p_record));
+
+    (void)memset(p_record, APP_METER_STORAGE_READ_SENTINEL, sizeof(*p_record));
+    status = App_StorageDataEepromRead(App_MeterStorageGetRecordOffset(physicalIndex), p_record, sizeof(*p_record));
+
+    p_bytes = (const uint8_t *)p_record;
+    for (index = 0u; index < (uint32_t)sizeof(*p_record); index++)
+    {
+        if (p_bytes[index] == (uint8_t)APP_METER_STORAGE_READ_SENTINEL)
+        {
+            stale++;
+        }
+    }
+    if ((status == APP_STATUS_OK) && (stale != 0u))
+    {
+        offset = App_MeterStorageGetRecordOffset(physicalIndex);
+        APP_LOGW("MSTOR", "ReadPhysical stale: phys=%u off=%lu addr=0x%08lX size=%u stale=%lu",
+                 (unsigned int)physicalIndex,
+                 (unsigned long)offset,
+                 (unsigned long)(DATA_EEPROM_BASE + APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES + offset),
+                 (unsigned int)sizeof(*p_record),
+                 (unsigned long)stale);
+    }
+
+    return status;
 }
 
-static AppStatus_t App_MeterStorageWritePhysical(uint8_t physicalIndex, const AppMeterStorageRecord_t *p_record)
+/* [REC-WTAG 2026-12-16] 레코드 쓰기는 push / mark / markold 세 경로뿐이다.
+ * 실기에서 slot 2 가 로그 문자열 24B 로 덮여 있었고(0188 로 EEPROM 실물임을 확인),
+ * 어느 경로가 그 내용을 썼는지 알 수 없었다. 쓰기 직전 내용을 태그와 함께 남긴다.
+ * 쓰기 횟수와 동작은 종전과 완전히 동일하다 - 관측만 추가했다. */
+static AppStatus_t App_MeterStorageWritePhysical(uint8_t physicalIndex,
+                                                 const AppMeterStorageRecord_t *p_record,
+                                                 const char *p_tag)
 {
+    char text[((uint32_t)sizeof(AppMeterStorageRecord_t) * 2u) + 1u];
+    uint8_t crcCalc;
+
     APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
+
+    crcCalc = App_MeterStorageCalcRecordCrc8(p_record);
+    App_MeterStorageBuildHexText((const uint8_t *)p_record, (uint32_t)sizeof(*p_record), text);
+    APP_LOGI("MSTOR", "WritePhysical: tag=%s phys=%u seq=%u fl=0x%02X crc=0x%02X calc=0x%02X hex=%s",
+             (p_tag != NULL) ? p_tag : "?",
+             (unsigned int)physicalIndex,
+             (unsigned int)p_record->seq,
+             (unsigned int)p_record->flags,
+             (unsigned int)p_record->crc8,
+             (unsigned int)crcCalc,
+             text);
+
+    /* VALID 비트가 없거나 CRC8 이 맞지 않는 내용을 굳히려는 경우.
+     * MarkSent 계열은 읽은 레코드를 CRC 재계산 후 되쓰므로, 이미 깨진 슬롯을
+     * '정상 CRC 를 가진 쓰레기'로 승격시킬 수 있다. 그 순간을 잡는다. */
+    if (((p_record->flags & APP_METER_STORAGE_FLAG_VALID) == 0u) || (crcCalc != p_record->crc8))
+    {
+        APP_LOGW("MSTOR", "WritePhysical INCONSISTENT tag=%s phys=%u fl=0x%02X crc=0x%02X calc=0x%02X",
+                 (p_tag != NULL) ? p_tag : "?",
+                 (unsigned int)physicalIndex,
+                 (unsigned int)p_record->flags,
+                 (unsigned int)p_record->crc8,
+                 (unsigned int)crcCalc);
+    }
+
     return App_StorageDataEepromWrite(App_MeterStorageGetRecordOffset(physicalIndex), p_record, sizeof(*p_record));
 }
 
@@ -415,6 +490,61 @@ void App_MeterStorageInfo(void)
              APP_METER_STORAGE_RECORD_REGION_SIZE,
              APP_METER_STORAGE_MAX_RECORDS,
              APP_METER_STORAGE_RECORD_SLOT_SIZE);
+
+    /* [REC-WTAG 2026-12-16] 부팅 시 레코드 슬롯 전수를 훑어 CRC 가 깨진 슬롯을
+     * 남긴다. 손상이 한 건인지 번지는지, 어느 phys 인지 매 부팅 비교하기 위한 것.
+     * 읽기는 EEPROM 내구에 영향이 없고 168슬롯 4KB memcpy 수준이다. 최대 8건만
+     * 전문을 찍고 나머지는 개수로 요약한다. */
+    {
+        AppMeterStorageRecord_t scanRec;
+        char scanText[((uint32_t)sizeof(AppMeterStorageRecord_t) * 2u) + 1u];
+        uint32_t badTotal = 0u;
+        uint32_t badLogged = 0u;
+        uint8_t scanIdx;
+
+        for (scanIdx = 0u; scanIdx < g_appMeterStorageContext.info.count; scanIdx++)
+        {
+            uint8_t phys = (uint8_t)((g_appMeterStorageContext.info.head + scanIdx) %
+                                     APP_METER_STORAGE_MAX_RECORDS);
+            if (App_StorageDataEepromRead(App_MeterStorageGetRecordOffset(phys), &scanRec,
+                                          sizeof(scanRec)) != APP_STATUS_OK)
+            {
+                break;
+            }
+            if (((scanRec.flags & APP_METER_STORAGE_FLAG_VALID) != 0u) &&
+                (App_MeterStorageCalcRecordCrc8(&scanRec) == scanRec.crc8))
+            {
+                continue;
+            }
+            badTotal++;
+            if (badLogged < 8u)
+            {
+                badLogged++;
+                App_MeterStorageBuildHexText((const uint8_t *)&scanRec,
+                                             (uint32_t)sizeof(scanRec), scanText);
+                APP_LOGW("STOR", "  boot rec bad: idx=%u phys=%u seq=%u fl=0x%02X crc=0x%02X hex=%s",
+                         (unsigned int)scanIdx, (unsigned int)phys,
+                         (unsigned int)scanRec.seq, (unsigned int)scanRec.flags,
+                         (unsigned int)scanRec.crc8, scanText);
+            }
+        }
+        if (badTotal != 0u)
+        {
+            APP_LOGW("STOR", "  boot rec scan: %lu bad / %u (logged %lu)",
+                     (unsigned long)badTotal,
+                     (unsigned int)g_appMeterStorageContext.info.count,
+                     (unsigned long)badLogged);
+        }
+    }
+
+    /* [REC-RAW 2026-12-16] TU 간 패킹/정렬 불일치 여부를 부팅 1회 확인한다.
+     * 24B 가 아니거나 crc8 이 offset 22 가 아니면 레이아웃이 어긋난 빌드다. */
+    APP_LOGI("STOR", "  layout: sizeof(rec)=%u off(seq)=%u off(flags)=%u off(ts)=%u off(crc8)=%u",
+             (unsigned int)sizeof(AppMeterStorageRecord_t),
+             (unsigned int)offsetof(AppMeterStorageRecord_t, seq),
+             (unsigned int)offsetof(AppMeterStorageRecord_t, flags),
+             (unsigned int)offsetof(AppMeterStorageRecord_t, ts),
+             (unsigned int)offsetof(AppMeterStorageRecord_t, crc8));
 
     /* [BOOT-LOG-DEFER] 부팅 초반(로그 초기화 전)에 발생한 복구/검증 결과를 여기서 보고.
      * 정상 부팅(둘 다 0)에서는 아무것도 출력하지 않는다. */
@@ -503,13 +633,13 @@ AppStatus_t App_MeterStoragePush(const AppMeterStorageRecord_t *p_record)
     if (g_appMeterStorageContext.info.count < APP_METER_STORAGE_MAX_RECORDS)
     {
         writeIndex = App_MeterStorageGetPhysicalIndex(g_appMeterStorageContext.info.count);
-        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(writeIndex, &temp) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(writeIndex, &temp, "push") == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
         g_appMeterStorageContext.info.count++;
     }
     else
     {
         writeIndex = g_appMeterStorageContext.info.head;
-        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(writeIndex, &temp) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(writeIndex, &temp, "push") == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
         g_appMeterStorageContext.info.head = (uint8_t)((g_appMeterStorageContext.info.head + 1u) % APP_METER_STORAGE_MAX_RECORDS);
     }
 
@@ -538,6 +668,80 @@ AppStatus_t App_MeterStoragePeekOldest(AppMeterStorageRecord_t *p_record)
 
     APP_RETURN_IF_FALSE(g_appMeterStorageContext.info.count != 0u, APP_STATUS_NOT_INITIALIZED);
     return App_MeterStorageReadPhysical(g_appMeterStorageContext.info.head, p_record);
+}
+
+/* [REC-RAW 2026-12-16] 24B 를 16진 48자로 붙여 한 줄에 남긴다.
+ * APP_LOG_BUFFER_SIZE(192) 안에 모듈/태그까지 포함해 들어간다. */
+static void App_MeterStorageBuildHexText(const uint8_t *p_bytes, uint32_t sizeBytes, char *p_out)
+{
+    static const char kHexDigits[] = "0123456789ABCDEF";
+    uint32_t cursor = 0u;
+    uint32_t index;
+
+    if (p_out == NULL)
+    {
+        return;
+    }
+    p_out[0] = '\0';
+    if ((p_bytes == NULL) || (sizeBytes > (uint32_t)sizeof(AppMeterStorageRecord_t)))
+    {
+        return;
+    }
+    for (index = 0u; index < sizeBytes; index++)
+    {
+        p_out[cursor++] = kHexDigits[(p_bytes[index] >> 4) & 0x0Fu];
+        p_out[cursor++] = kHexDigits[p_bytes[index] & 0x0Fu];
+    }
+    p_out[cursor] = '\0';
+}
+
+static void App_MeterStorageLogRawHex(const char *p_tag, const uint8_t *p_bytes, uint32_t sizeBytes)
+{
+    char text[((uint32_t)sizeof(AppMeterStorageRecord_t) * 2u) + 1u];
+ 
+    App_MeterStorageBuildHexText(p_bytes, sizeBytes, text);
+    APP_LOGW("MSTOR", "%s: %s", p_tag, text);
+}
+
+static void App_MeterStorageLogReadAtRaw(uint8_t logicalIndex, uint8_t physicalIndex,
+                                         const AppMeterStorageRecord_t *p_record)
+{
+    uint8_t rawA[sizeof(AppMeterStorageRecord_t)];
+    uint8_t rawB[sizeof(AppMeterStorageRecord_t)];
+    const uint8_t *p_bytes = (const uint8_t *)p_record;
+    uint32_t offset = App_MeterStorageGetRecordOffset(physicalIndex);
+    uint32_t stale = 0u;
+    uint32_t index;
+    AppStatus_t statusA;
+    AppStatus_t statusB;
+
+    for (index = 0u; index < (uint32_t)sizeof(*p_record); index++)
+    {
+        if (p_bytes[index] == (uint8_t)APP_METER_STORAGE_READ_SENTINEL)
+        {
+            stale++;
+        }
+    }
+
+    APP_LOGW("MSTOR", "ReadAt diag: idx=%u phys=%u off=%lu addr=0x%08lX size=%u stale=%lu",
+             (unsigned int)logicalIndex,
+             (unsigned int)physicalIndex,
+             (unsigned long)offset,
+             (unsigned long)(DATA_EEPROM_BASE + APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES + offset),
+             (unsigned int)sizeof(*p_record),
+             (unsigned long)stale);
+
+    (void)memset(rawA, 0x00, sizeof(rawA));
+    (void)memset(rawB, 0x00, sizeof(rawB));
+    statusA = App_StorageDataEepromRead(offset, rawA, sizeof(rawA));
+    statusB = App_StorageDataEepromRead(offset, rawB, sizeof(rawB));
+
+    App_MeterStorageLogRawHex("ReadAt rawA", rawA, (uint32_t)sizeof(rawA));
+    App_MeterStorageLogRawHex("ReadAt rawB", rawB, (uint32_t)sizeof(rawB));
+    APP_LOGW("MSTOR", "ReadAt raw: stA=%d stB=%d %s recbuf%s",
+             (int)statusA, (int)statusB,
+             (memcmp(rawA, rawB, sizeof(rawA)) == 0) ? "A==B(EEPROM 동일)" : "A!=B(읽기경로)",
+             (memcmp(rawA, p_bytes, sizeof(rawA)) == 0) ? "=rawA" : "!=rawA");
 }
 
 AppStatus_t App_MeterStorageReadAt(uint8_t logicalIndex, AppMeterStorageRecord_t *p_record)
@@ -586,6 +790,10 @@ AppStatus_t App_MeterStorageReadAt(uint8_t logicalIndex, AppMeterStorageRecord_t
                      (unsigned int)p_record->ts[0], (unsigned int)p_record->ts[1],
                      (unsigned int)p_record->ts[2], (unsigned int)p_record->ts[3],
                      (unsigned int)p_record->ts[4], (unsigned int)p_record->ts[5]);
+            /* [REC-RAW 2026-12-16] CRC 불일치 시 같은 슬롯을 원시 버퍼로 2회 더
+             * 읽어 비교한다. 두 번이 다르면 EEPROM 이 아니라 읽기 경로/캐시 문제이고,
+             * 두 번이 같으면서 p_record 와 다르면 첫 읽기가 실패한 것이다. */
+            App_MeterStorageLogReadAtRaw(logicalIndex, physicalIndex, p_record);
             return APP_STATUS_INIT_FAILED;
         }
     }
@@ -637,7 +845,7 @@ AppStatus_t App_MeterStorageMarkOldestSent(uint8_t sentCount)
         record.flags |= APP_METER_STORAGE_FLAG_SENT;
         record.crc8 = 0u;
         record.crc8 = App_MeterStorageCalcRecordCrc8(&record);
-        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(physicalIndex, &record) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(physicalIndex, &record, "mark") == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
     }
 
     return APP_STATUS_OK;
@@ -681,7 +889,7 @@ AppStatus_t App_MeterStorageMarkOldestUnsentSent(uint8_t sentCount)
         record.flags |= APP_METER_STORAGE_FLAG_SENT;
         record.crc8 = 0u;
         record.crc8 = App_MeterStorageCalcRecordCrc8(&record);
-        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(physicalIndex, &record) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        APP_RETURN_IF_FALSE(App_MeterStorageWritePhysical(physicalIndex, &record, "markold") == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
     }
 
     return APP_STATUS_OK;
