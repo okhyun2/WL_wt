@@ -43,6 +43,16 @@ static struct
     AppMeterStorageInfo_t info;
     uint16_t metaSeq;
     uint8_t metaSlotIndex;
+    /* [BOOT-LOG-DEFER 2026-12-16] App_MeterStorageInit() 은 App_LogInit() 보다 먼저
+     * 실행되므로(app_system.c:2408 vs :2462) 이 시점의 APP_LOGW 는 로그 모듈이
+     * 'initialized == FALSE' 라 전부 버려진다(App_LogWrite 첫 게이트).
+     * 실측: 소거 EEPROM 첫 부팅에서 'meta lost ... fresh start' 와 [[ProvWarn]] 이
+     * 함께 사라졌다. 복구/검증 결과를 여기에 남겼다가 로그가 살아난 뒤
+     * App_MeterStorageInfo() 에서 1회 출력한다. */
+    uint8_t  bootRecover;        /* 0=없음, 1=record 스캔 복구, 2=빈 저장소 */
+    uint8_t  bootRecoverCount;   /* 복구된 레코드 수 */
+    uint16_t bootRecoverSeq;     /* 복구 기준 최신 seq */
+    uint8_t  verifyFailCount;    /* 부팅 후 write-verify 불일치 횟수 */
 } g_appMeterStorageContext;
 
 static AppStatus_t App_StorageDataEepromWriteVerified(uint32_t offset, const void *p_data, uint32_t sizeBytes);
@@ -216,6 +226,11 @@ static AppStatus_t App_MeterStorageRecoverFromRecords(void)
 
     if (found == APP_FALSE)
     {
+        g_appMeterStorageContext.bootRecover      = 2u;
+        g_appMeterStorageContext.bootRecoverCount = 0u;
+        g_appMeterStorageContext.bootRecoverSeq   = 0u;
+        /* 부팅 경로에서는 로그 모듈이 아직 초기화 전이라 이 줄은 버려진다.
+         * 실제 보고는 App_MeterStorageInfo() 의 지연 출력이 담당한다. */
         APP_LOGW("MSTOR", "meta lost + no valid record -> fresh start");
         g_appMeterStorageContext.info.head    = 0u;
         g_appMeterStorageContext.info.count   = 0u;
@@ -253,6 +268,12 @@ static AppStatus_t App_MeterStorageRecoverFromRecords(void)
     g_appMeterStorageContext.info.nextSeq = (uint16_t)(bestSeq + 1u);
     g_appMeterStorageContext.metaSeq      = 0u;
 
+    g_appMeterStorageContext.bootRecover      = 1u;
+    g_appMeterStorageContext.bootRecoverCount = (uint8_t)recovered;
+    g_appMeterStorageContext.bootRecoverSeq   = bestSeq;
+
+    /* 부팅 경로에서는 로그 모듈이 아직 초기화 전이라 이 줄은 버려진다.
+     * 실제 보고는 App_MeterStorageInfo() 의 지연 출력이 담당한다. */
     APP_LOGW("MSTOR", "meta lost -> recovered count=%u/%u head=%u nextSeq=%u (best idx=%u seq=%u)",
              (unsigned int)recovered, (unsigned int)APP_METER_STORAGE_MAX_RECORDS,
              (unsigned int)g_appMeterStorageContext.info.head,
@@ -394,6 +415,21 @@ void App_MeterStorageInfo(void)
              APP_METER_STORAGE_RECORD_REGION_SIZE,
              APP_METER_STORAGE_MAX_RECORDS,
              APP_METER_STORAGE_RECORD_SLOT_SIZE);
+
+    /* [BOOT-LOG-DEFER] 부팅 초반(로그 초기화 전)에 발생한 복구/검증 결과를 여기서 보고.
+     * 정상 부팅(둘 다 0)에서는 아무것도 출력하지 않는다. */
+    if (g_appMeterStorageContext.bootRecover != 0u)
+    {
+        APP_LOGW("STOR", "boot recovery: %s recovered=%u lastSeq=%u",
+                 (g_appMeterStorageContext.bootRecover == 2u) ? "empty(fresh-start)" : "record-scan",
+                 (unsigned int)g_appMeterStorageContext.bootRecoverCount,
+                 (unsigned int)g_appMeterStorageContext.bootRecoverSeq);
+    }
+    if (g_appMeterStorageContext.verifyFailCount != 0u)
+    {
+        APP_LOGW("STOR", "boot write-verify: %u mismatch(es) before log ready",
+                 (unsigned int)g_appMeterStorageContext.verifyFailCount);
+    }
 }
 
 AppStatus_t App_MeterStorageInit(void)
@@ -870,6 +906,7 @@ static AppStatus_t App_StorageDataEepromWriteVerified(uint32_t offset, const voi
         {
             return APP_STATUS_OK;
         }
+        g_appMeterStorageContext.verifyFailCount++;
         APP_LOGW("MSTOR", "eeprom verify mismatch off=%lu size=%lu retry=%u",
                  (unsigned long)offset, (unsigned long)sizeBytes, (unsigned int)attempt);
     }
@@ -949,6 +986,7 @@ static AppStatus_t App_ConfigSlotWriteSlot(const AppConfigSlotRegion_t *p_region
         {
             return APP_STATUS_OK;
         }
+        g_appMeterStorageContext.verifyFailCount++;
         APP_LOGW("CFG", "slot verify mismatch slot=%u retry=%u",
                  (unsigned int)slotIndex, (unsigned int)attempt);
     }
