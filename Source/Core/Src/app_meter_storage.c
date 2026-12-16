@@ -45,9 +45,13 @@ static struct
     uint8_t metaSlotIndex;
 } g_appMeterStorageContext;
 
-static uint16_t App_MeterStorageCrc16Ccitt(const uint8_t *p_data, uint32_t length)
+static AppStatus_t App_StorageDataEepromWriteVerified(uint32_t offset, const void *p_data, uint32_t sizeBytes);
+
+/* [CRC-CHAIN 2026-12-16] 헤더/페이로드를 나눠 이어 계산할 수 있는 형태.
+ * 종전에는 header+payload 를 합친 임시 버퍼(268B)를 스택에 두고 한 번에 계산했다.
+ * payload 상한이 276 으로 늘어 그 버퍼가 커지므로 체인 방식으로 바꿔 스택을 줄인다. */
+static uint16_t App_MeterStorageCrc16CcittUpdate(uint16_t crc, const uint8_t *p_data, uint32_t length)
 {
-    uint16_t crc = 0xFFFFu;
     uint32_t index;
     uint8_t bit;
 
@@ -68,6 +72,11 @@ static uint16_t App_MeterStorageCrc16Ccitt(const uint8_t *p_data, uint32_t lengt
     }
 
     return crc;
+}
+
+static uint16_t App_MeterStorageCrc16Ccitt(const uint8_t *p_data, uint32_t length)
+{
+    return App_MeterStorageCrc16CcittUpdate(0xFFFFu, p_data, length);
 }
 
 static uint8_t App_MeterStorageCalcRecordCrc8(const AppMeterStorageRecord_t *p_record)
@@ -140,9 +149,118 @@ static AppStatus_t App_MeterStorageCommitMeta(void)
     g_appMeterStorageContext.metaSlotIndex = (uint8_t)((g_appMeterStorageContext.metaSlotIndex + 1u) % APP_METER_STORAGE_META_SLOT_COUNT);
     offset = ((uint32_t)g_appMeterStorageContext.metaSlotIndex) * sizeof(AppMeterStorageMetaSlot_t);
 
-    APP_RETURN_IF_FALSE(App_StorageDataEepromWrite(offset, &slot, sizeof(slot)) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+    APP_RETURN_IF_FALSE(App_StorageDataEepromWriteVerified(offset, &slot, sizeof(slot)) == APP_STATUS_OK,
+                        APP_STATUS_INIT_FAILED);
     g_appMeterStorageContext.metaSeq = slot.metaSeq;
     return APP_STATUS_OK;
+}
+
+/* [MSTOR-RECOVER 2026-12-16] F2: meta 슬롯 전멸 시 record 영역에서 상태 재구성.
+ * meta 슬롯을 80 -> 16 으로 줄이면서 'meta 소실 시 record 가 통째로 고아가 되는'
+ * 위험이 1728B -> 4032B 로 커졌다. 무효 슬롯만 있으면 종전에는 head=count=0 으로
+ * 리셋해 다음 Push 가 head=0 부터 덮어써 이력이 전부 사라졌다. */
+static uint8_t App_MeterStorageIsRecordValid(const AppMeterStorageRecord_t *p_record)
+{
+    if ((p_record->flags & APP_METER_STORAGE_FLAG_VALID) == 0u)
+    {
+        return APP_FALSE;
+    }
+    if (App_MeterStorageCalcRecordCrc8(p_record) != p_record->crc8)
+    {
+        return APP_FALSE;
+    }
+    /* ts 는 TIME_VALID 가 있을 때만 범위 검사한다. 시각 미확정 레코드(0x00 등)를
+     * 무효로 만들면 연속 구간 스캔이 조기에 끊긴다. */
+    if ((p_record->flags & APP_METER_STORAGE_FLAG_TIME_VALID) != 0u)
+    {
+        if ((p_record->ts[1] < 1u) || (p_record->ts[1] > 12u) ||
+            (p_record->ts[2] < 1u) || (p_record->ts[2] > 31u) ||
+            (p_record->ts[3] > 23u) || (p_record->ts[4] > 59u) || (p_record->ts[5] > 59u))
+        {
+            return APP_FALSE;
+        }
+    }
+    return APP_TRUE;
+}
+
+static AppStatus_t App_MeterStorageRecoverFromRecords(void)
+{
+    AppMeterStorageRecord_t record;
+    uint8_t  found     = APP_FALSE;
+    uint8_t  bestIndex = 0u;
+    uint16_t bestSeq   = 0u;
+    uint16_t scanIndex;
+    uint16_t recovered = 0u;
+    uint8_t  physical;
+
+    /* 1) 전체 record 를 훑어 '가장 최신 seq' 슬롯을 찾는다(직렬 산술, uint16 랩 안전). */
+    for (scanIndex = 0u; scanIndex < (uint16_t)APP_METER_STORAGE_MAX_RECORDS; scanIndex++)
+    {
+        physical = (uint8_t)scanIndex;
+        if (App_StorageDataEepromRead(App_MeterStorageGetRecordOffset(physical),
+                                      &record, sizeof(record)) != APP_STATUS_OK)
+        {
+            continue;
+        }
+        if (App_MeterStorageIsRecordValid(&record) != APP_TRUE)
+        {
+            continue;
+        }
+        if ((found == APP_FALSE) || ((uint16_t)(record.seq - bestSeq) < 0x8000u))
+        {
+            bestSeq   = record.seq;
+            bestIndex = physical;
+            found     = APP_TRUE;
+        }
+    }
+
+    if (found == APP_FALSE)
+    {
+        APP_LOGW("MSTOR", "meta lost + no valid record -> fresh start");
+        g_appMeterStorageContext.info.head    = 0u;
+        g_appMeterStorageContext.info.count   = 0u;
+        g_appMeterStorageContext.info.nextSeq = 1u;
+        g_appMeterStorageContext.metaSeq      = 0u;
+        return APP_STATUS_OK;
+    }
+
+    /* 2) 최신 슬롯에서 뒤로 한 칸씩 물러나며 seq 가 연속인 구간만 센다.
+     *    torn write(CRC8 불일치)나 빈 슬롯을 만나면 거기서 멈춘다. */
+    while (recovered < (uint16_t)APP_METER_STORAGE_MAX_RECORDS)
+    {
+        physical = (uint8_t)(((uint16_t)bestIndex +
+                              (uint16_t)APP_METER_STORAGE_MAX_RECORDS - recovered) %
+                             (uint16_t)APP_METER_STORAGE_MAX_RECORDS);
+        if (App_StorageDataEepromRead(App_MeterStorageGetRecordOffset(physical),
+                                      &record, sizeof(record)) != APP_STATUS_OK)
+        {
+            break;
+        }
+        if (App_MeterStorageIsRecordValid(&record) != APP_TRUE)
+        {
+            break;
+        }
+        if (record.seq != (uint16_t)(bestSeq - recovered))
+        {
+            break;
+        }
+        recovered++;
+    }
+
+    g_appMeterStorageContext.info.head =
+        (uint8_t)(((uint16_t)bestIndex + 1u) % (uint16_t)APP_METER_STORAGE_MAX_RECORDS);
+    g_appMeterStorageContext.info.count   = (uint8_t)recovered;
+    g_appMeterStorageContext.info.nextSeq = (uint16_t)(bestSeq + 1u);
+    g_appMeterStorageContext.metaSeq      = 0u;
+
+    APP_LOGW("MSTOR", "meta lost -> recovered count=%u/%u head=%u nextSeq=%u (best idx=%u seq=%u)",
+             (unsigned int)recovered, (unsigned int)APP_METER_STORAGE_MAX_RECORDS,
+             (unsigned int)g_appMeterStorageContext.info.head,
+             (unsigned int)g_appMeterStorageContext.info.nextSeq,
+             (unsigned int)bestIndex, (unsigned int)bestSeq);
+
+    /* 3) 복구 결과를 새 meta 슬롯에 1회 기록해 정상 상태로 되돌린다. */
+    return App_MeterStorageCommitMeta();
 }
 
 static AppStatus_t App_MeterStorageLoadLatestMeta(void)
@@ -180,11 +298,8 @@ static AppStatus_t App_MeterStorageLoadLatestMeta(void)
 
     if (found == APP_FALSE)
     {
-        g_appMeterStorageContext.info.head = 0u;
-        g_appMeterStorageContext.info.count = 0u;
-        g_appMeterStorageContext.info.nextSeq = 1u;
-        g_appMeterStorageContext.metaSeq = 0u;
-        return APP_STATUS_OK;
+        /* [MSTOR-RECOVER] 무효 meta 만 있으면 record 영역에서 재구성한다. */
+        return App_MeterStorageRecoverFromRecords();
     }
 
     g_appMeterStorageContext.info.head = bestSlot.head;
@@ -197,7 +312,8 @@ static AppStatus_t App_MeterStorageLoadLatestMeta(void)
 static AppStatus_t App_MeterStorageReadPhysical(uint8_t physicalIndex, AppMeterStorageRecord_t *p_record)
 {
     APP_RETURN_IF_FALSE(p_record != NULL, APP_STATUS_INVALID_PARAM);
-    return App_StorageDataEepromRead(App_MeterStorageGetRecordOffset(physicalIndex), p_record, sizeof(*p_record));
+    return App_StorageDataEepromWriteVerified(App_MeterStorageGetRecordOffset(physicalIndex),
+                                              p_record, sizeof(*p_record));
 }
 
 static AppStatus_t App_MeterStorageWritePhysical(uint8_t physicalIndex, const AppMeterStorageRecord_t *p_record)
@@ -725,12 +841,51 @@ AppStatus_t App_StorageConfigEepromWrite(uint32_t offset, const void *p_data, ui
 #endif
 }
 
+/* [EEPROM-VERIFY 2026-12-16] F3: 쓰기 직후 readback 비교.
+ * 종전에는 Program() 반환값(HAL_OK)만 확인하고 재읽기 비교가 없었다. 기록 순간의
+ * 실패(부분 program, 전원 이상)는 다음 부팅의 CRC 에서야 드러나고, 그때 meta 까지
+ * 깨졌다면 F2 복구에 의존해야 한다. 여기서 1회 재기록까지 시도해 확률을 낮춘다.
+ * 읽기는 EEPROM 내구에 영향이 없고 24B 기준 수십 us 다. */
+#define APP_STORAGE_VERIFY_MAX_BYTES    (32u)   /* meta 16B / record 24B */
+
+static AppStatus_t App_StorageDataEepromWriteVerified(uint32_t offset, const void *p_data, uint32_t sizeBytes)
+{
+    uint8_t  rb[APP_STORAGE_VERIFY_MAX_BYTES];
+    uint32_t attempt;
+
+    if (sizeBytes > (uint32_t)sizeof(rb))
+    {
+        return App_StorageDataEepromWrite(offset, p_data, sizeBytes);
+    }
+
+    for (attempt = 0u; attempt < 2u; attempt++)
+    {
+        if (App_StorageDataEepromWrite(offset, p_data, sizeBytes) != APP_STATUS_OK)
+        {
+            return APP_STATUS_INIT_FAILED;
+        }
+        (void)memset(rb, 0x00, sizeof(rb));
+        if ((App_StorageDataEepromRead(offset, rb, sizeBytes) == APP_STATUS_OK) &&
+            (memcmp(rb, p_data, sizeBytes) == 0))
+        {
+            return APP_STATUS_OK;
+        }
+        APP_LOGW("MSTOR", "eeprom verify mismatch off=%lu size=%lu retry=%u",
+                 (unsigned long)offset, (unsigned long)sizeBytes, (unsigned int)attempt);
+    }
+
+    App_ErrorRecord(APP_STATUS_INIT_FAILED, __FILE__, __LINE__);
+    return APP_STATUS_INIT_FAILED;
+}
+
 /* ================================================================
  *  공용 슬롯 wear-leveling 헬퍼
  * ================================================================ */
 #define APP_CONFIG_SLOT_MAGIC           (0x53434647u)   /* 'SCFG' */
 #define APP_CONFIG_SLOT_VERSION         (0x01u)
-#define APP_CONFIG_SLOT_PAYLOAD_MAX     (256u)
+/* config 영역 slot stride = 1152 / 4 = 288 이므로 payload 상한 = 288 - 12 = 276.
+ * 종전 256 은 stride 288 슬롯을 전부 무효로 만든다(범위 검사에서 탈락). */
+#define APP_CONFIG_SLOT_PAYLOAD_MAX     (276u)
 
 typedef struct APP_METER_STORAGE_PACKED
 {
@@ -768,15 +923,38 @@ static AppStatus_t App_ConfigSlotWriteSlot(const AppConfigSlotRegion_t *p_region
                                            const AppConfigSlotHeader_t *p_header,
                                            const void *p_payload)
 {
+    AppConfigSlotHeader_t rbHeader;
+    uint8_t  rbPayload[APP_CONFIG_SLOT_PAYLOAD_MAX];
     uint32_t base = p_region->regionOffset +
                     ((uint32_t)slotIndex * App_ConfigSlotStride(p_region));
+    uint8_t  attempt;
 
-    APP_RETURN_IF_FALSE(App_StorageConfigEepromWrite(base, p_header,
-                        sizeof(*p_header)) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
-    APP_RETURN_IF_FALSE(App_StorageConfigEepromWrite(base + sizeof(*p_header),
-                        p_payload, p_region->payloadSize) == APP_STATUS_OK,
-                        APP_STATUS_INIT_FAILED);
-    return APP_STATUS_OK;
+    /* [EEPROM-VERIFY] header/payload 를 2회로 나눠 쓰므로, 두 번 다 쓴 뒤
+     * 실제 EEPROM 내용을 다시 읽어 비교한다. 불일치면 1회 재기록. */
+    for (attempt = 0u; attempt < 2u; attempt++)
+    {
+        APP_RETURN_IF_FALSE(App_StorageConfigEepromWrite(base, p_header,
+                            sizeof(*p_header)) == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+        APP_RETURN_IF_FALSE(App_StorageConfigEepromWrite(base + sizeof(*p_header),
+                            p_payload, p_region->payloadSize) == APP_STATUS_OK,
+                            APP_STATUS_INIT_FAILED);
+
+        (void)memset(&rbHeader, 0, sizeof(rbHeader));
+        (void)memset(rbPayload, 0, sizeof(rbPayload));
+        if ((App_StorageConfigEepromRead(base, &rbHeader, sizeof(rbHeader)) == APP_STATUS_OK) &&
+            (App_StorageConfigEepromRead(base + sizeof(*p_header), rbPayload,
+                                         p_region->payloadSize) == APP_STATUS_OK) &&
+            (memcmp(&rbHeader, p_header, sizeof(rbHeader)) == 0) &&
+            (memcmp(rbPayload, p_payload, p_region->payloadSize) == 0))
+        {
+            return APP_STATUS_OK;
+        }
+        APP_LOGW("CFG", "slot verify mismatch slot=%u retry=%u",
+                 (unsigned int)slotIndex, (unsigned int)attempt);
+    }
+
+    App_ErrorRecord(APP_STATUS_INIT_FAILED, __FILE__, __LINE__);
+    return APP_STATUS_INIT_FAILED;
 }
 
 static uint8_t App_ConfigSlotIsValid(const AppConfigSlotHeader_t *p_header,
@@ -784,37 +962,46 @@ static uint8_t App_ConfigSlotIsValid(const AppConfigSlotHeader_t *p_header,
                                      uint8_t expectedPayloadSize)
 {
     AppConfigSlotHeader_t tmp;
-    uint8_t  buf[sizeof(AppConfigSlotHeader_t) + APP_CONFIG_SLOT_PAYLOAD_MAX];
     uint16_t crc;
 
+    /* [CFG-MIGRATE 2026-12-16] 저장된 payloadSize 가 현재보다 '작으면' 유효로 본다.
+     * 종전에는 != 비교라 구조체에 필드가 하나 늘면 4슬롯 전부 무효가 되어 현장 설정
+     * (서버 도메인/servcode/임계값)이 기본값으로 되돌아갔다(실측 [[OptionsSeed]]). */
     if ((p_header->magic != APP_CONFIG_SLOT_MAGIC) ||
         (p_header->version != APP_CONFIG_SLOT_VERSION) ||
-        (p_header->payloadSize != expectedPayloadSize) ||
-        (expectedPayloadSize > APP_CONFIG_SLOT_PAYLOAD_MAX))
+        (p_header->payloadSize == 0u) ||
+        /* payloadSize 는 uint8_t(<=255) 이므로 276 초과 검사는 항상 거짓이다.
+         * 상한은 호출자(Init/Save/FindLatest)가 p_region->payloadSize 로 이미 검사한다. */
+        (p_header->payloadSize > expectedPayloadSize))
     {
         return APP_FALSE;
     }
 
+    /* CRC 는 '저장된' 크기로 계산한다(현재 크기로 계산하면 구 슬롯이 항상 탈락). */
     tmp = *p_header;
     tmp.crc16 = 0u;
-    (void)memcpy(buf, &tmp, sizeof(tmp));
-    (void)memcpy(&buf[sizeof(tmp)], p_payload, expectedPayloadSize);
-
-    crc = App_MeterStorageCrc16Ccitt(buf, sizeof(tmp) + expectedPayloadSize);
+    crc = App_MeterStorageCrc16Ccitt((const uint8_t *)&tmp, sizeof(tmp));
+    crc = App_MeterStorageCrc16CcittUpdate(crc, (const uint8_t *)p_payload, p_header->payloadSize);
     return (crc == p_header->crc16) ? APP_TRUE : APP_FALSE;
 }
 
 static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
                                             void *p_payloadOut,
-                                            uint8_t *p_foundOut)
+                                            uint8_t *p_foundOut,
+                                            uint8_t *p_migratedOut)
 {
     AppConfigSlotHeader_t header;
     AppConfigSlotHeader_t bestHeader;
     uint8_t  payload[APP_CONFIG_SLOT_PAYLOAD_MAX];
     uint8_t  bestPayload[APP_CONFIG_SLOT_PAYLOAD_MAX];
     uint8_t  found = APP_FALSE;
+    uint8_t  bestPayloadSize = 0u;
     uint8_t  i;
 
+    if (p_migratedOut != NULL)
+    {
+        *p_migratedOut = APP_FALSE;
+    }
     APP_RETURN_IF_FALSE(p_region->payloadSize <= APP_CONFIG_SLOT_PAYLOAD_MAX,
                         APP_STATUS_INVALID_PARAM);
 
@@ -833,8 +1020,9 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
         if ((found == APP_FALSE) ||
             ((uint16_t)(header.seq - bestHeader.seq) < 0x8000u))
         {
-            bestHeader = header;
-            (void)memcpy(bestPayload, payload, p_region->payloadSize);
+            bestHeader      = header;
+            bestPayloadSize = header.payloadSize;
+            (void)memcpy(bestPayload, payload, header.payloadSize);
             p_region->latestSlotIndex = i;
             found = APP_TRUE;
         }
@@ -842,8 +1030,33 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
 
     if (found == APP_TRUE)
     {
-        (void)memcpy(p_payloadOut, bestPayload, p_region->payloadSize);
-        p_region->latestSeq = bestHeader.seq;
+        if (bestPayloadSize < p_region->payloadSize)
+        {
+            /* [CFG-MIGRATE] 기본값으로 채운 뒤 저장분만 덮어쓴다 -> 신규 필드는 기본값.
+             * 0 으로 채우면 임계값 0dBm 같은 위험한 값이 되므로 콜백이 필요하다. */
+            if (p_region->fillDefaults != NULL)
+            {
+                p_region->fillDefaults(p_payloadOut);
+            }
+            else
+            {
+                (void)memset(p_payloadOut, 0, p_region->payloadSize);
+            }
+            (void)memcpy(p_payloadOut, bestPayload, bestPayloadSize);
+            p_region->latestSeq = bestHeader.seq;
+            if (p_migratedOut != NULL)
+            {
+                *p_migratedOut = APP_TRUE;
+            }
+            APP_LOGW("CFG", "slot migrate: stored=%uB current=%uB seq=%u",
+                     (unsigned int)bestPayloadSize, (unsigned int)p_region->payloadSize,
+                     (unsigned int)bestHeader.seq);
+        }
+        else
+        {
+            (void)memcpy(p_payloadOut, bestPayload, p_region->payloadSize);
+            p_region->latestSeq = bestHeader.seq;
+        }
     }
     *p_foundOut = found;
     return APP_STATUS_OK;
@@ -859,7 +1072,7 @@ AppStatus_t App_ConfigSlotInit(AppConfigSlotRegion_t *p_region)
     APP_RETURN_IF_FALSE(p_region->payloadSize <= APP_CONFIG_SLOT_PAYLOAD_MAX,
                         APP_STATUS_INVALID_PARAM);
 
-    APP_RETURN_IF_FALSE(App_ConfigSlotFindLatest(p_region, scratch, &found)
+    APP_RETURN_IF_FALSE(App_ConfigSlotFindLatest(p_region, scratch, &found, NULL)
                         == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
 
     if (found == APP_FALSE)
@@ -874,6 +1087,9 @@ AppStatus_t App_ConfigSlotInit(AppConfigSlotRegion_t *p_region)
 AppStatus_t App_ConfigSlotLoad(AppConfigSlotRegion_t *p_region,
                                void *p_payload, uint8_t *p_found)
 {
+    uint8_t found    = APP_FALSE;
+    uint8_t migrated = APP_FALSE;
+
     APP_RETURN_IF_FALSE((p_region != NULL) && (p_payload != NULL) && (p_found != NULL),
                         APP_STATUS_INVALID_PARAM);
     if (p_region->initialized != APP_TRUE)
@@ -881,13 +1097,26 @@ AppStatus_t App_ConfigSlotLoad(AppConfigSlotRegion_t *p_region,
         APP_RETURN_IF_FALSE(App_ConfigSlotInit(p_region) == APP_STATUS_OK,
                             APP_STATUS_INIT_FAILED);
     }
-    return App_ConfigSlotFindLatest(p_region, p_payload, p_found);
+
+    APP_RETURN_IF_FALSE(App_ConfigSlotFindLatest(p_region, p_payload, &found, &migrated)
+                        == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
+    *p_found = found;
+
+    /* [CFG-MIGRATE] 구 슬롯을 읽었으면 현재 크기로 1회 재저장해 다음 부팅부터 정상화. */
+    if ((found == APP_TRUE) && (migrated == APP_TRUE))
+    {
+        if (App_ConfigSlotSave(p_region, p_payload) != APP_STATUS_OK)
+        {
+            APP_LOGW("CFG", "slot migrate save failed -> retry on next boot");
+        }
+    }
+    return APP_STATUS_OK;
 }
 
 AppStatus_t App_ConfigSlotSave(AppConfigSlotRegion_t *p_region, const void *p_payload)
 {
     AppConfigSlotHeader_t header;
-    uint8_t  buf[sizeof(AppConfigSlotHeader_t) + APP_CONFIG_SLOT_PAYLOAD_MAX];
+    uint16_t crc;
     uint8_t  nextSlot;
 
     APP_RETURN_IF_FALSE((p_region != NULL) && (p_payload != NULL),
@@ -907,10 +1136,9 @@ AppStatus_t App_ConfigSlotSave(AppConfigSlotRegion_t *p_region, const void *p_pa
     header.seq         = (uint16_t)(p_region->latestSeq + 1u);
     header.crc16       = 0u;
 
-    (void)memcpy(buf, &header, sizeof(header));
-    (void)memcpy(&buf[sizeof(header)], p_payload, p_region->payloadSize);
-    header.crc16 = App_MeterStorageCrc16Ccitt(buf,
-                       sizeof(header) + p_region->payloadSize);
+    crc = App_MeterStorageCrc16Ccitt((const uint8_t *)&header, sizeof(header));
+    crc = App_MeterStorageCrc16CcittUpdate(crc, (const uint8_t *)p_payload, p_region->payloadSize);
+    header.crc16 = crc;
 
     APP_RETURN_IF_FALSE(App_ConfigSlotWriteSlot(p_region, nextSlot, &header, p_payload)
                         == APP_STATUS_OK, APP_STATUS_INIT_FAILED);
@@ -941,15 +1169,21 @@ AppStatus_t App_ConfigSlotClear(AppConfigSlotRegion_t *p_region)
 /* ================================================================
  *  Device Config (Bank1)
  * ================================================================ */
+static void App_DeviceConfigFillDefaultsSlot(void *p_payload)
+{
+    App_DeviceConfigSetDefaults((AppDeviceConfig_t *)p_payload);
+}
+
 static AppConfigSlotRegion_t g_appDeviceConfigRegion =
 {
     .regionOffset    = APP_STORAGE_CONFIG_EEPROM_OFFSET_BYTES,   /* 0 */
-    .regionSize      = APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES,     /* 1024 */
-    .slotCount       = APP_STORAGE_CONFIG_SLOT_COUNT,                    /* 4 */
+    .regionSize      = APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES,     /* 1152 */
+    .slotCount       = APP_STORAGE_CONFIG_SLOT_COUNT,            /* 4 */
     .payloadSize     = (uint8_t)sizeof(AppDeviceConfig_t),
     .latestSlotIndex = 0u,
     .latestSeq       = 0u,
     .initialized     = APP_FALSE,
+    .fillDefaults    = App_DeviceConfigFillDefaultsSlot,
 };
 
 void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
@@ -1079,7 +1313,7 @@ AppStatus_t App_DeviceConfigSave(const AppDeviceConfig_t *p_config)
  *
  * 왜 필요한가: EEPROM 에는 유심에서 파생된 값이 섞여 저장된다.
  *   - meter options : deviceSerialBcd(= 장치코드 + ICCID[10..17]), 주기, ACK 설정
- *   - meter records : 72슬롯 검침 이력(이전 유심/계량기 기준)
+ *   - meter records : 168슬롯 검침 이력(이전 유심/계량기 기준)
  * 유심을 교체하면 이전 유심의 파생값이 그대로 남아, 새 유심인데 서버에는
  * 옛 일련번호로 보고되는 등 추적 불가 상태가 된다.
  *

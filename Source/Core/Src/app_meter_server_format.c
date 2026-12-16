@@ -806,15 +806,21 @@ AppStatus_t App_MeterServerFormatBuildFromStorageAndClear(const AppMeterServerFo
 /* ================================================================
  *  Options 영구 저장 (Bank1, app_meter_storage의 슬롯 헬퍼 사용)
  * ================================================================ */
+static void App_MeterServerOptionsFillDefaultsSlot(void *p_payload)
+{
+    App_MeterServerOptionsSetDefaults((AppMeterServerFormatOptions_t *)p_payload);
+}
+
 static AppConfigSlotRegion_t g_appMeterServerOptionsRegion =
 {
-    .regionOffset    = APP_STORAGE_METER_OPTION_EEPROM_OFFSET_BYTES,  /* 1024 */
-    .regionSize      = APP_STORAGE_METER_OPTION_EEPROM_SIZE_BYTES,    /* 1024 */
+    .regionOffset    = APP_STORAGE_METER_OPTION_EEPROM_OFFSET_BYTES,  /* 1152 */
+    .regionSize      = APP_STORAGE_METER_OPTION_EEPROM_SIZE_BYTES,    /*  512 */
     .slotCount       = APP_STORAGE_OPTION_SLOT_COUNT,
     .payloadSize     = (uint8_t)sizeof(AppMeterServerFormatOptions_t),
     .latestSlotIndex = 0u,
     .latestSeq       = 0u,
     .initialized     = APP_FALSE,
+    .fillDefaults    = App_MeterServerOptionsFillDefaultsSlot,
 };
 
 AppStatus_t App_MeterServerOptionsInit(void)

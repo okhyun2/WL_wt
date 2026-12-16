@@ -10,9 +10,11 @@ extern "C" {
 
 #define APP_METER_STORAGE_MAGIC                 (0x4D535447u)
 #define APP_METER_STORAGE_VERSION               (0x01u)
-#define APP_METER_STORAGE_MAX_RECORDS           (72u)
-#define APP_METER_STORAGE_META_SLOT_COUNT       (80u)
-
+/* [EEPROM-LAYOUT-168 2026-12-16] 24건/일 x 7일 = 168. meta 는 16슬롯 회전
+ * (Push/삭제 시에만 기록 -> 슬롯당 약 570회/년, 100k 내구 대비 충분).
+ * 상한: head/count 가 uint8_t 이므로 201개 이상은 uint16 승격이 필요하다. */
+#define APP_METER_STORAGE_MAX_RECORDS           (168u)
+#define APP_METER_STORAGE_META_SLOT_COUNT       (16u)
 #define APP_METER_STORAGE_FLAG_VALID            (1u << 0)
 #define APP_METER_STORAGE_FLAG_SENT             (1u << 1)
 #define APP_METER_STORAGE_FLAG_TIME_VALID       (1u << 2)
@@ -306,6 +308,10 @@ typedef struct
     uint8_t  latestSlotIndex;
     uint16_t latestSeq;
     uint8_t  initialized;
+    /* [CFG-MIGRATE 2026-12-16] 저장된 payloadSize 가 현재보다 작을 때(구 펌웨어가
+     * 기록한 슬롯) 신규 꼬리 필드를 기본값으로 채우는 콜백. NULL 이면 0 으로 채운다.
+     * 이 콜백이 없으면 신규 필드가 0 이 되어 임계값 0dBm 같은 위험한 값이 된다. */
+    void   (*fillDefaults)(void *p_payload);
 } AppConfigSlotRegion_t;
 
 AppStatus_t App_ConfigSlotInit (AppConfigSlotRegion_t *p_region);

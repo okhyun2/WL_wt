@@ -759,16 +759,30 @@ extern "C" {
 #define APP_STORAGE_PARAM_FLAGS_VALID               (0x00000001u)
 
 #define APP_STORAGE_EEPROM_TOTAL_SIZE_BYTES             (6u * 1024u)
-//BANK1 size 3Kbyte(0xC00)
+/* [EEPROM-LAYOUT-168 2026-12-16] 6KB 재배분: 검침 record 72(BANK2 3KB) -> 168(7일 보관).
+ *
+ *   +0x0000(0)     config    1152B   4 slot x 288B   (payload <= 276, 현재 230)
+ *   +0x0480(1152)  options    512B   4 slot x 128B   (payload <= 116, 현재  56)
+ *   +0x0680(1664)  reserve    192B   미사용 (신규 영역 / 레이아웃 서술자용)
+ *   +0x0740(1856)  meta       256B   16 slot x 16B
+ *   +0x0840(2112)  record    4032B   168 slot x 24B  = 7일 x 24건
+ *   +0x1800(6144)  끝
+ *
+ * 레이아웃 근거(실측): 두 에이징 보드 모두 1시간 1건 = 정확히 24건/일, 부팅/검침
+ * 실패로 인한 여분 레코드 0건. 168 = 24 x 7 이므로 주 단위 정렬이 유지된다.
+ *
+ * 주의: record 영역은 0x08080C00(구 BANK2 시작)을 넘어선다. STM32L0 EEPROM 은
+ * 바이트 단위 program 이고 뱅크 분리는 RWW 용도라 program 동작/내구에 차이가 없다.
+ * 따라서 아래 BANK1/BANK2 이름은 이제 물리 뱅크가 아니라 '주소 범위 구분'으로만 쓴다. */
 #define APP_STORAGE_CONFIG_EEPROM_OFFSET_BYTES          (0)
-#define APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES            (1u * 1024u)
+#define APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES            (1152u)
 #define APP_STORAGE_METER_OPTION_EEPROM_OFFSET_BYTES    (APP_STORAGE_CONFIG_EEPROM_OFFSET_BYTES + APP_STORAGE_CONFIG_EEPROM_SIZE_BYTES)
-#define APP_STORAGE_METER_OPTION_EEPROM_SIZE_BYTES      (1u * 1024u)
+#define APP_STORAGE_METER_OPTION_EEPROM_SIZE_BYTES      (512u)
 #define APP_STORAGE_RESERVED_EEPROM_OFFSET_BYTES        (APP_STORAGE_METER_OPTION_EEPROM_OFFSET_BYTES + APP_STORAGE_METER_OPTION_EEPROM_SIZE_BYTES)
-#define APP_STORAGE_RESERVED_EEPROM_SIZE_BYTES          (1u * 1024u)
-//BANK2 size 3Kbyte(0xC00) - meter data save by circular buffer
-#define APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES      (3u * 1024u)
-#define APP_STORAGE_METER_DATA_EEPROM_SIZE_BYTES        (3u * 1024u)
+#define APP_STORAGE_RESERVED_EEPROM_SIZE_BYTES          (192u)
+/* BANK2(record) 시작 = config + options + reserve = 1856 */
+#define APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES      (APP_STORAGE_RESERVED_EEPROM_OFFSET_BYTES + APP_STORAGE_RESERVED_EEPROM_SIZE_BYTES)
+#define APP_STORAGE_METER_DATA_EEPROM_SIZE_BYTES        (4288u)          /* meta 256 + record 4032 */
 
 #define APP_STORAGE_CONFIG_SLOT_COUNT                           (4u)
 #define APP_STORAGE_OPTION_SLOT_COUNT                           (4u)
@@ -790,7 +804,7 @@ extern "C" {
  * 첫 패킷은 종전대로 전체(unsentOnly=FALSE), 이후 패킷은 미전송분(unsentOnly=TRUE)
  * 부터 시작해 중복을 만들지 않는다. 진행(삭제)이 없으면 즉시 중단한다. */
 #define APP_MGMT_MULTI_PACKET_ENABLE                (APP_TRUE)
-#define APP_MGMT_PACKET_LOOP_MAX                    (4u)
+#define APP_MGMT_PACKET_LOOP_MAX                    (8u)
 #define APP_TX_SERVICE_ENABLE                       (1u)
 #define APP_TX_MGMT_ENABLE                          (1u)
 #define APP_TX_QREP_ENABLE                          (1u)
