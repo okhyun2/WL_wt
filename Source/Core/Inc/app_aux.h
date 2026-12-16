@@ -22,6 +22,9 @@ extern "C" {
 
 HAL_StatusTypeDef Battery_ReadVoltage_mV(uint32_t *vbat_mv, uint32_t *vdda_mv);
 HAL_StatusTypeDef Battery_ReadVoltage_Averaged_mV(uint32_t *adc_vref, uint32_t *adc_vbat, uint32_t *vdda_mv, uint32_t *vbat_mv);
+/* [BATT-CACHE] 유효 시간 내 직전 측정값 재사용. 출력 4개는 실측 함수와 동일. */
+#define APP_BATTERY_CACHE_MAX_AGE_MS   (120000u)   /* 120s - 부팅 1사이클 내 재사용 목적 */
+HAL_StatusTypeDef Battery_ReadVoltageCached_mV(uint32_t maxAgeMs, uint32_t *adc_vref, uint32_t *adc_vbat, uint32_t *vdda_mv, uint32_t *vbat_mv);
 uint32_t Battery_ReadAdcNoiseSeed(void); /* 부팅 랜덤화용 ADC 열노이즈 시드 */
 void App_UpdateBatteryToOptions(uint8_t voltX10, uint8_t alarm);
 

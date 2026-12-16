@@ -1031,9 +1031,9 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
     AppConfigSlotHeader_t header;
     AppConfigSlotHeader_t bestHeader;
     uint8_t  payload[APP_CONFIG_SLOT_PAYLOAD_MAX];
-    uint8_t  bestPayload[APP_CONFIG_SLOT_PAYLOAD_MAX];
     uint8_t  found = APP_FALSE;
     uint8_t  bestPayloadSize = 0u;
+    uint8_t  bestIndex = 0u;
     uint8_t  i;
 
     if (p_migratedOut != NULL)
@@ -1060,7 +1060,7 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
         {
             bestHeader      = header;
             bestPayloadSize = header.payloadSize;
-            (void)memcpy(bestPayload, payload, header.payloadSize);
+            bestIndex       = i;
             p_region->latestSlotIndex = i;
             found = APP_TRUE;
         }
@@ -1068,6 +1068,22 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
 
     if (found == APP_TRUE)
     {
+        /* [CFG-STACK 2026-12-16] bestPayload[276] 사본을 없앴다 - 최신 슬롯의 payload 를
+         * 1회 재읽기한다. EEPROM byte read 라 비용은 미미하고 스택이 276B 줄어든다.
+         * 재읽기 실패는 조용히 기본값으로 대체하지 않고 오류로 올린다(설정 유실 방지). */
+        if (App_ConfigSlotReadSlot(p_region, bestIndex, &header, payload) != APP_STATUS_OK)
+        {
+            return APP_STATUS_INIT_FAILED;
+        }
+        if ((header.seq != bestHeader.seq) || (header.payloadSize != bestPayloadSize))
+        {
+            APP_LOGW("CFG", "slot re-read mismatch idx=%u seq=%u/%u size=%u/%u",
+                     (unsigned int)bestIndex,
+                     (unsigned int)header.seq, (unsigned int)bestHeader.seq,
+                     (unsigned int)header.payloadSize, (unsigned int)bestPayloadSize);
+            return APP_STATUS_INIT_FAILED;
+        }
+
         if (bestPayloadSize < p_region->payloadSize)
         {
             /* [CFG-MIGRATE] 기본값으로 채운 뒤 저장분만 덮어쓴다 -> 신규 필드는 기본값.
@@ -1080,7 +1096,7 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
             {
                 (void)memset(p_payloadOut, 0, p_region->payloadSize);
             }
-            (void)memcpy(p_payloadOut, bestPayload, bestPayloadSize);
+            (void)memcpy(p_payloadOut, payload, bestPayloadSize);
             p_region->latestSeq = bestHeader.seq;
             if (p_migratedOut != NULL)
             {
@@ -1092,7 +1108,7 @@ static AppStatus_t App_ConfigSlotFindLatest(AppConfigSlotRegion_t *p_region,
         }
         else
         {
-            (void)memcpy(p_payloadOut, bestPayload, p_region->payloadSize);
+            (void)memcpy(p_payloadOut, payload, p_region->payloadSize);
             p_region->latestSeq = bestHeader.seq;
         }
     }

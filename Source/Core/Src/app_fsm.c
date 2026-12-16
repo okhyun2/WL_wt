@@ -4964,7 +4964,10 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                     HAL_StatusTypeDef adcHalStatus;
 
                     APP_RETURN_IF_FALSE(APP_ADC_BATTERY_HANDLE->Instance == ADC1, APP_STATUS_HW_HANDLE_INVALID);
-                    adcHalStatus = Battery_ReadVoltage_Averaged_mV(&adc_vref, &adc_vbat, &vdda_mv, &vbat_mv);
+                    /* [BATT-CACHE] 직전 자가진단(수 초 전)이 실측했으면 그 값을 재사용한다.
+                     * 이 지점의 측정은 옵션 갱신/로그 목적이라 새 변환이 필요 없다. */
+                    adcHalStatus = Battery_ReadVoltageCached_mV(APP_BATTERY_CACHE_MAX_AGE_MS,
+                                                                &adc_vref, &adc_vbat, &vdda_mv, &vbat_mv);
                     if (adcHalStatus == HAL_OK)
                     {
                         APP_LOGD("FSM", "ADC(vref:%lu, vbat:%lu) Volt(vdda:%lumV, vbat:%lumV)",

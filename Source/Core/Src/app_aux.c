@@ -96,6 +96,21 @@ HAL_StatusTypeDef Battery_ReadVoltage_mV(uint32_t *vbat_mv, uint32_t *vdda_mv)
 
 #define BATT_SAMPLES        8U   /* 2의 거듭제곱 권장 (시프트 연산) */
 
+/* [BATT-CACHE 2026-12-16] 직전 성공 측정값 보관.
+ * 부팅 1회에 같은 배터리를 3곳에서 측정했다:
+ *   app_meter_server_format.c([[BattMeas]], 60s 자체 캐시 보유)
+ *   app_selftest.c(ADC 하드웨어 시험 - 반드시 실측)
+ *   app_fsm.c([[BootLiveTx]] 직전 옵션 갱신 - 실측 불필요)
+ * 한 번의 측정은 HAL_Delay(3) + ADC 변환 16회(BATT_SAMPLES 8 x 2채널)다.
+ * 측정 성공 시 여기에 남기고, Battery_ReadVoltageCached_mV() 가 유효 시간 내에는
+ * 저장값을 돌려준다. 실측 함수 자체의 동작은 변경하지 않는다. */
+static uint32_t s_battCacheVref    = 0u;
+static uint32_t s_battCacheVbatRaw = 0u;
+static uint32_t s_battCacheVddaMv  = 0u;
+static uint32_t s_battCacheMv      = 0u;
+static uint32_t s_battCacheTickMs  = 0u;
+static uint8_t  s_battCacheValid   = APP_FALSE;
+
 /* 부팅 랜덤화용 ADC 열노이즈 시드.
  * 평균화 리딩은 노이즈가 상쇄되어 부팅 간 값이 고정되는 반면, raw 단일 샘플은
  * 매번 LSB 단위로 흔들린다. VREFINT/PA1을 교대로 32회 단발 읽어 혼합하고,
@@ -159,14 +174,64 @@ HAL_StatusTypeDef Battery_ReadVoltage_Averaged_mV(uint32_t *adc_vref, uint32_t *
     //invalid value
     if(*vbat_mv <= 2000) return(HAL_ERROR);
 
+    /* [BATT-CACHE] 성공 측정만 보관한다. 실패(<=2000mV / raw 오류)는 캐시를 덮지 않는다. */
+    s_battCacheVref    = avg_vref;
+    s_battCacheVbatRaw = avg_pa1;
+    s_battCacheVddaMv  = vdda_calc_mv;
+    s_battCacheMv      = *vbat_mv;
+    s_battCacheTickMs  = HAL_GetTick();
+    s_battCacheValid   = APP_TRUE;
+
     return HAL_OK;
+}
+
+/* [BATT-CACHE] 유효 시간 내에는 직전 측정값을 재사용한다.
+ * 값 자체는 Battery_ReadVoltage_Averaged_mV() 와 완전히 동일한 4개 출력이다. */
+HAL_StatusTypeDef Battery_ReadVoltageCached_mV(uint32_t maxAgeMs,
+                                               uint32_t *adc_vref,
+                                               uint32_t *adc_vbat,
+                                               uint32_t *vdda_mv,
+                                               uint32_t *vbat_mv)
+{
+    if (vbat_mv == NULL) return HAL_ERROR;
+
+    if ((s_battCacheValid == APP_TRUE) &&
+        ((uint32_t)(HAL_GetTick() - s_battCacheTickMs) <= maxAgeMs))
+    {
+        *vbat_mv = s_battCacheMv;
+        if (vdda_mv  != NULL) { *vdda_mv  = s_battCacheVddaMv;  }
+        if (adc_vref != NULL) { *adc_vref = s_battCacheVref;    }
+        if (adc_vbat != NULL) { *adc_vbat = s_battCacheVbatRaw; }
+        return HAL_OK;
+    }
+
+    return Battery_ReadVoltage_Averaged_mV(adc_vref, adc_vbat, vdda_mv, vbat_mv);
 }
 
 void App_UpdateBatteryToOptions(uint8_t voltX10, uint8_t alarm)
 {
     AppMeterServerFormatOptions_t opt;
-    (void)App_MeterServerOptionsLoad(&opt);
+    uint32_t beforeValue;
+
+    if (App_MeterServerOptionsLoad(&opt) != APP_STATUS_OK)
+    {
+        /* [BATT-OPT-SKIP] 로드 실패 시 종전에는 미초기화 구조체를 그대로 저장했다.
+         * 지금은 아무것도 쓰지 않고 물러난다(기존 옵션 보존). */
+        return;
+    }
+
+    beforeValue = (uint32_t)opt.terminalBattery.value;
     App_MeterServerOptionsSetBattery(&opt, voltX10, alarm);
+
+    /* [BATT-OPT-SKIP 2026-12-16] 값이 그대로면 EEPROM 을 건드리지 않는다.
+     * 배터리는 부팅마다 2회 갱신되는데 실측 변동이 거의 없다(예: 3.6V -> 3.6V).
+     * 종전에는 그때도 header 8B + payload 56B = 64 byte-program 과 슬롯 회전이 일어났다.
+     * RsrpCache 가 쓰는 "같으면 skip" 과 같은 방식이다. */
+    if ((uint32_t)opt.terminalBattery.value == beforeValue)
+    {
+        return;
+    }
+
     (void)App_MeterServerOptionsUpdate(&opt);
 }
 

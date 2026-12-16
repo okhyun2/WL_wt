@@ -55,14 +55,17 @@ static const char* get_local_time_str(void)
 
     /* RTC 증분 기반 상대시간(부팅=0): STOP 보정/SysTick 드리프트와 무관하게
      * 실제 경과시간을 유지한다. 서브초는 표기하지 않는다. */
-    uint64_t total_ms = App_ClockGetLogElapsedMs();
-
-    uint64_t total_sec = total_ms / 1000ULL;
-    uint32_t sec = (uint32_t)(total_sec % 60ULL);
-    uint64_t total_min = total_sec / 60ULL;
-    uint32_t min = (uint32_t)(total_min % 60ULL);
-    uint32_t hour = (uint32_t)(total_min / 60ULL);
-
+    /* [LOG-TIME-32BIT] App_ClockGetLogElapsedMs() 는 86,400,000(24h) 모듈러스 값이라
+     * 반환 범위가 0 ~ 86,399,999 ms 로 고정된다(app_clock.c:395, 경계 검증 완료).
+     * 따라서 uint32 로 충분하다 - 최대 hour=23, min=59, sec=59.
+     * 종전 uint64 나눗셈/모듈러스는 Cortex-M0+ 에 64bit 연산이 없어 매 로그 줄마다
+     * libgcc __aeabi_uldivmod 를 5회 호출했다(나눗셈 3 + 모듈러스 2). */
+    uint32_t total_ms  = (uint32_t)App_ClockGetLogElapsedMs();
+    uint32_t total_sec = total_ms / 1000u;
+    uint32_t sec       = total_sec % 60u;
+    uint32_t total_min = total_sec / 60u;
+    uint32_t min       = total_min % 60u;
+    uint32_t hour      = total_min / 60u;
 
     #if 0
     uint32_t tick = HAL_GetTick();
@@ -167,6 +170,25 @@ AppStatus_t App_LogPrintf(AppLogLevel_t level, const char *p_module, const char 
 
     APP_RETURN_IF_FALSE((p_format != NULL), APP_STATUS_INVALID_PARAM);
 
+    /* [LOG-GATE-EARLY] 억제될 레벨은 포맷 전에 버린다.
+     * 종전에는 vsnprintf() 로 192B 버퍼를 채운 뒤 App_LogWrite() 에서 레벨을 보고
+     * 폐기했다 - 현 빌드(APP_LOG_LEVEL=E_INFO, APP_LOG_STRIP_VERBOSE=FALSE)에서
+     * APP_LOGD 353곳이 전부 "포맷 후 폐기" 였다.
+     * 아래 3개 판정은 App_LogWrite() 의 순서(initialized -> 레벨 유효성 -> 최소레벨)와
+     * 반환값을 그대로 맞춘 것이라, 호출부가 보는 결과는 종전과 동일하다. */
+    if (g_appLogContext.initialized != APP_TRUE)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+    if ((int)level > (int)APP_LOG_LEVEL_NONE)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+    if ((level < g_appLogContext.minimumLevel) || (level == APP_LOG_LEVEL_NONE))
+    {
+        return APP_STATUS_OK;
+    }
+
     va_start(args, p_format);
     formattedLength = vsnprintf(messageBuffer, sizeof(messageBuffer), p_format, args);
     va_end(args);
@@ -181,6 +203,22 @@ AppStatus_t App_LogHexDump(AppLogLevel_t level, const char *p_module, const uint
     uint16_t offset;
 
     APP_RETURN_IF_FALSE((p_data != NULL), APP_STATUS_INVALID_PARAM);
+
+    /* [LOG-GATE-EARLY] 억제 레벨이면 줄 단위 snprintf 루프를 아예 돌지 않는다.
+     * 호출부 13곳이 모두 APP_LOG_LEVEL_DEBUG 다. 반환값(OK)은 종전과 동일하다 -
+     * 종전에도 App_LogWrite() 가 전 줄에서 OK 를 돌려줘 루프만 헛돌았다. */
+    if (g_appLogContext.initialized != APP_TRUE)
+    {
+        return APP_STATUS_NOT_INITIALIZED;
+    }
+    if ((int)level > (int)APP_LOG_LEVEL_NONE)
+    {
+        return APP_STATUS_INVALID_PARAM;
+    }
+    if ((level < g_appLogContext.minimumLevel) || (level == APP_LOG_LEVEL_NONE))
+    {
+        return APP_STATUS_OK;
+    }
 
     for (offset = 0u; offset < length; offset = (uint16_t)(offset + APP_LOG_HEXDUMP_BYTES_PER_LINE))
     {
