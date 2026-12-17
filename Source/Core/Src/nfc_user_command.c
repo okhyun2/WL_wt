@@ -217,17 +217,13 @@ static NFC_CMD_Result_t nfc_cmd_write_response_payload(NFC_CMD_Handle_t *hcmd,
              (unsigned int)raw[1],
              (unsigned int)raw[2],
              (unsigned int)raw[3]);
-#if 1 /* TODO delete. runtime-info(22B) payload-only compaction */
-{
-    if (payloadLen == 22u)
-    {
-        /* drop raw[12], shift raw[13..21] -> raw[12..20], fill last with 0x0F */
-        (void)memmove(&raw[12], &raw[13], 9u);
-        raw[21] = 0x0Fu;
-    }
-}
 
-#endif
+    /* [UCMD-COMPACT-DEL 2026-12-17] 22B 길이 기반 압축 해킹 삭제. runtime-info 응답은 현재 27B 고정이고
+     *  22B 응답 경로가 없어(p_rsp_len 대입값 0/2/4/5/6/8/9/11/27/37) 실행되지 않는 코드였다.
+     *  길이만으로 포맷을 추정하면 향후 다른 22B 응답이 깨진다.
+     *  또 이 블록은 App_LogHexDump() 뒤에 있어, 발동했다면 로그에 찍힌 바이트와 SRAM 에 실제로
+     *  써진 바이트가 달라진다(로그/실동작 불일치). 포맷 변경은 응답 생성부
+     *  (nfc_app_control_command.c)에서 할 것. */
 
     App_LogHexDump(APP_LOG_LEVEL_DEBUG,
                    "FSM",
