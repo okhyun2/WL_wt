@@ -409,9 +409,28 @@ static void App_GpioLpRestoreNbiotInterface(void)
 
     g_appGpioLpContext.nbiotInterfaceIsolated = 0u;
     APP_LOGN("GPIO", "[[Power]] NB-IoT power on");
-    APP_LOGN("NBIOT", "[[PowerOn]]" " done powered=%s isolated=%d",
-             g_appGpioLpContext.nbiotPowered,
-             g_appGpioLpContext.nbiotInterfaceIsolated);
+    /* [LOG-FMT 2026-12-17] uint8_t 를 %s 로 넘겨 주소 0/1 을 문자열로 역참조하던 UB 수정 */
+    APP_LOGN("NBIOT", "[[PowerOn]]" " done powered=%u isolated=%u",
+             (unsigned int)g_appGpioLpContext.nbiotPowered,
+             (unsigned int)g_appGpioLpContext.nbiotInterfaceIsolated);
+}
+
+/* [TC-TIMEOUT 2026-12-17] TC 무한 대기 대체. UART 클록 off/미초기화면 ISR 이 0 으로 읽혀
+ *  영원히 대기 -> WWDG 리셋. L0 UART 는 FIFO 가 없어 잔여 송신은 1~2바이트(9600bps 기준
+ *  약 2ms)이므로 20ms 면 충분. 타임아웃 시 로그 금지(대상이 디버그 UART 자신일 수 있음). */
+#define APP_GPIO_LP_UART_TC_TIMEOUT_MS   (20u)
+
+static void App_GpioLpWaitUartTc(USART_TypeDef *p_uart)
+{
+    uint32_t start = HAL_GetTick();
+
+    while ((p_uart->ISR & USART_ISR_TC) == 0u)
+    {
+        if ((HAL_GetTick() - start) >= APP_GPIO_LP_UART_TC_TIMEOUT_MS)
+        {
+            break;
+        }
+    }
 }
 
 /**
@@ -441,8 +460,7 @@ static void App_GpioLpIsolateNbiotInterface(void)
     App_GpioLpConfigOutput(NBIoT_RST_GPIO_Port, NBIoT_RST_Pin, GPIO_PIN_RESET);
 
     /* 진행 중인 송신 완료 대기 */
-    while (!(LPUART1->ISR & USART_ISR_TC))
-        ;
+    App_GpioLpWaitUartTc(LPUART1);
     /* LPUART1 수신(RX) 비활성화 - 핵심! */
     LPUART1->CR1 &= ~USART_CR1_RE; // 가짜 신호 차단
 
@@ -749,8 +767,7 @@ AppStatus_t App_GpioLpOnBeforeStopEnter(void)
     //Meter TX/RX pin
     {
         /* 진행 중인 송신 완료 대기 */
-        while (!(USART2->ISR & USART_ISR_TC))
-            ;
+        App_GpioLpWaitUartTc(USART2);
         /* USART2 수신(RX) 비활성화 - 핵심! */
         USART2->CR1 &= ~USART_CR1_RE; // 가짜 신호 차단
 
@@ -820,8 +837,7 @@ AppStatus_t App_GpioLpOnBeforeStopEnter(void)
     //Debug TX/RX pin
     {
         /* 진행 중인 송신 완료 대기 */
-        while (!(USART1->ISR & USART_ISR_TC))
-            ;
+        App_GpioLpWaitUartTc(USART1);
         /* USART1 수신(RX) 비활성화 - 핵심! */
         USART1->CR1 &= ~USART_CR1_RE; // 가짜 신호 차단
 
