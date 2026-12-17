@@ -19,6 +19,13 @@
 #include "nfc_user_command.h"
 #include "app_log.h"
 
+/* [AUTH-LOG-SEC 2026-12-17] challenge/response/expected 16B 전문은 디버그 UART 만으로
+ *  수집 가능한 재사용 공격 재료다(NOTICE/INFO 레벨이라 양산 빌드에서도 출력된다).
+ *  개발 중 필요할 때만 빌드 옵션으로 1 을 지정한다. 기본 0(양산). */
+#ifndef NFC_AUTH_TRACE_LOG
+#define NFC_AUTH_TRACE_LOG   0
+#endif
+
 static const char g_nfcAuthTag[] = "[AUTH]";
 
 static const char *auth_state_name(NFC_AUTH_State_t state)
@@ -287,6 +294,86 @@ static bool auth_secure_compare(const uint8_t *a, const uint8_t *b,
 }
 
 /* ============================================================
+ * [AUTH-RNG 2026-12-17] STM32L073 하드웨어 RNG 로 16B 채우기.
+ *  - RNG 커널 클록 = HSI48. 사용 시에만 켜고, 원래 상태로 되돌린다.
+ *  - RNG 인터럽트는 사용하지 않는다(RNG_LPUART1_IRQn 을 NB-IoT LPUART 와 공유).
+ *  - RNG 클록 선택(CCIPR.HSI48SEL)도 원래 값으로 복원한다(USB 와 공용 필드).
+ *  - SEIS/CEIS 는 0-쓰기로만 해제되는 sticky 비트다. 시작/종료 양쪽에서
+ *    RNG->SR = 0 으로 지우지 않으면 한 번의 시드 에러 후 영구히 RNG 를 못 쓴다.
+ *  - 실패(HSI48 미기동/시드·클록 오류/타임아웃) 시 false -> 호출부는 기존 방식 유지.
+ * ============================================================ */
+#define NFC_AUTH_RNG_HSI48_TIMEOUT_MS   (10U)
+#define NFC_AUTH_RNG_TOTAL_TIMEOUT_MS   (20U)
+
+static bool auth_hw_rng_fill(uint8_t *out, uint8_t len)
+{
+#if defined(RNG) && defined(RCC_CRRCR_HSI48ON) && defined(RCC_CCIPR_HSI48SEL)
+    uint32_t t0;
+    uint32_t word;
+    uint32_t cciprWas;
+    uint16_t i;
+    uint8_t  k;
+    bool     ok = false;
+    bool     hsi48WasOn;
+
+    if ((out == NULL) || (len == 0U))       { return false; }
+    /* RNG 워드는 32bit 단위이므로 4의 배수 길이만 지원한다(현재 호출부는 16 고정). */
+    if ((len % 4U) != 0U)                   { return false; }
+
+    hsi48WasOn = ((RCC->CRRCR & RCC_CRRCR_HSI48ON) != 0U);
+    cciprWas   = (RCC->CCIPR & RCC_CCIPR_HSI48SEL);
+
+    /* 레지스터 접근 전에 클록부터 확보한다. */
+    __HAL_RCC_RNG_CLK_ENABLE();
+    __HAL_RCC_HSI48_ENABLE();            /* HSI48ON + SYSCFG ENREF_HSI48 */
+
+    t0 = HAL_GetTick();
+    while (__HAL_RCC_GET_FLAG(RCC_FLAG_HSI48RDY) == 0U)
+    {
+        if ((HAL_GetTick() - t0) >= NFC_AUTH_RNG_HSI48_TIMEOUT_MS) { goto rng_out; }
+    }
+
+    RCC->CCIPR = (uint32_t)((RCC->CCIPR & ~RCC_CCIPR_HSI48SEL) | RCC_CCIPR_HSI48SEL);
+    RNG->CR &= ~RNG_CR_IE;
+    RNG->SR  = 0U;                        /* 잔존 SEIS/CEIS 제거 후 시작 */
+    RNG->CR |= RNG_CR_RNGEN;
+
+    t0 = HAL_GetTick();
+    for (i = 0U; i < (uint16_t)len; i = (uint16_t)(i + 4U))
+    {
+        while ((RNG->SR & RNG_SR_DRDY) == 0U)
+        {
+            /* 에러 우선: DRDY 보다 SECS/CECS 를 먼저 본다. */
+            if ((RNG->SR & (RNG_SR_SECS | RNG_SR_CECS)) != 0U) { goto rng_out; }
+            if ((HAL_GetTick() - t0) >= NFC_AUTH_RNG_TOTAL_TIMEOUT_MS) { goto rng_out; }
+        }
+        /* DRDY 와 에러가 동시에 선 경우 해당 워드는 버린다(손상 워드 채택 방지). */
+        if ((RNG->SR & (RNG_SR_SECS | RNG_SR_CECS)) != 0U) { goto rng_out; }
+
+        word = RNG->DR;
+        for (k = 0U; k < 4U; k++)
+        {
+            out[i + k] = (uint8_t)(word >> (8U * k));
+        }
+    }
+    ok = true;
+
+rng_out:
+    RNG->CR &= ~RNG_CR_RNGEN;
+    RNG->CR &= ~RNG_CR_IE;
+    RNG->SR  = 0U;                        /* sticky SEIS/CEIS 해제 */
+    __HAL_RCC_RNG_CLK_DISABLE();
+    RCC->CCIPR = (uint32_t)((RCC->CCIPR & ~RCC_CCIPR_HSI48SEL) | cciprWas);
+    if (!hsi48WasOn) { __HAL_RCC_HSI48_DISABLE(); }
+    if (!ok) { (void)memset(out, 0, len); }
+    return ok;
+#else
+    (void)out; (void)len;
+    return false;
+#endif
+}
+
+/* ============================================================
  * Challenge Generation
  * [FIX v2.2 - H5] Uses EEPROM Nonce counter as additional entropy.
  *   Prevents identical challenges when tick=0 on reset.
@@ -327,9 +414,30 @@ static void auth_gen_challenge(uint8_t *challenge,
                                  ^ (uint8_t)(i * 0x6BU));
     }
 
+    /* [AUTH-RNG 2026-12-17] tick/nonce/UID 는 외부에서 추정 가능하므로 하드웨어 RNG 를
+     *  XOR 로 혼합한다. 독립 균일난수와의 XOR 이므로 결과 분포는 균일하다.
+     *  RNG 실패 시 기존 값 그대로(동작 회귀 없음). */
+    {
+        uint8_t rnd[16];
+
+        if (auth_hw_rng_fill(rnd, (uint8_t)sizeof(rnd)))
+        {
+            for (i = 0; i < 16; i++) { challenge[i] ^= rnd[i]; }
+        }
+        else
+        {
+            APP_LOGW("NFC", "%s hw rng unavailable -> legacy challenge", g_nfcAuthTag);
+        }
+        (void)memset(rnd, 0, sizeof(rnd));
+    }
+
+#if (NFC_AUTH_TRACE_LOG == 1)
     APP_LOGI("NFC", "Challenge(16)[0..2]: %02X %02X %02X (nonce=%lu)",
            challenge[0], challenge[1], challenge[2],
            (unsigned long)nonce_val);
+#else
+    APP_LOGI("NFC", "Challenge gen (nonce=%lu)", (unsigned long)nonce_val);
+#endif
 }
 
 #define NFC_AUTH_SYNC_WAIT_TIMEOUT_MS   300U
@@ -639,13 +747,10 @@ static NFC_AUTH_Result_t auth_handle_response_common(NFC_AUTH_Handle_t *hauth,
 
     APP_LOGN("NFC", "%s resp rx st=%s", g_nfcAuthTag,
            auth_state_name(hauth->state));
-    APP_LOGN("NFC", "%s resp ent txn=%u t=%lu c=%02X %02X %02X %02X", g_nfcAuthTag,
+    /* [AUTH-LOG-SEC] challenge 앞 4B(c=)는 제거했다. 전문은 아래 TRACE_LOG 게이트에서만. */
+    APP_LOGN("NFC", "%s resp ent txn=%u t=%lu", g_nfcAuthTag,
              (unsigned int)(hauth->txn_active ? 1u : 0u),
-             (unsigned long)(HAL_GetTick() - hauth->txn_start_tick),
-             (unsigned int)hauth->session.challenge[0],
-             (unsigned int)hauth->session.challenge[1],
-             (unsigned int)hauth->session.challenge[2],
-             (unsigned int)hauth->session.challenge[3]);
+             (unsigned long)(HAL_GetTick() - hauth->txn_start_tick));
 
     if (hauth->state != NFC_AUTH_STATE_CHALLENGING) {
         APP_LOGE("NFC", "Bad state for RESPONSE (%d)", hauth->state);
@@ -664,12 +769,15 @@ static NFC_AUTH_Result_t auth_handle_response_common(NFC_AUTH_Handle_t *hauth,
         hauth->txn_active = false;
         return NFC_AUTH_RESULT_I2C_ERROR;
     }
+#if (NFC_AUTH_TRACE_LOG == 1)
     APP_LOGN("NFC", "%s resp raw=%02X %02X %02X %02X ...", g_nfcAuthTag,
              response[0], response[1], response[2], response[3]);
+#endif
 
     /* Expected = AES128(MasterKey, stored Challenge) */
     aes128_encrypt(hauth->master_key, hauth->session.challenge, expected);
 
+#if (NFC_AUTH_TRACE_LOG == 1)
     APP_LOGN("NFC", "%s chal %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", g_nfcAuthTag,
                  (unsigned int)hauth->session.challenge[0],
                  (unsigned int)hauth->session.challenge[1],
@@ -687,6 +795,8 @@ static NFC_AUTH_Result_t auth_handle_response_common(NFC_AUTH_Handle_t *hauth,
                  (unsigned int)hauth->session.challenge[13],
                  (unsigned int)hauth->session.challenge[14],
                  (unsigned int)hauth->session.challenge[15]);
+#endif
+#if (NFC_AUTH_TRACE_LOG == 1)
     APP_LOGN("NFC", "%s resp %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", g_nfcAuthTag,
                  (unsigned int)response[0],
                  (unsigned int)response[1],
@@ -704,6 +814,8 @@ static NFC_AUTH_Result_t auth_handle_response_common(NFC_AUTH_Handle_t *hauth,
                  (unsigned int)response[13],
                  (unsigned int)response[14],
                  (unsigned int)response[15]);
+#endif
+#if (NFC_AUTH_TRACE_LOG == 1)
     APP_LOGN("NFC", "%s exp %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", g_nfcAuthTag,
                  (unsigned int)expected[0],
                  (unsigned int)expected[1],
@@ -721,6 +833,7 @@ static NFC_AUTH_Result_t auth_handle_response_common(NFC_AUTH_Handle_t *hauth,
                  (unsigned int)expected[13],
                  (unsigned int)expected[14],
                  (unsigned int)expected[15]);
+#endif
 
     if (auth_secure_compare(response, expected, NFC_AUTH_TOKEN_SIZE)) {
         /* ---- SUCCESS ---- */
@@ -998,7 +1111,10 @@ void NFC_AUTH_GetDebugInfo(NFC_AUTH_Handle_t *hauth, NFC_AUTH_DebugInfo_t *info)
     if (hauth == NULL) return;
 
     if (hauth->session.active) {
-        elapsed = HAL_GetTick() - hauth->session.start_tick;
+        /* [AUTH-TICK 2026-12-17] start_tick 은 GetCorrectedTick 기준으로 기록되므로
+         *  동일 기준으로 계산한다. HAL_GetTick 으로 빼면 STOP 누적 보정량만큼
+         *  uint32 언더플로가 나 "49일" 같은 값이 표시된다. */
+        elapsed = GetCorrectedTick() - hauth->session.start_tick;
     }
 
     info->state = (uint8_t)hauth->state;

@@ -4203,6 +4203,8 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
     /* [NCFG-SCAN 2026-11-26] 스냅샷 절단 시 종단 판정/라인큐가 잘린 앞부분만 보는 문제 대응 */
     const char *p_scan = NULL;
     uint16_t    scanLen = 0u;
+    uint8_t     rxDirty = APP_TRUE;       /* [RX-RESCAN] 새 수신분이 있을 때만 스캔 */
+    uint8_t     termDetected = APP_FALSE; /* [RX-RESCAN] 마지막 스캔의 종단 판정 결과 */
 
     APP_RETURN_IF_FALSE((p_huart != NULL), APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((p_buffer != NULL), APP_STATUS_INVALID_PARAM);
@@ -4313,55 +4315,63 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
         }
 
         curLen = g_appBc95AtRxContext.receivedLength;
+        if (curLen >= g_appBc95AtRxContext.bufferSize)
+        {
+            curLen = g_appBc95AtRxContext.bufferSize;
+        }
         if (curLen != lastCheckedLen)
         {
             lastCheckedLen = curLen;
             lastRxTick = HAL_GetTick();
             termSeen = APP_FALSE;
+            rxDirty = APP_TRUE;
         }
 
-        safeLen = curLen;
-        if (safeLen >= g_appBc95AtRxContext.bufferSize)
+        /* [RX-RESCAN 2026-12-17] 스냅샷 복사 / EVTIND·NNMI 스캔 / 종단 판정은 새 바이트가
+         *  들어온 반복에서만 수행한다. 종전에는 수신이 없어도 1ms 마다 버퍼 전체를 다시
+         *  훑어 CPU 를 소모했고, 잔존 "+QLWEVTIND:5" 가 DfotaHoldEnter 를 반복 호출했다
+         *  (App_Bc95AtScanBufferForEVTIND 는 증분 커서 없이 매 호출 0번지부터 재스캔하고,
+         *   :5 판정에서 DfotaHoldEnter 를 비멱등 호출한다).
+         *  idle-gap / post-term / timeout 시간 판정은 종전처럼 매 반복 수행한다. */
+        if (rxDirty == APP_TRUE)
         {
-            safeLen = g_appBc95AtRxContext.bufferSize;
-        }
-        safeLen = App_Bc95AtCopySnapshot(p_buffer, safeLen, rxSnapshot, (uint16_t)sizeof(rxSnapshot));
+            rxDirty = APP_FALSE;
 
-        /* [NCFG-SCAN 2026-11-26] 근본 원인 수정.
-         *  실측(11-26 11:36 부팅): AT+NCONFIG? 응답은 32줄 1001B 인데 rxLen=511, status=13 이었다.
-         *  수신 버퍼 상한은 1023 이라 충분했고, 실제 절단 지점은 이 함수의 rxSnapshot(512) 이었다
-         *  (CopySnapshot 이 dstSize-1=511 에서 자름). 그 결과 응답 끝의 OK 가 스냅샷에 없어
-         *  종단 판정이 영원히 실패 -> 타임아웃(13). rxLen 도 스냅샷 길이(511)를 보고했다.
-         *  p_buffer 는 진입 시 memset(0) 되어 있으므로 curLen 위치가 이미 '\0' 이다.
-         *  따라서 스냅샷이 잘린 경우에만 원본 버퍼를 직접 스캔 대상으로 쓴다(스택 증가 0)
-         *  - 정상 크기 응답은 종전과 동일하게 스냅샷 경로(무변경). */
-        p_scan  = rxSnapshot;
-        scanLen = safeLen;
-        if ((curLen > safeLen) && (curLen < bufferSize))
-        {
-            p_scan  = (const char *)p_buffer;
-            scanLen = curLen;
+            safeLen = App_Bc95AtCopySnapshot(p_buffer, curLen, rxSnapshot, (uint16_t)sizeof(rxSnapshot));
 
-            /* [SNAP-CAP-LOG 2026-11-26] 정상 동작(전 버퍼 스캔) 이므로 첫 1회만 INFO. */
-            s_bc95RxSnapCapHits++;
-            if (s_bc95RxSnapCapHits == 1u)
+            /* [NCFG-SCAN 2026-11-26] 스냅샷(511B 상한)이 잘린 경우에만 원본 버퍼를 직접 스캔
+             *  (스택 증가 0). 정상 크기 응답은 스냅샷 경로. */
+            p_scan  = rxSnapshot;
+            scanLen = safeLen;
+            if ((curLen > safeLen) && (curLen < bufferSize))
             {
-                APP_LOGI("NBIOT", "[[Response]] snapshot cap hit (rx=%u snap=%u) -> scan full buffer (handled, normal for >511B replies)",
-                         (unsigned)curLen, (unsigned)safeLen);
+                p_scan  = (const char *)p_buffer;
+                scanLen = curLen;
+
+                /* [SNAP-CAP-LOG 2026-11-26] 정상 동작(전 버퍼 스캔) 이므로 첫 1회만 INFO. */
+                s_bc95RxSnapCapHits++;
+                if (s_bc95RxSnapCapHits == 1u)
+                {
+                    APP_LOGI("NBIOT", "[[Response]] snapshot cap hit (rx=%u snap=%u) -> scan full buffer (handled, normal for >511B replies)",
+                             (unsigned)curLen, (unsigned)safeLen);
+                }
+                else
+                {
+                    APP_LOGD("NBIOT", "[[Response]] snapshot cap hit #%lu (rx=%u snap=%u)",
+                             (unsigned long)s_bc95RxSnapCapHits, (unsigned)curLen, (unsigned)safeLen);
+                }
             }
-            else
-            {
-                APP_LOGD("NBIOT", "[[Response]] snapshot cap hit #%lu (rx=%u snap=%u)",
-                         (unsigned long)s_bc95RxSnapCapHits, (unsigned)curLen, (unsigned)safeLen);
-            }
+
+            /* EVTIND 래치 (경로 3): AT 명령 응답 대기 중 혼입 URC 캡처 */
+            App_Bc95AtScanBufferForEVTIND(p_scan, scanLen);
+            App_Bc95AtLineQueueFeed(&lineQueue, p_scan, scanLen);
+
+            termDetected = ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
+                            (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
+                           ? APP_TRUE : APP_FALSE;
         }
 
-        /* EVTIND 래치 (경로 3): AT 명령 응답 대기 중 혼입 URC 캡처 */
-        App_Bc95AtScanBufferForEVTIND(p_scan, scanLen);
-        App_Bc95AtLineQueueFeed(&lineQueue, p_scan, scanLen);
-
-        if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-            (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
+        if (termDetected == APP_TRUE)
         {
             if (termSeen != APP_TRUE)
             {
@@ -4373,14 +4383,15 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
                 ((HAL_GetTick() - termTick) >= APP_BC95_AT_RX_POST_TERM_WAIT_MS))
             {
                 App_Bc95AtFinishRxIt(p_huart);
-                if (safeLen < bufferSize)
-                {
-                    p_buffer[safeLen] = (uint8_t)'\0';
-                }
+                /* [RX-TERM 2026-12-17] 종전 p_buffer[safeLen] 은 >511B 응답을 511 에서 잘라
+                 *  호출부 strstr 이 뒷부분을 보지 못했다. curLen 은 위에서
+                 *  g_appBc95AtRxContext.bufferSize(= 용량-1 = 마지막 유효 인덱스) 로 clamp
+                 *  되므로 p_buffer[curLen] 은 항상 in-bounds 다.
+                 *  이 clamp 와 bufferSize 설정부의 짝을 깨지 말 것. */
+                p_buffer[curLen] = (uint8_t)'\0';
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-            App_Bc95AtLogRawRx("ok", p_buffer, safeLen);
+            App_Bc95AtLogRawRx("ok", p_buffer, curLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-                /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
                 if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
                 return APP_STATUS_OK;
             }
@@ -4389,24 +4400,19 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
         if (curLen >= g_appBc95AtRxContext.bufferSize)
         {
             App_Bc95AtFinishRxIt(p_huart);
-            if (safeLen < bufferSize)
-            {
-                p_buffer[safeLen] = (uint8_t)'\0';
-            }
-            /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
+            p_buffer[curLen] = (uint8_t)'\0';   /* [RX-TERM] clamp 근거는 위와 동일 */
             if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
-            if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-                (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
+            if (termDetected == APP_TRUE)
             {
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-            App_Bc95AtLogRawRx("full-ok", p_buffer, safeLen);
+            App_Bc95AtLogRawRx("full-ok", p_buffer, curLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
                 APP_LOGD("NBIOT", "Response completed at full buffer (rxLen=%u)",
-                         (unsigned)safeLen);
+                         (unsigned)curLen);
                 return APP_STATUS_OK;
             }
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-            App_Bc95AtLogRawRx("full-to", p_buffer, safeLen);
+            App_Bc95AtLogRawRx("full-to", p_buffer, curLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
             return APP_STATUS_UART_TIMEOUT;
         }
@@ -4417,25 +4423,20 @@ static AppStatus_t App_Bc95AtUartReceiveResponse(UART_HandleTypeDef *p_huart,
             __HAL_UART_CLEAR_FLAG(p_huart,
                 UART_CLEAR_OREF | UART_CLEAR_FEF |
                 UART_CLEAR_NEF  | UART_CLEAR_PEF);
-            if (safeLen < bufferSize)
-            {
-                p_buffer[safeLen] = (uint8_t)'\0';
-            }
-            /* [NCFG-SCAN] 종전에는 스냅샷 길이(511)를 rxLen 으로 보고해 실제 수신량을 가렸다 */
+            p_buffer[curLen] = (uint8_t)'\0';   /* [RX-TERM] clamp 근거는 위와 동일 */
             if (p_rxLengthOut != NULL) *p_rxLengthOut = curLen;
 
-            if ((App_Bc95AtLineQueueHasFinalResponse(&lineQueue) == APP_TRUE) ||
-                (App_Bc95AtIsResponseTerminated((const uint8_t *)p_scan, scanLen) == APP_TRUE))
+            if (termDetected == APP_TRUE)
             {
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-            App_Bc95AtLogRawRx("latel-ok", p_buffer, safeLen);
+            App_Bc95AtLogRawRx("latel-ok", p_buffer, curLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
                 APP_LOGD("NBIOT", "Late-detected response on timeout (rxLen=%u)",
-                         (unsigned)safeLen);
+                         (unsigned)curLen);
                 return APP_STATUS_OK;
             }
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
-            App_Bc95AtLogRawRx("timeout", p_buffer, safeLen);
+            App_Bc95AtLogRawRx("timeout", p_buffer, curLen);
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
             return APP_STATUS_UART_TIMEOUT;
         }
