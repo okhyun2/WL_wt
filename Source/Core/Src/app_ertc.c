@@ -93,6 +93,40 @@ static uint8_t ErtcBinToBcd(uint8_t bin)
     return (uint8_t)(((bin / 10u) << 4) | (bin % 10u));
 }
 
+/* [ERTC-MIDNIGHT 2026-12-17] 날짜 ±1일 (RV-3032 범위 2000~2099: 4의 배수 = 윤년) */
+static void ErtcAddOneDay(uint16_t *p_y, uint8_t *p_m, uint8_t *p_d)
+{
+    static const uint8_t kDim[12] = { 31u,28u,31u,30u,31u,30u,31u,31u,30u,31u,30u,31u };
+    uint8_t dim;
+
+    if ((*p_m < 1u) || (*p_m > 12u)) { return; }
+    dim = kDim[*p_m - 1u];
+    if ((*p_m == 2u) && ((*p_y % 4u) == 0u)) { dim = 29u; }
+
+    if (*p_d < dim) { (*p_d)++; return; }
+    *p_d = 1u;
+    if (*p_m < 12u) { (*p_m)++; }
+    else            { *p_m = 1u; (*p_y)++; }
+}
+
+/* 날짜 -1일. rolled == -1 (00:00:00 기록 -> 23:59:59 되읽기) 대응.
+ * 이 방향을 처리하지 않으면 같은 날 23:59:59 거짓 통과가 가능하다(1초 폭). */
+static void ErtcSubOneDay(uint16_t *p_y, uint8_t *p_m, uint8_t *p_d)
+{
+    static const uint8_t kDim[12] = { 31u,28u,31u,30u,31u,30u,31u,31u,30u,31u,30u,31u };
+    uint8_t dim;
+
+    if ((*p_m < 1u) || (*p_m > 12u)) { return; }
+
+    if (*p_d > 1u) { (*p_d)--; return; }
+    if (*p_m > 1u) { (*p_m)--; }
+    else           { *p_m = 12u; if (*p_y > 2000u) { (*p_y)--; } }
+
+    dim = kDim[*p_m - 1u];
+    if ((*p_m == 2u) && ((*p_y % 4u) == 0u)) { dim = 29u; }
+    *p_d = dim;
+}
+
 /* [[ERTC-TIME]] 시간 레지스터 00h..07h 연속 읽기(00h=100th Seconds는 폐기).
  * 레지스터 블로킹(<950ms) 덕분에 읽는 동안 카운터가 멈추어 값이 일관된다(sec 4.5.2). */
 AppStatus_t App_ErtcReadTime(AppDateTime_t *pDateTime)
@@ -127,6 +161,10 @@ AppStatus_t App_ErtcWriteTime(const AppDateTime_t *pDateTime)
     AppDateTime_t verify;
     uint8_t regs[APP_ERTC_TIME_WRITE_REGS] = {0};
     int32_t expectSecOfDay, gotSecOfDay, diff;
+    int8_t   dayShift = 0;      /* 0=그대로, +1/-1 = 자정 넘김 방향 */
+    uint16_t expY;
+    uint8_t  expM;
+    uint8_t  expD;
 
     APP_RETURN_IF_FALSE(pDateTime != NULL, APP_STATUS_INVALID_PARAM);
 
@@ -154,12 +192,26 @@ AppStatus_t App_ErtcWriteTime(const AppDateTime_t *pDateTime)
     expectSecOfDay = (int32_t)pDateTime->hour * 3600 + (int32_t)pDateTime->minute * 60 + (int32_t)pDateTime->second;
     gotSecOfDay    = (int32_t)verify.hour   * 3600 + (int32_t)verify.minute   * 60 + (int32_t)verify.second;
     diff = gotSecOfDay - expectSecOfDay;
-    if (diff > 43200)  { diff -= 86400; }   /* 자정 캐리 보정 */
-    if (diff < -43200) { diff += 86400; }
+
+    /* [ERTC-MIDNIGHT 2026-12-17] 자정을 넘긴 방향까지 함께 기록한다.
+     *  - diff < -43200 : set 23:59:5x -> read 00:00:0x  (날짜 +1)
+     *  - diff >  43200 : set 00:00:0x -> read 23:59:5x  (날짜 -1)
+     *  종전에는 시각만 보정하고 날짜는 정확 일치를 요구해 +1 방향이 실패했고,
+     *  -1 방향은 날짜 비교가 우연히 맞아 "적용되지 않은 쓰기"가 통과했다.
+     *  I2C 버스트 읽기는 레지스터 블로킹으로 시각/날짜가 같은 시점 값이므로
+     *  (app_ertc.c App_ErtcReadTime 주석, RV-3032 sec 4.5.2) 방향 판정이 유효하다. */
+    if (diff > 43200)  { diff -= 86400; dayShift = (int8_t)-1; }
+    if (diff < -43200) { diff += 86400; dayShift = (int8_t)1;  }
+
+    expY = pDateTime->year;
+    expM = pDateTime->month;
+    expD = pDateTime->day;
+    if (dayShift > 0)      { ErtcAddOneDay(&expY, &expM, &expD); }
+    else if (dayShift < 0) { ErtcSubOneDay(&expY, &expM, &expD); }
 
     if ((diff < -2) || (diff > 2) ||
-        (verify.year != pDateTime->year) || (verify.month != pDateTime->month) ||
-        (verify.day != pDateTime->day))
+        (verify.year != expY) || (verify.month != expM) ||
+        (verify.day != expD))
     {
         APP_LOGW("ERTC", "time write verify mismatch: set=%04u-%02u-%02u %02u:%02u:%02u got=%04u-%02u-%02u %02u:%02u:%02u",
                  (unsigned int)pDateTime->year, (unsigned int)pDateTime->month,
@@ -175,6 +227,15 @@ AppStatus_t App_ErtcWriteTime(const AppDateTime_t *pDateTime)
              (unsigned int)pDateTime->year, (unsigned int)pDateTime->month,
              (unsigned int)pDateTime->day, (unsigned int)pDateTime->hour,
              (unsigned int)pDateTime->minute, (unsigned int)pDateTime->second);
+
+    /* 자정을 넘겨 검증한 경우에만 1줄. 평상시(dayShift=0) 비용 0. */
+    if (dayShift != 0)
+    {
+        APP_LOGD("ERTC", "verify crossed midnight shift=%d expect=%04u-%02u-%02u got=%04u-%02u-%02u",
+                 (int)dayShift,
+                 (unsigned int)expY, (unsigned int)expM, (unsigned int)expD,
+                 (unsigned int)verify.year, (unsigned int)verify.month, (unsigned int)verify.day);
+    }
     return APP_STATUS_OK;
 }
 
