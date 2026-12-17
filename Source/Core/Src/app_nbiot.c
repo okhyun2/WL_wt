@@ -195,9 +195,9 @@
 #define APP_NBIOT_LOG_DNS               "[DNS]"
 
 #define APP_NBIOT_REPORT_LOG_ATTACH         "[[Attach]]"
-#define APP_NBIOT_REPORT_LOG_RESET          "[[Reset]]"
+#define APP_NBIOT_REPORT_LOG_RESET          "[Reset]"
 #define APP_NBIOT_REPORT_LOG_DETACH         "[[Detach]]"
-#define APP_NBIOT_REPORT_LOG_POWEROFF       "[[PowerOff]]"
+#define APP_NBIOT_REPORT_LOG_POWEROFF       "[PowerOff]"
 
 /* EMM cause 매핑. 19 = "ESM failure"(3GPP TS 24.301) - EMM 계층 자체가 아니라
  * 그 안에 담긴 ESM(PDN) 메시지가 실패했다는 뜻이고, 진짜 사유는 한 계층 아래
@@ -212,7 +212,7 @@
 #define APP_NBIOT_REJECT_CAUSE_TERMINATED_2   (2)
 #define APP_NBIOT_REJECT_CAUSE_TERMINATED_3   (26)
 
-/* [[CEER-CAPTURE]] 마지막 attach 거부의 AT+CEER 원문 보관(세션 RAM 전용).
+/* [CEER-CAPTURE] 마지막 attach 거부의 AT+CEER 원문 보관(세션 RAM 전용).
  * 종전에는 APP_LOGN 으로 1회 출력하고 버려서, hold 판정과 사후 로그 대조에
  * 쓸 수 없었다. 이제 보관해 두고 로그가 같은 값을 참조한다. */
 #define APP_NBIOT_CEER_TEXT_MAX               (64u)
@@ -234,7 +234,7 @@ static uint8_t g_appNbiotLastCeerValid = APP_FALSE;
 /* [DL-ACK] 6.8 서버 ACK — 단말이 보낸 프레임에 대한 서버 확인응답.
  * payload 없음(프레임 총 4바이트: A3 | msgLen | cmd | checksum). 실행 동작은 없고
  * 수신 사실만 로그로 남긴다. 종전에는 case 가 없어 default 로 빠져
- * "[[DlCmd]] unhandled cmd=0x10(ack)" 로 출력됐다(미구현 항목처럼 오독됨 - 실측 2026-11-24).
+ * "[DlCmd] unhandled cmd=0x10(ack)" 로 출력됐다(미구현 항목처럼 오독됨 - 실측 2026-11-24).
  * 수신 카운트는 App_DlAckCountFrame() 이 프레임 분류 단계에서 이미 누적하므로
  * 이 case 에서 다시 세지 않는다(중복 카운트 방지). */
 #define APP_DL_CMD_ACK                        (0x10u)
@@ -288,7 +288,7 @@ static AppBc95Quality_t g_appBc95AtQuality;
 static uint8_t  g_appBc95UdpSkipAckWait   = APP_FALSE;
 static uint8_t  g_appQualityReportLastValid = APP_FALSE;
 static uint32_t g_appQualityReportLastDays  = 0u;
-/* [[QREP-WAKE-DEDUPE 2026-11-27]] 같은 AlarmB wake 안에서 QREP 이 두 번 나가는 것을 막는다.
+/* [QREP-WAKE-DEDUPE 2026-11-27] 같은 AlarmB wake 안에서 QREP 이 두 번 나가는 것을 막는다.
  * MaybeSend 는 service 트랙과 mgmt 트랙 양쪽에서 호출되고(부팅 live 경로 포함 3곳),
  * 정상 빌드에서는 elapsedDays 조기 반환이 중복을 막아 준다. 그러나 같은 날
  * 두 번째 세션에서는 그 방어가 사라져
@@ -850,7 +850,7 @@ static void App_Bc95LogBootInfo(void)
     }
     s_bootInfoDone = APP_TRUE;
 
-    APP_LOGN("NBIOT", "[[BootInfo]] Device Model : %s / %s",
+    APP_LOGN("NBIOT", "[BootInfo] Device Model : %s / %s",
              APP_BOOT_INFO_DEVICE_MODEL_STRING, APP_FW_VERSION_STRING);
 
     if (App_Bc95QueryFirstPayloadLine(APP_BC95_AT_CMD_CGMM_QUERY, name, sizeof(name)) == APP_TRUE)
@@ -866,13 +866,13 @@ static void App_Bc95LogBootInfo(void)
     p_maker = (App_Bc95QueryFirstPayloadLine(APP_BC95_AT_CMD_CGMI_QUERY, maker, sizeof(maker)) == APP_TRUE)
               ? maker : APP_BOOT_INFO_MODULE_MAKER_STRING;
     p_fw = (g_appBc95SimInfo.fwValid == APP_TRUE) ? g_appBc95SimInfo.fw : APP_BOOT_INFO_MODULE_FW_STRING;
-    APP_LOGN("NBIOT", "[[BootInfo]] Module : %s / %s", p_name, p_fw);
-    APP_LOGN("NBIOT", "[[BootInfo]] Module Maker : %s", p_maker);
+    APP_LOGN("NBIOT", "[BootInfo] Module : %s / %s", p_name, p_fw);
+    APP_LOGN("NBIOT", "[BootInfo] Module Maker : %s", p_maker);
 
     /* [NCFG-FP 2026-11-26] 빌드 식별용 1줄. 0055/0056 적용 여부가 로그만으로 즉시 판별된다.
      *  실측(11-26 11:09): 0056(상한 1023) 적용 빌드인데도 rxLen=511 이 찍혀 플래시 여부 확인에
      *  시간이 들었다. 수신 상한/스냅샷/NCONFIG 버퍼를 부팅 시점에 고정 출력한다. */
-    APP_LOGN("NBIOT", "[[BootInfo]] AT RX cap=%u snap=%u ncfgBuf=%u",
+    APP_LOGN("NBIOT", "[BootInfo] AT RX cap=%u snap=%u ncfgBuf=%u",
              (unsigned)(APP_BC95_AT_RX_BUF_SIZE - 1u),
              (unsigned)APP_BC95_AT_RX_SNAPSHOT_SIZE,
              (unsigned)sizeof(g_appBc95NcfgQueryBuf));
@@ -890,11 +890,11 @@ static void App_Bc95LogBootInfo(void)
             ctn[j++] = g_appBc95SimInfo.mdn[i];
         }
         ctn[j] = '\0';
-        APP_LOGN("NBIOT", "[[BootInfo]] CTN: %s", ctn);
+        APP_LOGN("NBIOT", "[BootInfo] CTN: %s", ctn);
     }
     else
     {
-        APP_LOGN("NBIOT", "[[BootInfo]] CTN: n/a (MDN est fail)");
+        APP_LOGN("NBIOT", "[BootInfo] CTN: n/a (MDN est fail)");
     }
 }
 
@@ -1021,7 +1021,7 @@ static uint8_t App_Bc95AtParseTaggedInt(const char *p_resp, const char *p_tag, i
  */
 
 #if 0 //TODO del
-/* [[NCFG-DUMP-BEGIN]] */
+/* [NCFG-DUMP-BEGIN] */
 /* [NCFG-DUMP 2026-11-26] NCONFIG? 응답 원문을 로그로 남긴다.
  *  확인된 사실: rxLen 이 수신 상한-1 에 정확히 붙고(=버퍼 포화) status=13(UART_TIMEOUT) 이다.
  *  즉 "끝(OK)을 못 봤다" 인데, 응답이 1KB 를 넘어서인지 / OK 는 왔는데 읽기 루프가 놓친 것인지
@@ -1660,7 +1660,7 @@ static AppStatus_t App_Bc95AtResolveHostRobustInternal(const char *p_hostname,
     if (p_elapsedMsOut != NULL) { *p_elapsedMsOut = 0u; }
     (void)memset(p_ipOut, 0, ipBufSize);
 
-    APP_LOGN("NBIOT", "[[DNS]] resolve start %s", p_hostname);
+    APP_LOGN("NBIOT", "[DNS] resolve start %s", p_hostname);
 
     for (attempt = 1u; attempt <= APP_BC95_DNS_FAIL_RETRY_MAX; attempt++)
     {
@@ -1670,7 +1670,7 @@ static AppStatus_t App_Bc95AtResolveHostRobustInternal(const char *p_hostname,
         {
             if (p_attemptsOut != NULL) { *p_attemptsOut = (uint8_t)totalAttempts; }
             if (p_elapsedMsOut != NULL) { *p_elapsedMsOut = HAL_GetTick() - startTick; }
-            APP_LOGN("NBIOT", "[[DNS]] resolved %s -> %s attempts=%lu elapsed=%lums",
+            APP_LOGN("NBIOT", "[DNS] resolved %s -> %s attempts=%lu elapsed=%lums",
                      p_hostname, p_ipOut,
                      (unsigned long)totalAttempts,
                      (unsigned long)(HAL_GetTick() - startTick));
@@ -1959,7 +1959,7 @@ static AppStatus_t App_NbiotAppendMgmtSelfTestTrailer(uint8_t *p_packet, uint16_
     p_result->payloadLength = p_packet[1];
     p_result->packetLength  = cursor;
 
-    APP_LOGN("NBIOT", "[[MgmtTx]] selftest trailer appended exec=0x%04X pass=0x%04X fail=%u st=%u len=%u",
+    APP_LOGN("NBIOT", "[MgmtTx] selftest trailer appended exec=0x%04X pass=0x%04X fail=%u st=%u len=%u",
              (unsigned int)executedMask,
              (unsigned int)passedMask,
              (unsigned int)diag[4],
@@ -2011,7 +2011,7 @@ static AppStatus_t App_NbiotAppendMgmtServiceStatTrailer(uint8_t *p_packet, uint
     p_result->payloadLength = p_packet[1];
     p_result->packetLength  = cursor;
 
-    APP_LOGN("NBIOT", "[[MgmtTx]] service-stat trailer appended tx=%u ok=%u ack=%u len=%u",
+    APP_LOGN("NBIOT", "[MgmtTx] service-stat trailer appended tx=%u ok=%u ack=%u len=%u",
              (unsigned int)stat[0],
              (unsigned int)stat[1],
              (unsigned int)stat[2],
@@ -2059,7 +2059,7 @@ static AppStatus_t App_NbiotAppendMgmtHealthTrailer(uint8_t *p_packet, uint16_t 
     p_result->payloadLength = p_packet[1];
     p_result->packetLength  = cursor;
 
-    APP_LOGN("NBIOT", "[[MgmtTx]] health trailer appended LSE_FAIL=1 len=%u",
+    APP_LOGN("NBIOT", "[MgmtTx] health trailer appended LSE_FAIL=1 len=%u",
              (unsigned int)p_result->packetLength);
 
     return APP_STATUS_OK;
@@ -2125,7 +2125,7 @@ static AppStatus_t App_NbiotAppendMgmtEnvTrailer(uint8_t *p_packet, uint16_t pac
     p_result->payloadLength = p_packet[1];
     p_result->packetLength  = cursor;
 
-    APP_LOGN("NBIOT", "[[MgmtTx]] env trailer appended flags=0x%02X tempX100=%d rhX100=%u len=%u",
+    APP_LOGN("NBIOT", "[MgmtTx] env trailer appended flags=0x%02X tempX100=%d rhX100=%u len=%u",
              (unsigned int)env[0],
              (int)tempX100,
              (unsigned int)rhX100,
@@ -2503,14 +2503,14 @@ static uint8_t App_Bc95RxProbeTailIsPartialUrc(const char *p_buf, uint16_t len)
 #ifdef NBIOT_TRACE_DEBUG
 static void App_Bc95RxProbeDump(const char *p_where)
 {
-    APP_LOGN("NBIOT", "[[RxProbe]] %s cmds=%lu dma(on/off/mis)=%lu/%lu/%lu disarmOff=%lu",
+    APP_LOGN("NBIOT", "[RxProbe] %s cmds=%lu dma(on/off/mis)=%lu/%lu/%lu disarmOff=%lu",
              p_where,
              (unsigned long)s_probeCmds,
              (unsigned long)s_probeDmaOnAtDrain,
              (unsigned long)s_probeDmaOffAtDrain,
              (unsigned long)s_probeDmaFlagMismatch,
              (unsigned long)s_probeDisarmDmaOff);
-    APP_LOGN("NBIOT", "[[RxProbe]] blind(ore/rxne)=%lu/%lu lastB=0x%02X blindMs(last/max)=%lu/%lu split=%lu baud=%lu",
+    APP_LOGN("NBIOT", "[RxProbe] blind(ore/rxne)=%lu/%lu lastB=0x%02X blindMs(last/max)=%lu/%lu split=%lu baud=%lu",
              (unsigned long)s_probeBlindOre,
              (unsigned long)s_probeBlindRxne,
              (unsigned int)s_probeBlindLastByte,
@@ -2613,7 +2613,7 @@ static void App_Bc95EvtTraceDump(const char *p_tag)
         from = head - APP_BC95_TRC_DEPTH;
     }
     APP_LOGN("NBIOT",
-             "[[EvtTrace]] %s n=%lu lost=%lu last=%d mask=0x%04X cnt(isr=%u dma=%u line=%u rescue=%u dup=%u) ore=%lu fe=%lu",
+             "[EvtTrace] %s n=%lu lost=%lu last=%d mask=0x%04X cnt(isr=%u dma=%u line=%u rescue=%u dup=%u) ore=%lu fe=%lu",
              p_tag,
              (unsigned long)(head - from), (unsigned long)lost,
              s_bc95LastEVTIND, (unsigned int)s_bc95EVTINDSeenMask,
@@ -2627,7 +2627,7 @@ static void App_Bc95EvtTraceDump(const char *p_tag)
     for (i = from; i != head; i++)
     {
         const AppBc95EvtTrace_t *p_e = &s_bc95Trc[i & (APP_BC95_TRC_DEPTH - 1u)];
-        APP_LOGN("NBIOT", "[[EvtTrace]]  t=%lu.%03lu %s src=%s v=%d%s mask=0x%04X",
+        APP_LOGN("NBIOT", "[EvtTrace]  t=%lu.%03lu %s src=%s v=%d%s mask=0x%04X",
                  (unsigned long)(p_e->tick / 1000u), (unsigned long)(p_e->tick % 1000u),
                  (p_e->kind < 4u) ? kKind[p_e->kind] : "?",
                  (p_e->src < APP_BC95_TRC_SRC_COUNT) ? kSrc[p_e->src] : "?",
@@ -3533,7 +3533,7 @@ static AppStatus_t App_DlFwBeginSaveMeta(const BootDlMeta_t *p_meta)
     if (HAL_FLASHEx_Erase(&erase, &pageError) != HAL_OK)
     {
         (void)HAL_FLASH_Lock();
-        APP_LOGE("NBIOT", "[[FW-UPD]] DlMeta erase fail (err=%lu)", (unsigned long)pageError);
+        APP_LOGE("NBIOT", "[FW-UPD] DlMeta erase fail (err=%lu)", (unsigned long)pageError);
         return APP_STATUS_INIT_FAILED;
     }
     for (i = 0u; i < (sizeof(BootDlMeta_t) / 4u); i++)
@@ -3541,7 +3541,7 @@ static AppStatus_t App_DlFwBeginSaveMeta(const BootDlMeta_t *p_meta)
         if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, BOOT_DL_META_PAGE2 + (i * 4u), p_word[i]) != HAL_OK)
         {
             (void)HAL_FLASH_Lock();
-            APP_LOGE("NBIOT", "[[FW-UPD]] DlMeta program fail (idx=%lu)", (unsigned long)i);
+            APP_LOGE("NBIOT", "[FW-UPD] DlMeta program fail (idx=%lu)", (unsigned long)i);
             return APP_STATUS_INIT_FAILED;
         }
     }
@@ -3568,13 +3568,13 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
              * 카운트는 App_DlAckCountFrame() 이 이미 누적했으므로 조회만 한다.
              * ACK 대기(App_Bc95AtWaitUdpAck)는 프레임 종류와 무관하게 소켓 수신으로
              * 완료 판정하므로 이 case 는 규격 증빙용 기록이다. */
-            APP_LOGN("NBIOT", "[[DlCmd]] ack(6.8) received len=%u path=%s -> no action (count=%lu)",
+            APP_LOGN("NBIOT", "[DlCmd] ack(6.8) received len=%u path=%s -> no action (count=%lu)",
                      (unsigned)len, (isServicePath != APP_FALSE) ? "service" : "mgmt",
                      (unsigned long)App_DlAckGetCount(APP_DL_CMD_ACK));
             break;
 
         case APP_DL_CMD_RESET:
-            APP_LOGN("NBIOT", "[[DlCmd]] reset(6.5) requested -> system reset in %u ms",
+            APP_LOGN("NBIOT", "[DlCmd] reset(6.5) requested -> system reset in %u ms",
                      (unsigned)APP_DL_CMD_RESET_DELAY_MS);
             App_Bc95AtDelayWithFeed(APP_DL_CMD_RESET_DELAY_MS);
             HAL_NVIC_SystemReset();   /* 반환 없음 */
@@ -3595,13 +3595,13 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
 
             if (len < 6u)
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) payload short (len=%u) -> ignore", (unsigned)len);
+                APP_LOGW("NBIOT", "[DlCmd] period(6.6) payload short (len=%u) -> ignore", (unsigned)len);
                 break;
             }
             optStatus = App_MeterServerOptionsLoad(&opt);
             if ((optStatus != APP_STATUS_OK) && (optStatus != APP_STATUS_NOT_INITIALIZED))
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) options load fail (%d) -> ignore", (int)optStatus);
+                APP_LOGW("NBIOT", "[DlCmd] period(6.6) options load fail (%d) -> ignore", (int)optStatus);
                 break;
             }
             if (p_frame[3] != 0u)   /* 측정 주기(h) : 0 = 변경 없음 */
@@ -3616,7 +3616,7 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
                 }
                 else
                 {
-                    APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) meter %uh unsupported -> keep %uh",
+                    APP_LOGW("NBIOT", "[DlCmd] period(6.6) meter %uh unsupported -> keep %uh",
                              (unsigned)p_frame[3], (unsigned)opt.meteringPeriodHours);
                 }
             }
@@ -3632,13 +3632,13 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
                 }
                 else
                 {
-                    APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) report %uh unsupported -> keep %uh",
+                    APP_LOGW("NBIOT", "[DlCmd] period(6.6) report %uh unsupported -> keep %uh",
                              (unsigned)p_frame[4], (unsigned)opt.reportingPeriodHours);
                 }
             }
             if (periodChanged == 0u)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) no change (req m=%uh r=%uh, cur m=%uh r=%uh) -> skip save",
+                APP_LOGN("NBIOT", "[DlCmd] period(6.6) no change (req m=%uh r=%uh, cur m=%uh r=%uh) -> skip save",
                          (unsigned)p_frame[3], (unsigned)p_frame[4],
                          (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
                 break;
@@ -3648,13 +3648,13 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             (void)App_MeterServerOptionsValidate(&opt);
             if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] period(6.6) applied meter=%uh report=%uh spread=%uh (saved)",
+                APP_LOGN("NBIOT", "[DlCmd] period(6.6) applied meter=%uh report=%uh spread=%uh (saved)",
                          (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours,
                          (unsigned)opt.reportingSpreadHours);
             }
             else
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] period(6.6) save FAILED (meter=%uh report=%uh)",
+                APP_LOGW("NBIOT", "[DlCmd] period(6.6) save FAILED (meter=%uh report=%uh)",
                          (unsigned)opt.meteringPeriodHours, (unsigned)opt.reportingPeriodHours);
             }
             break;
@@ -3672,26 +3672,26 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
              * 둘을 함께 남긴다. */
             if (len < 5u)
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) payload short (len=%u) -> ignore", (unsigned)len);
+                APP_LOGW("NBIOT", "[DlCmd] spread(6.7) payload short (len=%u) -> ignore", (unsigned)len);
                 break;
             }
             optStatus = App_MeterServerOptionsLoad(&opt);
             if ((optStatus != APP_STATUS_OK) && (optStatus != APP_STATUS_NOT_INITIALIZED))
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) options load fail (%d) -> ignore", (int)optStatus);
+                APP_LOGW("NBIOT", "[DlCmd] spread(6.7) options load fail (%d) -> ignore", (int)optStatus);
                 break;
             }
             if (p_frame[3] != 0u)
             {
                 if (App_MeterServerOptionsIsPeriodSupported(p_frame[3]) != APP_TRUE)
                 {
-                    APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) %uh unsupported -> keep %uh",
+                    APP_LOGW("NBIOT", "[DlCmd] spread(6.7) %uh unsupported -> keep %uh",
                              (unsigned)p_frame[3], (unsigned)opt.reportingSpreadHours);
                     break;
                 }
                 if (p_frame[3] > opt.reportingPeriodHours)
                 {
-                    APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) %uh over report period %uh -> keep %uh",
+                    APP_LOGW("NBIOT", "[DlCmd] spread(6.7) %uh over report period %uh -> keep %uh",
                              (unsigned)p_frame[3], (unsigned)opt.reportingPeriodHours,
                              (unsigned)opt.reportingSpreadHours);
                     break;
@@ -3699,7 +3699,7 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             }
             if (p_frame[3] == opt.reportingSpreadHours)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] spread(6.7) no change (req=%uh, cur=%uh) -> skip save",
+                APP_LOGN("NBIOT", "[DlCmd] spread(6.7) no change (req=%uh, cur=%uh) -> skip save",
                          (unsigned)p_frame[3], (unsigned)opt.reportingSpreadHours);
                 break;
             }
@@ -3708,12 +3708,12 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
 
             if (App_MeterServerOptionsSave(&opt) == APP_STATUS_OK)
             {
-                APP_LOGN("NBIOT", "[[DlCmd]] spread(6.7) applied spread=%uh (saved)",
+                APP_LOGN("NBIOT", "[DlCmd] spread(6.7) applied spread=%uh (saved)",
                          (unsigned)opt.reportingSpreadHours);
             }
             else
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] spread(6.7) save FAILED (spread=%uh)",
+                APP_LOGW("NBIOT", "[DlCmd] spread(6.7) save FAILED (spread=%uh)",
                          (unsigned)opt.reportingSpreadHours);
             }
             break;
@@ -3724,7 +3724,7 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
             /* 프레임: [0xA3][msgLen=17][0x54][ver2][size4][crc4][ip4][port2][crc8] */
             if (len < 20u)
             {
-                APP_LOGW("NBIOT", "[[DlCmd]] fw_begin(6.9) payload short (len=%u) -> ignore", (unsigned)len);
+                APP_LOGW("NBIOT", "[DlCmd] fw_begin(6.9) payload short (len=%u) -> ignore", (unsigned)len);
                 break;
             }
             {
@@ -3745,10 +3745,10 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
                 meta.recvOffset = 0u;   /* FW_BEGIN 중복 수신 시 풀재시도 */
                 if (App_DlFwBeginSaveMeta(&meta) != APP_STATUS_OK)
                 {
-                    APP_LOGE("NBIOT", "[[DlCmd]] fw_begin(6.9) meta save FAIL -> ignore (no reset)");
+                    APP_LOGE("NBIOT", "[DlCmd] fw_begin(6.9) meta save FAIL -> ignore (no reset)");
                     break;
                 }
-                APP_LOGN("NBIOT", "[[DlCmd]] fw_begin(6.9) v%u.%u size=%lu crc=0x%08lX ip=%u.%u.%u.%u:%u -> reset in %u ms",
+                APP_LOGN("NBIOT", "[DlCmd] fw_begin(6.9) v%u.%u size=%lu crc=0x%08lX ip=%u.%u.%u.%u:%u -> reset in %u ms",
                          (unsigned)meta.versionMajor, (unsigned)meta.versionMinor,
                          (unsigned long)meta.imageSize, (unsigned long)meta.imageCrc,
                          meta.serverIp[0], meta.serverIp[1], meta.serverIp[2], meta.serverIp[3],
@@ -3761,18 +3761,18 @@ static void App_DlCmdExecute(const uint8_t *p_frame, uint16_t len, uint8_t isSer
 #else
         case APP_DL_CMD_FW_BEGIN:
             /* [FW-UPD] 빌드 스위치 비활성(기본): OTA 미지원 빌드 */
-            APP_LOGN("NBIOT", "[[DlCmd]] fw_begin(6.9) disabled by build switch -> ignore");
+            APP_LOGN("NBIOT", "[DlCmd] fw_begin(6.9) disabled by build switch -> ignore");
             break;
 #endif
         default:
             if ((cmd >= APP_DL_CMD_MGMT_RESERVED_MIN) && (cmd <= APP_DL_CMD_MGMT_RESERVED_MAX))
             {
                 /* [mgmt reserved] 예약 영역 cmd - 동작 미정의, 로그만 남기고 무동작 */
-                APP_LOGN("NBIOT", "[[DlCmd]] mgmt reserved cmd=0x%02X(%s) len=%u -> no-op",
+                APP_LOGN("NBIOT", "[DlCmd] mgmt reserved cmd=0x%02X(%s) len=%u -> no-op",
                          (unsigned)cmd, App_DlAckNameOf(cmd), (unsigned)len);
                 break;
             }
-            APP_LOGN("NBIOT", "[[DlCmd]] unhandled cmd=0x%02X(%s) len=%u",
+            APP_LOGN("NBIOT", "[DlCmd] unhandled cmd=0x%02X(%s) len=%u",
                      (unsigned)cmd, App_DlAckNameOf(cmd), (unsigned)len);
             break;
     }
@@ -3782,7 +3782,7 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
 {
 #if (APP_POLICY_WAIT_SERVICE_ACK_ENABLE != APP_TRUE)
     (void)seqNum;
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] skip service ACK(+NNMI) wait");
+    APP_LOGW("NBIOT", "[ServicePlatformWake] skip service ACK(+NNMI) wait");
     return APP_STATUS_OK;
 #else
     uint32_t startTick;
@@ -3793,7 +3793,7 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
     char     waitLineBuf[APP_BC95_AT_RX_SNAPSHOT_SIZE];
     uint16_t i;
 
-    APP_LOGN("NBIOT", "[[ServicePlatformWake]] wait service ACK(+NNMI) timeout=%lu ms poll=%lu ms",
+    APP_LOGN("NBIOT", "[ServicePlatformWake] wait service ACK(+NNMI) timeout=%lu ms poll=%lu ms",
              (unsigned long)timeoutMs, (unsigned long)pollMs);
     startTick = HAL_GetTick();
     while ((HAL_GetTick() - startTick) < timeoutMs)
@@ -3826,19 +3826,19 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
                     /* [DL 명령 실행] 분류 통과 프레임 = 실제 명령 - 즉시 수행 */
                     App_DlCmdExecute(frameBuf, frameLen, APP_TRUE);
                     /* [SERVICE-STAT-LOG] ACK 수신 성공판 (요약은 결과 로그 뒤) */
-                    APP_LOGN("NBIOT", "[[ServicePlatformWake]] service ACK received len=%u cmd=0x%02X(%s) data=%s",
+                    APP_LOGN("NBIOT", "[ServicePlatformWake] service ACK received len=%u cmd=0x%02X(%s) data=%s",
                              (unsigned)frameLen, (unsigned)ackCmd, App_DlAckNameOf(ackCmd), hexLog);
                 }
                 else
                 {
                     /* A3 프레임이 아닌 응답(에코 등) — 카운트 없이 원본만 기록 */
-                    APP_LOGN("NBIOT", "[[ServicePlatformWake]] service ACK received len=%u cmd=n/a data=%s",
+                    APP_LOGN("NBIOT", "[ServicePlatformWake] service ACK received len=%u cmd=n/a data=%s",
                              (unsigned)frameLen, hexLog);
 
                     /* [SERVICE-STAT-LOG] 트랜잭션 단위 service 통계 요약 (결과 로그 뒤 1행):
                      * try=누적 전송 시도, platform4=플랫폼 1차 ACK(QLWULDATASTATUS=4) 수신 여부,
                      * appAck=서버 애플리케이션 ACK(+NNMI) 수신 여부. */
-                    APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=1",
+                    APP_LOGN("NBIOT", "[ServiceStat] try=%u seq=%u platform4=1 appAck=1",
                              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
                              (unsigned)seqNum);
                 }
@@ -3854,9 +3854,9 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
         (void)App_Bc95AtWaitForLinePrefix(APP_BC95_AT_NNMI_PREFIX, pollMs,
                                           waitLineBuf, (uint16_t)sizeof(waitLineBuf));
     }
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
+    APP_LOGW("NBIOT", "[ServicePlatformWake] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
     /* [SERVICE-STAT-LOG] 트랜잭션 단위 service 통계 요약 (결과 로그 뒤 1행) */
-    APP_LOGN("NBIOT", "[[ServiceStat]] try=%u seq=%u platform4=1 appAck=0",
+    APP_LOGN("NBIOT", "[ServiceStat] try=%u seq=%u platform4=1 appAck=0",
              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
              (unsigned)seqNum);
     return APP_STATUS_OK;
@@ -7938,7 +7938,7 @@ static AppStatus_t App_NbiotSyncTimeSoft(void)
     uint16_t rxLen = 0u;
     uint32_t attempt;
 
-    APP_LOGN("NBIOT", "[[TimeSync]] network time sync start (soft)");
+    APP_LOGN("NBIOT", "[TimeSync] network time sync start (soft)");
 
     for (attempt = 1u; attempt <= APP_BC95_TIME_SYNC_RETRY_MAX; attempt++)
     {
@@ -7967,7 +7967,7 @@ static AppStatus_t App_NbiotSyncTimeSoft(void)
                 status = App_ClockSyncFromNbiot(&timeInfo);
                 if (status == APP_STATUS_OK)
                 {
-                    APP_LOGN("NBIOT", "[[TimeSync]] done (soft)");
+                    APP_LOGN("NBIOT", "[TimeSync] done (soft)");
                     return APP_STATUS_OK;
                 }
 
@@ -8049,45 +8049,45 @@ static AppStatus_t App_NbiotRunPlatformPreflight(void)
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWSERVERIP_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+QLWSERVERIP?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWEPNS_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+QLWEPNS?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QLWMBSPS_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+QLWMBSPS?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QBOOTSTRAPHOLDOFF_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+QBOOTSTRAPHOLDOFF?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
 //Debug
 /*
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_NCONFIG_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+NCONFIG?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_QREGSWT_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+QREGSWT?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_CEREG_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+CEREG?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_CGATT_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+CGATT?",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_CGPADDR_QUERY,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+CGPADDR",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
     (void)App_Bc95AtSendBestEffortQuery(APP_BC95_AT_CMD_NUESTATS_RADIO,
                                         APP_BC95_AT_RX_TIMEOUT_MS,
                                         "AT+NUESTATS",
-                                        "[[ServicePlatformWake]]");
+                                        "[ServicePlatformWake]");
 */
 
     return APP_STATUS_OK;
@@ -8216,13 +8216,13 @@ AppStatus_t App_NBIoTSetQrepOnlyWake(uint8_t enable)
 }
 
 /* [SVC-SUMMARY 2026-11-27] 서비스 wake 1회의 결론(보고가 나갔는가 / 안 나갔으면 왜)을
- * 한 줄로 남긴다. 종전에는 실패 지점마다 다른 태그로 흩어져 있어([[ServiceTx]] no saved
- * record, [[ServicePlatformWake]] policy updated, ...) 로그만 보고는 "이번 회차 보고가
+ * 한 줄로 남긴다. 종전에는 실패 지점마다 다른 태그로 흩어져 있어([ServiceTx] no saved
+ * record, [ServicePlatformWake] policy updated, ...) 로그만 보고는 "이번 회차 보고가
  * 나갔는가"를 판정할 수 없었다(실측 11-27 02:23 - 레코드 0건으로 무전송인데 요약 없음).
  * 로그 전용 - 상태를 바꾸지 않는다. */
 static void App_NbiotServiceWakeSummary(const char *p_result, uint8_t sent)
 {
-    APP_LOGN("NBIOT", "[[ServiceWake]] result=%s sent=%u",
+    APP_LOGN("NBIOT", "[ServiceWake] result=%s sent=%u",
              (p_result != NULL) ? p_result : "?", (unsigned)sent);
 }
 
@@ -8230,7 +8230,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 {
 #if (APP_TX_SERVICE_ENABLE != 1u)
     (void)deleteStorage;
-    APP_LOGN("NBIOT", "[[ServicePlatformWake]] disabled by APP_TX_SERVICE_ENABLE=0");
+    APP_LOGN("NBIOT", "[ServicePlatformWake] disabled by APP_TX_SERVICE_ENABLE=0");
     App_NbiotServiceWakeSummary("disabled", 0u);
 #if (APP_TX_QREP_ENABLE == 1u)
     /* [QREP-INDEPENDENT] service가 꺼진 세션에서도 리포트는 독자 판정 */
@@ -8247,7 +8247,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 
 #if (APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM == APP_FALSE)
     (void)deleteStorage;
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] skipped by policy");
+    APP_LOGW("NBIOT", "[ServicePlatformWake] skipped by policy");
     App_NbiotServiceWakeSummary("policy_skip", 0u);
     return APP_STATUS_OK;
 #else
@@ -8264,7 +8264,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
     const AppNbiotCarrierContext_t *pCarrier;
 #endif
 
-    APP_LOGN("NBIOT", "[[ServicePlatformWake]] start (fast-path only)");
+    APP_LOGN("NBIOT", "[ServicePlatformWake] start (fast-path only)");
 
     (void)App_NBIoTReadIdentity(APP_TRUE);
     (void)App_NBIoTReadQuality(APP_TRUE);
@@ -8284,14 +8284,14 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
          * mgmt는 일반 소켓 경로라 등록과 무관하며, 이 wake의 전송 자체를
          * 날리는 것보다 배터리/네트워크 효율이 좋다. */
         p_wakeResult = "register_fail";
-        APP_LOGW("NBIOT", "[[ServiceTx]] platform register failed (status=%d) -> continue with mgmt UDP", (int)status);
+        APP_LOGW("NBIOT", "[ServiceTx] platform register failed (status=%d) -> continue with mgmt UDP", (int)status);
     }
     else if (qrepOnlyWake == APP_TRUE)
     {
         /* [QREP-ONLY 2026-12-07] QREP 만 보내는 세션 - service 페이로드는 보내지 않는다.
          * service 주기(4h)는 그대로 유지되고, 다음 service due 에서 정상 전송된다. */
         p_wakeResult = "qrep_only";
-        APP_LOGN("NBIOT", "[[ServiceTx]] QREP-only wake -> skip service payload (service period kept)");
+        APP_LOGN("NBIOT", "[SerivceTx] QREP-only wake -> skip service payload (service period kept)");
         /* 부팅 live 레코드 슬롯은 여기서 소비하지 않으므로 다음 service wake 로 넘긴다. */
     }
     else
@@ -8306,7 +8306,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         /* [SERVICE-UNSENT-ONLY 2026-11-27] service 는 "직전 전송 이후 새 레코드"만 보내고
          * 저장소를 지우지 않는다(전송 표시만 남긴다). 적재분 전체 전송 + 삭제는 mgmt 담당.
          * service 가 표시만 하면 뒤따르는 mgmt 가 같은 레코드를 전송하고 삭제한다. */
-        status = App_NBIoTTransmitPlatformInternal("[[ServiceTx]]",
+        status = App_NBIoTTransmitPlatformInternal("[ServiceTx]",
                                                    APP_FALSE,   /* 삭제 금지 */
                                                    APP_TRUE,    /* unsent(신규)만 */
                                                    p_bootLive);
@@ -8317,12 +8317,12 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
                 /* 스토리지 0건 가드(전송할 저장 레코드 없음, status=2):
                  * 통신 실패가 아니므로 검침 실패 상황에서 매시 WARN 도배를 막는다. */
                 p_wakeResult = "no_record";
-                APP_LOGN("NBIOT", "[[ServiceTx]] no saved record to send (storage empty, status=2) -> continue with mgmt UDP");
+                APP_LOGN("NBIOT", "[ServiceTx] no saved record to send (storage empty, status=2) -> continue with mgmt UDP");
             }
             else
             {
                 p_wakeResult = "tx_fail";
-                APP_LOGW("NBIOT", "[[ServiceTx]] platform transmit failed (status=%d) -> continue with mgmt UDP", (int)status);
+                APP_LOGW("NBIOT", "[ServiceTx] platform transmit failed (status=%d) -> continue with mgmt UDP", (int)status);
             }
         }
         else
@@ -8350,7 +8350,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
 
     if (App_CommShouldAbortRemainingServerTx() == APP_TRUE)
     {
-        APP_LOGW("NBIOT", "[[ServicePlatformWake]] policy updated, abort remaining server tx in this wake");
+        APP_LOGW("NBIOT", "[ServicePlatformWake] policy updated, abort remaining server tx in this wake");
         App_NbiotServiceWakeSummary(p_wakeResult, wakeSent);
         return APP_STATUS_OK;
     }
@@ -8362,7 +8362,7 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
         if (s_appNbiotBootPiggybackSkip == APP_TRUE)
         {
             /* 부팅 wake: piggyback 생략 - 직후 fsm의 부팅 mgmt 전송이 담당 */
-            APP_LOGN("NBIOT", "[[ServicePlatformWake]] mgmt piggyback skipped (boot tx follows)");
+            APP_LOGN("NBIOT", "[ServicePlatformWake] mgmt piggyback skipped (boot tx follows)");
         }
         else
         {
@@ -8371,14 +8371,14 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
              * (종래 piggyback은 service 세션의 cost abort가 mgmt 공백으로 직결됨:
              *  2026-10-30 로그 - cost=5 abort 구간에서 mgmt 80분 이상 전송 없음.
              *  abort 시 mgmt 보류는 FSM의 carryPendingAfterAbort 경로가 담당) */
-            APP_LOGN("NBIOT", "[[ServicePlatformWake]] mgmt piggyback disabled (independent schedule)");
+            APP_LOGN("NBIOT", "[ServicePlatformWake] mgmt piggyback disabled (independent schedule)");
         }
         /* [QREP-INDEPENDENT] service 세션 종료 전 독자 판정:
          * mgmt 전송 결과와 무관하게 QREP 스케줄(부팅/새벽 윈도우)이 due면 전송. */
 #if (APP_TX_QREP_ENABLE == 1u)
         (void)App_NbiotQualityReportMaybeSend();
 #endif
-        APP_LOGN("NBIOT", "[[ServicePlatformWake]] done");
+        APP_LOGN("NBIOT", "[ServicePlatformWake] done");
         App_NbiotServiceWakeSummary(p_wakeResult, wakeSent);
 #if (APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
         /* [FOTA-TWOSTAGE 2026-12-14] 계층2 : 서비스 전송이 끝난 뒤 모듈 FOTA 허용(=0).
@@ -8437,14 +8437,14 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
 {
 #if (APP_TX_MGMT_ENABLE != 1u)
     (void)deleteStorage;
-    APP_LOGN("NBIOT", "[[MgmtTx]] disabled by APP_TX_MGMT_ENABLE=0");
+    APP_LOGN("NBIOT", "[MgmtTx] disabled by APP_TX_MGMT_ENABLE=0");
 #if (APP_TX_QREP_ENABLE == 1u)
     /* [QREP-INDEPENDENT] mgmt가 꺼진 세션에서도 리포트는 독자 판정 */
     (void)App_NbiotQualityReportMaybeSend();
 #endif
     return APP_STATUS_OK;
 #endif
-    APP_LOGN("NBIOT", "[[MgmtSocketWake]] start");
+    APP_LOGN("NBIOT", "[MgmtSocketWake] start");
     (void)App_NBIoTReadIdentity(APP_TRUE);
     (void)App_NBIoTReadQuality(APP_TRUE);
 
@@ -8475,7 +8475,7 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
                     break;
                 }
                 prevCount = nowCount;
-                APP_LOGN("NBIOT", "[[MgmtTx]] multi-packet iter=%u remain=%u",
+                APP_LOGN("NBIOT", "[MgmtTx] multi-packet iter=%u remain=%u",
                          (unsigned)loopIter, (unsigned)nowCount);
                 mgmtStatus = App_NBIoTTransmitMgmtUdpUnsent(deleteStorage);
             }
@@ -8487,7 +8487,7 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
          * 전송 실패 시 다음 wake 부팅 확정이 재실패 -> 플래그 재생성 -> 재전송. */
         if ((mgmtStatus == APP_STATUS_OK) && (App_ClockIsLseStuckFlagged() == APP_TRUE))
         {
-            APP_LOGW("NBIOT", "[[LSE-STUCK]] mgmt LSE_FAIL delivered -> permanent sleep");
+            APP_LOGW("NBIOT", "[LSE-STUCK] mgmt LSE_FAIL delivered -> permanent sleep");
             /* TODO(게이트 TRUE 전환 시): 모든 wake 타이머 중지 후 STOP 진입 -
              * UsimHold WUT 폴백 경로의 sleep 진입 시퀀스를 재사용해 연결할 것.
              * 현재 게이트 FALSE라 이 블록은 컴파일 단계에서 완전히 제거된다. */
@@ -8501,7 +8501,7 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
 
         /* [MGMT-STATUS-LOG 2026-12-03] 관제/서비스를 분리 운영하면 이 세션의 성패가
          * 다른 경로(ACK 상태)에 드러나지 않는다. 결과 코드를 남겨 현장 로그로 판별한다. */
-        APP_LOGN("NBIOT", "[[MgmtSocketWake]] done st=%u", (unsigned)mgmtStatus);
+        APP_LOGN("NBIOT", "[MgmtSocketWake] done st=%u", (unsigned)mgmtStatus);
         return mgmtStatus;
     }
 }
@@ -8738,7 +8738,7 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             {
                 s_bc95AtStallEpisodes++;
                 s_bc95AtStallStreak++;
-                APP_LOGW("NBIOT", "[[ServicePlatformWake]] AT stall detected (silent %u chunks, probe sent, episode=%lu) -> escalate now",
+                APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) -> escalate now",
                          (unsigned int)silentChunks,
                          (unsigned long)s_bc95AtStallEpisodes);
                 return APP_STATUS_UART_TIMEOUT;
@@ -8754,7 +8754,7 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
         }
 
 #ifdef NBIOT_TRACE_DEBUG
-        APP_LOGN("NBIOT", "[[ServicePlatformWake]] QLWEVTIND=%d (last=%d mask=0x%04X)",
+        APP_LOGN("NBIOT", "[ServicePlatformWake] QLWEVTIND=%d (last=%d mask=0x%04X)",
                  eventType, s_bc95LastEVTIND, (unsigned int)s_bc95EVTINDSeenMask);
 #endif /* NBIOT_TRACE_DEBUG */
 
@@ -8778,24 +8778,24 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             {
                 *p_needRegisterRetry = APP_TRUE;
             }
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] registration retry requested by URC=%d", eventType);
+            APP_LOGW("NBIOT", "[ServicePlatformWake] registration retry requested by URC=%d", eventType);
             return APP_STATUS_UART_TIMEOUT;
         }
         if (eventType == 5)
         {
             /* [DFOTA 1.6.3] 서버 DFOTA 다운로드 개시: hold 진입 후 이 주기는 TX 중단 */
             App_Bc95AtDfotaHoldEnter();
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] DFOTA download started (URC=%d) -> stop platform TX for this cycle", eventType);
+            APP_LOGW("NBIOT", "[ServicePlatformWake] DFOTA download started (URC=%d) -> stop platform TX for this cycle", eventType);
             return APP_STATUS_BUSY;
         }
         if (eventType == 6)
         {
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] undefined URC=6 (not in app note) -> ignored, hold unchanged");
+            APP_LOGW("NBIOT", "[ServicePlatformWake] undefined URC=6 (not in app note) -> ignored, hold unchanged");
             continue;
         }
         if (eventType == 7)
         {
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] DFOTA-related URC=%d -> stop platform TX for this cycle", eventType);
+            APP_LOGW("NBIOT", "[ServicePlatformWake] DFOTA-related URC=%d -> stop platform TX for this cycle", eventType);
             return APP_STATUS_FATAL;
         }
     }
@@ -8807,7 +8807,7 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
                  s_bc95LastEVTIND, (unsigned int)s_bc95EVTINDSeenMask);
         return APP_STATUS_OK;
     }
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] EVTIND state at timeout last=%d mask=0x%04X",
+    APP_LOGW("NBIOT", "[ServicePlatformWake] EVTIND state at timeout last=%d mask=0x%04X",
              s_bc95LastEVTIND, (unsigned int)s_bc95EVTINDSeenMask);
     /* [FIX-EVTIND-4] 엔진 등록 후반부 이벤트(3=registered, 8=update-done)가
      * 이미 관측됐으면 등록 완료 가능성이 높다. 마스크 완성 대기를 포기하고
@@ -8815,7 +8815,7 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
     if ((s_bc95LastEVTIND == 3) || (s_bc95LastEVTIND == 8))
     {
         s_bc95EvtindReadyVerifyPending = 1u;
-        APP_LOGN("NBIOT", "[[ServicePlatformWake]] last=%d -> verify registration by TX instead of NRB",
+        APP_LOGN("NBIOT", "[ServicePlatformWake] last=%d -> verify registration by TX instead of NRB",
                  s_bc95LastEVTIND);
     }
 
@@ -8824,7 +8824,7 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
     App_Bc95RxProbeDump("wait-timeout");
 #endif /* NBIOT_TRACE_DEBUG */
 
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] platform-ready wait timeout%s",
+    APP_LOGW("NBIOT", "[ServicePlatformWake] platform-ready wait timeout%s",
              (bootstrapSeen == APP_TRUE) ? " after bootstrap-complete" : "");
     return APP_STATUS_UART_TIMEOUT;
 }
@@ -8979,7 +8979,7 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
                                                       &needRegisterRetry);
     if (status == APP_STATUS_OK)
     {
-        APP_LOGN("NBIOT", "[[ServicePlatformWake]] already-registered fast path hit");
+        APP_LOGN("NBIOT", "[ServicePlatformWake] already-registered fast path hit");
 #ifdef NBIOT_TRACE_DEBUG
         App_Bc95EvtTraceDump("register-fastpath");
         App_Bc95RxProbeDump("register-fastpath");
@@ -9024,7 +9024,7 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
             if (s_bc95EvtindReadyVerifyPending == 1u)
             {
                 s_bc95EvtindReadyVerifyPending = 0u;
-                APP_LOGN("NBIOT", "[[ServicePlatformWake]] skip NRB escalation: verify registration by first TX (last=3/8 seen)");
+                APP_LOGN("NBIOT", "[ServicePlatformWake] skip NRB escalation: verify registration by first TX (last=3/8 seen)");
                 /* NRB 없이 재대기 없이 전송으로 진행: 루프를 통과해 send 단계로 이동.
                  * wait 실패이므로 상태는 UART_TIMEOUT 대신 OK로 간주해 진행한다. */
                 return APP_STATUS_OK;
@@ -9034,15 +9034,15 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
              * 스톨 지속). NRB 생략하고 즉시 세션 포기 -> 다음 세션 회복에 맡김. */
             if (s_bc95AtStallStreak >= APP_BC95_AT_STALL_CLUSTER_NRB_SKIP_MIN)
             {
-                APP_LOGW("NBIOT", "[[ServicePlatformWake]] stall cluster streak=%lu -> skip attempt 2 NRB, give up this session",
+                APP_LOGW("NBIOT", "[ServicePlatformWake] stall cluster streak=%lu -> skip attempt 2 NRB, give up this session",
                          (unsigned long)s_bc95AtStallStreak);
                 return APP_STATUS_UART_TIMEOUT;
             }
 
-            APP_LOGW("NBIOT", "[[ServicePlatformWake]] attempt 1/2 passive wait failed -> escalate NRB reset + re-register (no repeat wait)");
+            APP_LOGW("NBIOT", "[ServicePlatformWake] attempt 1/2 passive wait failed -> escalate NRB reset + re-register (no repeat wait)");
             if (App_Bc95AtSendRebootBestEffort() != APP_STATUS_OK)
             {
-                APP_LOGW("NBIOT", "[[ServicePlatformWake]] attempt 2/2 NRB failed -> give up registration this wake");
+                APP_LOGW("NBIOT", "[ServicePlatformWake] attempt 2/2 NRB failed -> give up registration this wake");
                 return APP_STATUS_UART_TIMEOUT;
             }
             /* NRB 후 래치 리셋 — 재부팅 후의 새로운 EVTIND만 신뢰 */
@@ -9053,7 +9053,7 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
             App_Bc95EvtTraceAdd(APP_BC95_TRC_KIND_MARK, APP_BC95_TRC_SRC_NONE, APP_BC95_TRC_MARK_LATCHRESET, 0u);
 #endif /* NBIOT_TRACE_DEBUG */
         }
-        APP_LOGN("NBIOT", "[[ServicePlatformWake]] auto bootstrap mode: waiting engine EVTIND (attempt %lu/%lu%s)",
+        APP_LOGN("NBIOT", "[ServicePlatformWake] auto bootstrap mode: waiting engine EVTIND (attempt %lu/%lu%s)",
                  (unsigned long)attempt,
                  (unsigned long)APP_BC95_PLATFORM_REGISTER_RETRY_MAX,
                  (attempt == 2u) ? ", post-NRB" : "");
@@ -9069,7 +9069,7 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
             return APP_STATUS_OK;
         }
 
-        APP_LOGW("NBIOT", "[[ServicePlatformWake]] register attempt %lu/%lu failed (status=%d, retry=%u)",
+        APP_LOGW("NBIOT", "[ServicePlatformWake] register attempt %lu/%lu failed (status=%d, retry=%u)",
                  (unsigned long)attempt,
                  (unsigned long)APP_BC95_PLATFORM_REGISTER_RETRY_MAX,
                  (int)status,
@@ -9120,7 +9120,7 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
     /* [v19 NNMI 유실 방지] 이번 UL 세션의 DL 응답은 이전 wake의 래치 캐시와
      * 무관해야 한다: 동일 프레임 중복 판정 방지 (부팅 직후 세션만 정상이던 원인) */
     App_Bc95AtNnmiLatchReset();
-    APP_LOGN("NBIOT", "[[ServicePlatformWake]] QLWULDATAEX send obj=0 len=%u seq=%u mode=0x0100 path=platform (LGU syntax)",
+    APP_LOGN("NBIOT", "[ServicePlatformWake] QLWULDATAEX send obj=0 len=%u seq=%u mode=0x0100 path=platform (LGU syntax)",
              (unsigned)length,
              (unsigned)seqNum);
     status = App_Bc95AtSendCommand(appBc95AtCmdTxBuf,
@@ -9162,7 +9162,7 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
         if (App_Bc95AtParseQlwuldataStatus((const char *)g_appBc95AtRxBuf, &qlwStatus, &qlwSeq) == APP_BC95_AT_OK)
         {
 #ifdef NBIOT_TRACE_DEBUG
-             APP_LOGN("NBIOT", "[[ServicePlatformWake]] QLWULDATASTATUS=%d seq=%d", qlwStatus, qlwSeq);
+             APP_LOGN("NBIOT", "[ServicePlatformWake] QLWULDATASTATUS=%d seq=%d", qlwStatus, qlwSeq);
 #endif /* NBIOT_TRACE_DEBUG */
             if (qlwStatus == 4)
             {
@@ -9193,7 +9193,7 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
                     }
                     if (svcEn != APP_TRUE)
                     {
-                        APP_LOGW("NBIOT", "[[ServicePlatformWake]] policy: skip service ACK(+NNMI) wait (runtime disabled)");
+                        APP_LOGW("NBIOT", "[ServicePlatformWake] policy: skip service ACK(+NNMI) wait (runtime disabled)");
                         return APP_STATUS_OK;
                     }
                     return App_Bc95AtWaitServiceAckNnmi(seqNum, svcTimeoutMs, svcPollMs);
@@ -9207,7 +9207,7 @@ static AppStatus_t App_Bc95AtPlatformSendAndConfirm(const uint8_t *p_data, uint1
         App_Bc95AtDelayWithFeed(APP_BC95_PLATFORM_STATUS_POLL_MS);
     }
 
-    APP_LOGW("NBIOT", "[[ServicePlatformWake]] QLWULDATASTATUS timeout seq=%u", (unsigned)seqNum);
+    APP_LOGW("NBIOT", "[ServicePlatformWake] QLWULDATASTATUS timeout seq=%u", (unsigned)seqNum);
     return APP_STATUS_UART_TIMEOUT;
 }
 
@@ -10285,7 +10285,7 @@ static AppBc95AtStatus_t App_Bc95AtParseNsorfForSocket(const char *p_resp,
                         (strchr(parsedIp, '.') != NULL) && (parsedHex[0] != '\0'))
                     {
 #ifdef NBIOT_TRACE_DEBUG
-                        APP_LOGN("NBIOT", "[[AckDbg]] NSORF prefixless matched sock=%d len=%u",
+                        APP_LOGN("NBIOT", "[AckDbg] NSORF prefixless matched sock=%d len=%u",
                                  parsedSock,
                                  (unsigned)parsedLen);
 #endif /* NBIOT_TRACE_DEBUG */
@@ -10338,7 +10338,7 @@ static AppBc95AtStatus_t App_Bc95AtParseNsorfForSocket(const char *p_resp,
                         (void)snprintf(&dbgBody[k * 2u], 3u, "%02X", (unsigned)((hv * 16) + lv));
                     }
                     dbgBody[n * 2u] = '\0';
-                    APP_LOGN("NBIOT", "[[AckDbg]] NSORF parsed sock=%d ip=%s port=%u len=%u body(48B)=%s%s",
+                    APP_LOGN("NBIOT", "[AckDbg] NSORF parsed sock=%d ip=%s port=%u len=%u body(48B)=%s%s",
                              parsedSock, parsedIp, parsedPort, parsedLen, dbgBody,
                              (parsedLen > 48u) ? "..." : "");
                 }
@@ -10428,7 +10428,7 @@ static AppStatus_t App_Bc95AtWaitUdpAck(int32_t socketId, uint32_t timeoutMs, ui
                         }
                         dbgHex[di * 2u] = '\0';
 #ifdef NBIOT_TRACE_DEBUG
-                        APP_LOGN("NBIOT", "[[AckDbg]] NSORF raw rxLen=%u hex=%s",
+                        APP_LOGN("NBIOT", "[AckDbg] NSORF raw rxLen=%u hex=%s",
                                  (unsigned)dbgLen, dbgHex);
 #endif /* NBIOT_TRACE_DEBUG */
                     }
@@ -10545,7 +10545,7 @@ static AppStatus_t App_Bc95AtWaitUdpAck(int32_t socketId, uint32_t timeoutMs, ui
                                         {
                                             /* [DL-ACK-COUNT] mgmt 경로도 cmd별 카운트를 누적한다.
                                              * 종전에는 service 경로만 계수해서 mgmt ACK 을 정상 수신하고도
-                                             * "[[DlCmd]] ack(6.8) ... count=0" 으로 찍혀 미수신처럼 보였다
+                                             * "[DlCmd] ack(6.8) ... count=0" 으로 찍혀 미수신처럼 보였다
                                              * (실측 2026-11-24: ack 수신 로그 직후 count=0).
                                              * service 총계(s_appNbiotServiceAppAckCount)는 함수 내부에서
                                              * isServicePath 로 분기하므로 mgmt 호출은 service 통계를 바꾸지 않는다. */
@@ -10599,7 +10599,7 @@ static AppStatus_t App_Bc95AtWaitUdpAck(int32_t socketId, uint32_t timeoutMs, ui
                 {
                     s_ackDbgSkip = 0u;
 #ifdef NBIOT_TRACE_DEBUG
-                    APP_LOGN("NBIOT", "[[AckDbg]] NSORF absent poll rxLen=%u", (unsigned)rxLen);
+                    APP_LOGN("NBIOT", "[AckDbg] NSORF absent poll rxLen=%u", (unsigned)rxLen);
 #endif /* NBIOT_TRACE_DEBUG */
                 }
             }
@@ -10965,7 +10965,7 @@ void App_Bc95AtCloseAllSockets(void)
         App_NBIoTDetachNoteOutcome(closeStatus);
         if (App_NBIoTDetachModuleDead() == APP_TRUE)
         {
-            APP_LOGN("NBIOT", "[[PowerOff]] sockets clean c=%lu ac=%lu sf=%lu of=%lu",
+            APP_LOGN("NBIOT", "[PowerOff] sockets clean c=%lu ac=%lu sf=%lu of=%lu",
                      s_nbiotDetachNoRespStreak, sid + 1, APP_BC95_UDP_SOCKET_ID_MAX);
             otherFailCount += (uint32_t)(APP_BC95_UDP_SOCKET_ID_MAX - sid);
             break;
@@ -11042,7 +11042,7 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
          * (최대 길이 15자 "255.255.255.255" 가 정확히 그 경우). 명시적으로 종료한다. */
         (void)strncpy(ipBuf, p_host, sizeof(ipBuf) - 1u);
         ipBuf[sizeof(ipBuf) - 1u] = '\0';
-        APP_LOGN("NBIOT", "[[NetCfg]] host=%s mode=ip (DNS skipped)", p_host);
+        APP_LOGN("NBIOT", "[NetCfg] host=%s mode=ip (DNS skipped)", p_host);
     }
     else if (App_NbiotDnsCacheLookup(p_host, ipBuf, sizeof(ipBuf)) == APP_TRUE)
     {
@@ -11506,7 +11506,7 @@ AppStatus_t App_ClockSyncFromNbiot(const AppBc95Time_t *nbTime)
         }
         else
         {
-            APP_LOGN("RTC", "[[RTC]] within tolerance -> keep RTC");
+            APP_LOGN("RTC", "[RTC] within tolerance -> keep RTC");
         }
     }
 
@@ -11516,7 +11516,7 @@ AppStatus_t App_ClockSyncFromNbiot(const AppBc95Time_t *nbTime)
                     nbTime->dateTime.hour, nbTime->dateTime.minute, nbTime->dateTime.second);
         /* RTC_SetTime → HAL_RTC_SetTime/SetDate 가 INIT 진입/해제하며 INITS=1로 만듦 */
 
-        APP_LOGN("RTC", "[[RTC]] set to %04u-%02u-%02u %02u:%02u:%02u",
+        APP_LOGN("RTC", "[RTC] set to %04u-%02u-%02u %02u:%02u:%02u",
                  (unsigned)nbTime->dateTime.year,
                  (unsigned)nbTime->dateTime.month, (unsigned)nbTime->dateTime.day,
                  (unsigned)nbTime->dateTime.hour, (unsigned)nbTime->dateTime.minute, (unsigned)nbTime->dateTime.second);
@@ -11561,16 +11561,16 @@ AppStatus_t App_NBIoTSyncTime(void)
 {
     AppStatus_t status;
 
-    APP_LOGN("NBIOT", "[[TimeSync]] network time sync start");
+    APP_LOGN("NBIOT", "[TimeSync] network time sync start");
 
     status = App_Bc95AtSyncTimeToRtc();
     if (status != APP_STATUS_OK)
     {
-        APP_LOGD("NBIOT", "Time sync failed (status=%d)", (int)status);
+        APP_LOGW("NBIOT", "Time sync failed (status=%d)", (int)status);
         return status;
     }
 
-    APP_LOGN("NBIOT", "[[TimeSync]] done");
+    APP_LOGD("NBIOT", "[TimeSync] done");
     return APP_STATUS_OK;
 }
 
@@ -12024,7 +12024,7 @@ AppStatus_t App_NBIoTReadIdentity(uint8_t bSaveInfo)
     {
         /* [IMEI-DBG] DP2: 제품 빌드는 LOGD 가 제거되어 IMEI 실패가 보이지 않았다.
          * 여기서 return 하면 아래 options 반영까지 도달하지 못해 패킷 IMEI 가 0 으로 남는다. */
-        APP_LOGW("NBIOT", "[[ImeiDbg]] DP2 IMEI fetch failed status=%d save=%u -> options untouched (packet IMEI keeps old/zero)",
+        APP_LOGW("NBIOT", "[ImeiDbg] DP2 IMEI fetch failed status=%d save=%u -> options untouched (packet IMEI keeps old/zero)",
                  (int)status, (unsigned)bSaveInfo);
         return status;
     }
@@ -12189,7 +12189,7 @@ static AppStatus_t App_NbiotQualityFetchRadioStats(AppNbiotQualityRadioStats_t *
                                    &rxLen);
     if ((status != APP_STATUS_OK) && (status != APP_STATUS_UART_TIMEOUT))
     {
-        APP_LOGW("NBIOT", "[[QREP]] NUESTATS send fail (status=%d)", (int)status);
+        APP_LOGW("NBIOT", "[QREP] NUESTATS send fail (status=%d)", (int)status);
         return status;
     }
 
@@ -12217,7 +12217,7 @@ static AppStatus_t App_NbiotQualityFetchRadioStats(AppNbiotQualityRadioStats_t *
 
     if ((rsrpFound == APP_FALSE) || (snrFound == APP_FALSE))
     {
-        APP_LOGW("NBIOT", "[[QREP]] NUESTATS tags missing (rsrp=%u snr=%u)",
+        APP_LOGW("NBIOT", "[QREP] NUESTATS tags missing (rsrp=%u snr=%u)",
                  (unsigned)rsrpFound, (unsigned)snrFound);
         return APP_STATUS_FATAL;   /* 이번 세션 스킵, 다음 세션 재시도 */
     }
@@ -12383,11 +12383,11 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
                     if (strlen(modFw) > modFwMax)
                     {
                         modFw[modFwMax] = '\0';
-                        APP_LOGI("NBIOT", "[[QREP]] module FW rev clamped to %uB (field 20B - dev fw %uB): %s",
+                        APP_LOGI("NBIOT", "[QREP] module FW rev clamped to %uB (field 20B - dev fw %uB): %s",
                                  (unsigned)modFwMax, (unsigned)prefixLen, modFw);
                     }
                 }
-                APP_LOGD("NBIOT", "[[QREP]] module FW rev=%s", modFw);
+                APP_LOGD("NBIOT", "[QREP] module FW rev=%s", modFw);
             }
         }
         if (modFw[0] != '\0')
@@ -12401,7 +12401,7 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
     {
         /* 규격: size 최대 20B(초과 시 축약). 축약이 일어나면 서버 화면에서 버전 일부가
          * 사라지므로(실측 "SEBoot,V100") 조용히 자르지 말고 남긴다. */
-        APP_LOGW("NBIOT", "[[QREP]] FW string truncated to %uB (len=%u): %s",
+        APP_LOGW("NBIOT", "[QREP] FW string truncated to %uB (len=%u): %s",
                  (unsigned)APP_QUALITY_REPORT_FW_FIELD_MAX, (unsigned)fwLen, fwStr);
         fwLen = APP_QUALITY_REPORT_FW_FIELD_MAX;
     }
@@ -12454,7 +12454,7 @@ static AppStatus_t App_NbiotQualityBuildPacket(const AppNbiotQualityRadioStats_t
  * 걸러주므로 안전하다. */
 /* [QREP-WINDOW-GUARD 2026-11-27] 오늘 QREP 윈도우가 이미 처리되었는가.
  * 실측 11-27 04:23: 04:23 service 세션에서 QREP 를 전송했는데 같은 세션 종료 시 다음
- * AlarmB 가 QREP due(04:24:49)로 재무장되어 91초 뒤 [[QrepOnlyWake]] 가 세션을 다시
+ * AlarmB 가 QREP due(04:24:49)로 재무장되어 91초 뒤 [QrepOnlyWake] 가 세션을 다시
  * 열었다(attach 13.5s 소모, 전송 0건 - MaybeSend 의 elapsedDays<2 로 스킵).
  * FSM 은 QREP due 시각(윈도우 시작 + 스프레드)만 알고 "이미 보냈는가"는 모른다.
  * 전송 이력을 가진 이 모듈이 판정해 준다. */
@@ -12550,7 +12550,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
             /* RTC 역행(부팅 시 LAST_KNOWN 복원 등). nowDays - LastDays 를 그대로 쓰면
              * unsigned 언더플로로 elapsedDays 가 거대해져 윈도우 밖에서도 즉시 전송된다.
              * 새 날로 간주해 윈도우 규칙을 그대로 적용한다. */
-            APP_LOGW("NBIOT", "[[QREP]] rtc went back (last_day=%lu now_day=%lu) -> treat as new day",
+            APP_LOGW("NBIOT", "[QREP] rtc went back (last_day=%lu now_day=%lu) -> treat as new day",
                      (unsigned long)g_appQualityReportLastDays, (unsigned long)nowDays);
             elapsedDays = (uint32_t)APP_QUALITY_REPORT_INTERVAL_DAYS;
         }
@@ -12560,7 +12560,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
         }
         if (elapsedDays == 0u)
         {
-            APP_LOGN("NBIOT", "[[QREP]] skip: already sent today (day=%lu, %u.%02u %02u:%02u)",
+            APP_LOGN("NBIOT", "[QREP] skip: already sent today (day=%lu, %u.%02u %02u:%02u)",
                      (unsigned long)nowDays, (unsigned)now.year, (unsigned)now.month,
                      (unsigned)now.hour, (unsigned)now.minute);
             return APP_STATUS_OK;   /* 같은 날 재전송 차단 */
@@ -12585,7 +12585,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     status = App_NbiotQualityFetchRadioStats(&stats);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("NBIOT", "[[QREP]] radio stats fail (status=%d) - retry next session",
+        APP_LOGW("NBIOT", "[QREP] radio stats fail (status=%d) - retry next session",
                  (int)status);
         return status;
     }
@@ -12593,7 +12593,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     status = App_NbiotQualityBuildPacket(&stats, bootReport, pkt, sizeof(pkt), &pktLen);
     if (status != APP_STATUS_OK)
     {
-        APP_LOGW("NBIOT", "[[QREP]] packet build fail (status=%d)", (int)status);
+        APP_LOGW("NBIOT", "[QREP] packet build fail (status=%d)", (int)status);
         return status;
     }
 
@@ -12624,7 +12624,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
             }
         }
 
-        APP_LOGN("NBIOT", "[[QREP]] sent (len=%u, boot=%u, %u.%02u %02u:%02u, path=udp dst=%s:%u)",
+        APP_LOGN("NBIOT", "[QREP] sent (len=%u, boot=%u, %u.%02u %02u:%02u, path=udp dst=%s:%u)",
                  (unsigned)pktLen, (unsigned)bootReport,
                  (unsigned)now.year, (unsigned)now.month,
                  (unsigned)now.hour, (unsigned)now.minute,
@@ -12638,7 +12638,7 @@ static AppStatus_t App_NbiotQualityReportMaybeSend(void)
     {
         /* LastDays 를 갱신하지 않으므로 다음 세션에서 자동 재시도된다(윈도우 내).
          * 윈도우를 넘기면 catch-up 규칙(elapsedDays >= INTERVAL + EXTRA)으로 다음 세션에 나간다. */
-        APP_LOGW("NBIOT", "[[QREP]] send fail (status=%d, stage=%d, path=udp) -> retry next session",
+        APP_LOGW("NBIOT", "[QREP] send fail (status=%d, stage=%d, path=udp) -> retry next session",
                  (int)status, (int)sendResult.lastStage);
     }
     return status;
@@ -12878,28 +12878,28 @@ AppStatus_t App_NBIoTTransmitServiceUdp(uint8_t deleteStorage)
 {
 #if (APP_TX_MGMT_ENABLE != 1u)
     (void)deleteStorage;
-    APP_LOGN("NBIOT", "[[MgmtTx]] disabled by APP_TX_MGMT_ENABLE=0");
+    APP_LOGN("NBIOT", "[MgmtTx] disabled by APP_TX_MGMT_ENABLE=0");
     return APP_STATUS_OK;
 #endif
 
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[ServiceTx]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), deleteStorage, APP_TRUE, NULL, APP_FALSE, NULL, APP_FALSE);
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdpUnsent(uint8_t deleteStorage)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx2]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[MgmtTx2]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_TRUE, NULL, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitMgmtUdp(uint8_t deleteStorage)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[MgmtTx]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), deleteStorage, APP_FALSE, NULL, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
 #if (APP_TX_MGMT_ENABLE != 1u)
     (void)p_record;
-    APP_LOGN("NBIOT", "[[MgmtTx]] live disabled by APP_TX_MGMT_ENABLE=0");
+    APP_LOGN("NBIOT", "[MgmtTx] live disabled by APP_TX_MGMT_ENABLE=0");
 #if (APP_TX_QREP_ENABLE == 1u)
     /* [QREP-INDEPENDENT] mgmt가 꺼진 부팅 세션에서도 리포트는 독자 판정 */
     (void)App_NbiotQualityReportMaybeSend();
@@ -12907,7 +12907,7 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
     return APP_STATUS_OK;
 #endif
 
-    return App_NBIoTTransmitUdpInternal("[[ServiceTx]]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
+    return App_NBIoTTransmitUdpInternal("[ServiceTx]", App_DeviceConfigGetServerDomain(), App_DeviceConfigGetServicePort(), APP_FALSE, APP_FALSE, p_record, APP_FALSE, NULL, APP_FALSE);
 
     /* [QREP-INDEPENDENT] 부팅 mgmt 전송 성공/실패 무관 세션 종료 전 독자 판정 */
 #if (APP_TX_QREP_ENABLE == 1u)
@@ -12917,7 +12917,7 @@ AppStatus_t App_NBIoTTransmitServiceLiveRecord(const AppMeterStorageRecord_t *p_
 
 AppStatus_t App_NBIoTTransmitMgmtLiveRecord(const AppMeterStorageRecord_t *p_record)
 {
-    return App_NBIoTTransmitUdpInternal("[[MgmtTx]]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
+    return App_NBIoTTransmitUdpInternal("[MgmtTx]", App_DeviceConfigGetMgmtDomain(), App_DeviceConfigGetMgmtPort(), APP_FALSE, APP_FALSE, p_record, APP_TRUE, NULL, APP_TRUE);
 }
 
 AppStatus_t App_NBIoTTransmitUdp(void)
@@ -12991,11 +12991,11 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
 
     if (g_appBc95AtInitialized != APP_TRUE)
     {
-        APP_LOGW("NBIOT", "[[PowerOff]] no AT ctx -> AUTOCONNECT steering skipped");
+        APP_LOGW("NBIOT", "[PowerOff] no AT ctx -> AUTOCONNECT steering skipped");
         return;
     }
 
-    APP_LOGN("NBIOT", "[[PowerOff]] TX AT+NCONFIG? (AUTOCONNECT steering)");
+    APP_LOGN("NBIOT", "[PowerOff] TX AT+NCONFIG? (AUTOCONNECT steering)");
     status = App_Bc95AtSendCommand(APP_BC95_AT_CMD_NCONFIG_QUERY,
                                    g_appBc95NcfgQueryBuf,
                                    (uint16_t)sizeof(g_appBc95NcfgQueryBuf),
@@ -13004,7 +13004,7 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
     if ((status != APP_STATUS_OK) &&
         !((status == APP_STATUS_UART_TIMEOUT) && (rxLen > 0u)))
     {
-        APP_LOGW("NBIOT", "[[PowerOff]] NCONFIG? query failed (status=%d rxLen=%u) -> skip steering",
+        APP_LOGW("NBIOT", "[PowerOff] NCONFIG? query failed (status=%d rxLen=%u) -> skip steering",
                  (int)status, (unsigned)rxLen);
         return;
     }
@@ -13016,7 +13016,7 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
     if (App_Bc95AtNconfigTokenHasValue((const char *)g_appBc95NcfgQueryBuf,
                                        "AUTOCONNECT", "TRUE") != APP_TRUE)
     {
-        APP_LOGN("NBIOT", "[[PowerOff]] AUTOCONNECT not TRUE -> steering skipped");
+        APP_LOGN("NBIOT", "[PowerOff] AUTOCONNECT not TRUE -> steering skipped");
         return;
     }
 
@@ -13025,18 +13025,18 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
     status = App_Bc95AtSendSimpleOkCommand(APP_BC95_AT_CMD_NCONFIG_AUTOCONNECT_OFF,
                                            APP_BC95_AT_RX_TIMEOUT_MS,
                                            "AT+NCONFIG=AUTOCONNECT,FALSE",
-                                           "[[PowerOff]]");
+                                           "[PowerOff]");
     if (status == APP_STATUS_OK)
     {
         /* NVM 커밋 여유 후 전원 차단 */
         App_Bc95AtDelayWithFeed(APP_NBIOT_NVM_WRITE_GAP_MS);
         /* [NCONFIG-QUERY-SKIP] 다음 세션 부팅이 쿼리 없이 판정할 수 있게 기록 */
         App_NbiotNcfgBkpSetState(1u);
-        APP_LOGN("NBIOT", "[[PowerOff]] AUTOCONNECT steering done -> next session boot NRB skippable");
+        APP_LOGN("NBIOT", "[PowerOff] AUTOCONNECT steering done -> next session boot NRB skippable");
     }
     else
     {
-        APP_LOGW("NBIOT", "[[PowerOff]] AUTOCONNECT steering failed (status=%d) -> next boot NRB runs", (int)status);
+        APP_LOGW("NBIOT", "[PowerOff] AUTOCONNECT steering failed (status=%d) -> next boot NRB runs", (int)status);
     }
 }
 

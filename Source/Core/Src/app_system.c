@@ -765,7 +765,7 @@ static AppStatus_t App_SystemRtcConfigureAlarmInternal(const AppDateTime_t *p_du
                 {
                     dueTimeLocal.minute = now.minute + 1u;
                 }
-                APP_LOGW("RTC", "[[AlarmGuard]] %s past-due re-arm %02lu:%02lu:%02lu -> fuse +%umin (%02lu:%02lu:%02lu)",
+                APP_LOGW("RTC", "[AlarmGuard] %s past-due re-arm %02lu:%02lu:%02lu -> fuse +%umin (%02lu:%02lu:%02lu)",
                          p_label,
                          (unsigned long)p_dueTime->hour, (unsigned long)p_dueTime->minute,
                          (unsigned long)p_dueTime->second,
@@ -840,7 +840,7 @@ static AppStatus_t App_SystemRtcConfigureAlarmAForMetering(uint8_t *p_configured
         return status;
     }
 
-    status = App_SystemRtcConfigureAlarmInternal(&dueTime, RTC_ALARM_A, "[[AlarmA(meter)]]");
+    status = App_SystemRtcConfigureAlarmInternal(&dueTime, RTC_ALARM_A, "[AlarmA(meter)]");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     if (p_armedDue != NULL)
@@ -865,7 +865,7 @@ static AppStatus_t App_SystemRtcConfigureAlarmBForReporting(uint8_t *p_configure
         return status;
     }
 
-    status = App_SystemRtcConfigureAlarmInternal(&dueTime, RTC_ALARM_B, "[[AlarmB(tx)]]");
+    status = App_SystemRtcConfigureAlarmInternal(&dueTime, RTC_ALARM_B, "[AlarmB(tx)]");
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
     if (p_armedDue != NULL)
@@ -948,7 +948,7 @@ AppStatus_t App_SystemRequestShortRtcWakeup(uint32_t wakeupSeconds)
     APP_RETURN_IF_FALSE((wakeupSeconds > 0u) && (wakeupSeconds <= 0x10000u), APP_STATUS_INVALID_PARAM);
 
     g_appSystemContext.forcedRtcWakeupSeconds = wakeupSeconds;
-    APP_LOGN("RTC", "[[CollisionPolicy]] request deferred tx short wake=%lus", (unsigned long)wakeupSeconds);
+    APP_LOGN("RTC", "[CollisionPolicy] request deferred tx short wake=%lus", (unsigned long)wakeupSeconds);
     return APP_STATUS_OK;
 }
 
@@ -1077,23 +1077,23 @@ static AppStatus_t App_SystemPrintBootLogs(void)
     g_appSystemContext.logReady = APP_TRUE;
     g_appSystemContext.bootStage = APP_BOOT_STAGE_LOG_READY;
 
-    APP_LOGN("SYS", "[[Boot]] %s %s", APP_NAME_STRING, App_SystemGetVersionString());
-    APP_LOGD("CLK", "[[Clock]] SYS=%lu HCLK=%lu PCLK1=%lu PCLK2=%lu MSI=%lu",
+    APP_LOGN("SYS", "[Boot] %s %s", APP_NAME_STRING, App_SystemGetVersionString());
+    APP_LOGD("CLK", "[Clock] SYS=%lu HCLK=%lu PCLK1=%lu PCLK2=%lu MSI=%lu",
              (unsigned long)p_clockContext->sysclkHz,
              (unsigned long)p_clockContext->hclkHz,
              (unsigned long)p_clockContext->pclk1Hz,
              (unsigned long)p_clockContext->pclk2Hz,
              (unsigned long)p_clockContext->msiRange);
 
-    APP_LOGN("CLK", "[[Clock]] RTC src boot=%s now=%s LSERDY=%u CSR=0x%08lX",
+    APP_LOGN("CLK", "[Clock] RTC src boot=%s now=%s LSERDY=%u CSR=0x%08lX",
              App_ClockRtcSourceToString(p_clockContext->rtcSourceAtBoot),
              App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()),
              (unsigned int)p_clockContext->lseReady,
              (unsigned long)RCC->CSR);
-    APP_LOGN("SYS", "[[Boot]] Device UID hash=0x%08lX", (unsigned long)App_ClockGetDeviceUidHash());
+    APP_LOGN("SYS", "[Boot] Device UID hash=0x%08lX", (unsigned long)App_ClockGetDeviceUidHash());
     APP_LOGD("GPIO", "LP policy ready: SWD=%lu",
                                  (unsigned long)g_appGpioLpConfig.swdPolicy);
-    APP_LOGN("RTC", "[[Boot]] STOP wake period=%lu ms (%s)",
+    APP_LOGN("RTC", "[Boot] STOP wake period=%lu ms (%s)",
                                  (unsigned long)APP_RTC_WAKEUP_PERIOD_MS,
                                  (APP_RTC_WAKEUP_PERIOD_MS == 0) ? "Don't work stop" : "LSE" " rtc wakeup");
     APP_LOGD("DBG", "USART1 dbg %lu baud",
@@ -1177,7 +1177,7 @@ AppStatus_t App_SystemRunBootSelfTest(void)
 {
     AppStatus_t status;
 
-    APP_LOGN("SELF", "[[SelfTest]] boot selftest start");
+    APP_LOGN("SELF", "[SelfTest] boot selftest start");
 
     status = App_SelfTestInit();
     if (status != APP_STATUS_OK)
@@ -1202,11 +1202,11 @@ AppStatus_t App_SystemRunBootSelfTest(void)
 
     if (status == APP_STATUS_OK)
     {
-        APP_LOGN("SELF", "[[SelfTest]] boot selftest PASS");
+        APP_LOGN("SELF", "[SelfTest] boot selftest PASS");
         return APP_STATUS_OK;
     }
 
-    APP_LOGN("SELF", "[[SelfTest]] boot selftest FAIL");
+    APP_LOGN("SELF", "[SelfTest] boot selftest FAIL");
 
     if (APP_SELFTEST_FAIL_STOPS_BOOT == APP_TRUE)
     {
@@ -1222,7 +1222,7 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
 #if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
     AppStatus_t status;
 
-    APP_LOGN("SELF", "[[SelfTest]] wake collection start");
+    APP_LOGN("SELF", "[SelfTest] wake collection start");
 
     status = App_SelfTestInit();
     if (status != APP_STATUS_OK)
@@ -1243,12 +1243,12 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
 
     if (status == APP_STATUS_OK)
     {
-        APP_LOGN("SELF", "[[SelfTest]] wake collection PASS");
+        APP_LOGN("SELF", "[SelfTest] wake collection PASS");
 
         return APP_STATUS_OK;
     }
 
-    APP_LOGN("SELF", "[[SelfTest]] wake collection FAIL");
+    APP_LOGN("SELF", "[SelfTest] wake collection FAIL");
 
     if (APP_SELFTEST_FAIL_STOPS_BOOT == APP_TRUE)
     {
@@ -1393,7 +1393,7 @@ uint8_t App_SystemPrepareNfcStandbyForStop(void)
     /* [NFC-STDBY-LOG 2026-12-15] 종전에는 EnterStandby 실패 경로에서도 성공 문구
      * "[[Nfc]] standby entered before MCU STOP" 를 찍어, STOP 마다 로그를 보면 항상
      * 성공으로 읽혔다(오진 유발). 실제 결과를 남긴다. */
-    APP_LOGE("NFC", "[[Nfc]] standby FAILED before MCU STOP ret=%d state=%u",
+    APP_LOGE("NFC", "[Nfc] standby FAILED before MCU STOP ret=%d state=%u",
              (int)nfcRet, (unsigned int)g_nfcTagHandle.state);
 #endif
     return APP_SYSTEM_NFC_STANDBY_PREP_NONE;
@@ -1425,7 +1425,7 @@ static void App_SystemRecoverNfcAfterWake(uint8_t standbyPrepareState)
         }
         else
         {
-            APP_LOGN("NFC", "[[Nfc]] exited standby after wake");
+            APP_LOGN("NFC", "[Nfc] exited standby after wake");
         }
         return;
     }
@@ -1537,7 +1537,7 @@ static void App_SystemDebugNoStopWait(void)
     if (s_loggedOnce == APP_FALSE)
     {
         s_loggedOnce = APP_TRUE;
-        APP_LOGN("LP", "[[Dbg]] STOP disabled -> active wait (bench build, MCU stays awake)");
+        APP_LOGN("LP", "[Dbg] STOP disabled -> active wait (bench build, MCU stays awake)");
     }
 
     for (;;)
@@ -1550,7 +1550,7 @@ static void App_SystemDebugNoStopWait(void)
         }
         if (waitedMs >= APP_DEBUG_NO_STOP_WAIT_MAX_MS)
         {
-            APP_LOGW("LP", "[[Dbg]] active wait ceiling %lums -> force wake",
+            APP_LOGW("LP", "[Dbg] active wait ceiling %lums -> force wake",
                      (unsigned long)waitedMs);
             break;
         }
@@ -1560,7 +1560,7 @@ static void App_SystemDebugNoStopWait(void)
         waitedMs += APP_DEBUG_NO_STOP_WAIT_SLICE_MS;
     }
 
-    APP_LOGN("LP", "[[Dbg]] active wait done %lums rtc_isr=0x%08lX pending=0x%08lX",
+    APP_LOGN("LP", "[Dbg] active wait done %lums rtc_isr=0x%08lX pending=0x%08lX",
              (unsigned long)waitedMs,
              (unsigned long)RTC->ISR,
              (unsigned long)g_wakeup_ctx.pending_flags);
@@ -1573,7 +1573,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
     uint8_t standbyPrepareState = APP_SYSTEM_NFC_STANDBY_PREP_NONE;
     AppStatus_t adcRestoreStatus;
 	
-    APP_LOGN("LP", "[[StopEnter]] STOP mode%s rtc=%s (CSR=0x%08lX)",
+    APP_LOGN("LP", "[StopEnter] STOP mode%s rtc=%s (CSR=0x%08lX)",
              (g_appSystemContext.stopNoWakeRequested == APP_TRUE) ? " (fatal/no-wake)" : "",
              App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()),
              (unsigned long)RCC->CSR);
@@ -1734,7 +1734,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                            (unsigned long)s_appWutPlanSeconds);
 
             APP_LOGN("LP",
-                     "[[StopEnter]] next wake: meter(A)=%s %02lu/%02lu %02lu:%02lu:%02lu | tx(B)=%s %02lu/%02lu %02lu:%02lu:%02lu",
+                     "[StopEnter] next wake: meter(A)=%s %02lu/%02lu %02lu:%02lu:%02lu | tx(B)=%s %02lu/%02lu %02lu:%02lu:%02lu",
                      meterState,
                      (unsigned long)meterDue.month, (unsigned long)meterDue.day,
                      (unsigned long)meterDue.hour, (unsigned long)meterDue.minute, (unsigned long)meterDue.second,
@@ -1747,7 +1747,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
              * first=실제로 가장 먼저 깨는 주체(A/B/wut), wut=EWDT 피드 주기 WUT
              * 계획 초(off 면 알람이 tIP 안에서 커버). 실무장 초는 아래
              * [[WUT]] keepalive armed 줄이 권위값이다. */
-            APP_LOGN("LP", "[[TxBy]] txby=%s first=%s | svc=%s mgmt=%s qrep=%s | wut=%s",
+            APP_LOGN("LP", "[TxBy] txby=%s first=%s | svc=%s mgmt=%s qrep=%s | wut=%s",
                      s_appTxByName, s_appFirstWake,
                       App_SystemFormatDueStr(&svcDue, svcOk, svcBuf, (uint32_t)sizeof(svcBuf)),
                       App_SystemFormatDueStr(&mgmtDue, mgmtOk, mgmtBuf, (uint32_t)sizeof(mgmtBuf)),
@@ -1791,12 +1791,12 @@ static AppStatus_t App_SystemEnterStopMode(void)
              * 해제한 알람이 이 경로(슬립 직전 무장)에서 되살아나는 것을 막는다.
              * 검침값이 전송 불가한 상태에서 매시 wake+계량기 통신은 전류 낭비.
              * hold 만료 후 이 경로가 다시 정상 무장한다. */
-            if (App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[[AlarmA(meter)]]") != APP_STATUS_OK)
+            if (App_SystemRtcAlarmDisarm(RTC_ALARM_A, "[AlarmA(meter)]") != APP_STATUS_OK)
             {
                 APP_LOGW("LP", "AlarmA disarm on hold failed -> leave state");
             }
             alarmAConfigured = APP_FALSE;
-            APP_LOGN("LP", "[[AlarmA(meter)]] skip arm: usim hold active permanent=%u",
+            APP_LOGN("LP", "[AlarmA(meter)] skip arm: usim hold active permanent=%u",
                      (unsigned)App_FsmUsimHoldIsPermanent());
         }
         else
@@ -1823,18 +1823,18 @@ static AppStatus_t App_SystemEnterStopMode(void)
                  * 를 무장하지 않고 해제 상태로 둔다. 깨어날 이유가 없는데 주기
                  * wake 를 걸면 게이트에서 막히는 무효 wake 만 반복된다.
                  * 해제는 리셋 또는 NFC/서버 명령 경로로만 이루어진다. */
-                alarmBStatus = App_SystemRtcAlarmDisarm(RTC_ALARM_B, "[[AlarmB(tx)]]");
+                alarmBStatus = App_SystemRtcAlarmDisarm(RTC_ALARM_B, "[AlarmB(tx)]");
                 if (alarmBStatus != APP_STATUS_OK)
                 {
                     APP_LOGW("LP", "AlarmB disarm on terminated hold failed st=%ld -> leave state", (long)alarmBStatus);
                 }
                 alarmBConfigured = APP_FALSE;
-                APP_LOGN("LP", "[[AlarmB(tx)]] terminated hold -> not armed (no retry until reset, WUT 1h keeps EWDT fed)");
+                APP_LOGN("LP", "[AlarmB(tx)] terminated hold -> not armed (no retry until reset, WUT 1h keeps EWDT fed)");
             }
             else if ((App_FsmUsimHoldIsActive() != 0u) &&
                      (App_FsmUsimHoldGetNextWake(&holdDue) == APP_STATUS_OK))
             {
-                alarmBStatus = App_SystemRtcConfigureAlarmInternal(&holdDue, RTC_ALARM_B, "[[AlarmB(tx)]]");
+                alarmBStatus = App_SystemRtcConfigureAlarmInternal(&holdDue, RTC_ALARM_B, "[AlarmB(tx)]");
                 if (alarmBStatus == APP_STATUS_OK)
                 {
                     AppDateTime_t holdDeadline;
@@ -1855,7 +1855,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                     alarmBDue = holdDue;   /* 퓨즈 보정 반영된 실무장 시각 */
                     alarmBConfigured = APP_TRUE;
                     APP_LOGN("LP",
-                             "[[AlarmB(tx)]] hold arm -> %02u/%02u %02u:%02u:%02u (%s)",
+                             "[AlarmB(tx)] hold arm -> %02u/%02u %02u:%02u:%02u (%s)",
                              (unsigned int)holdDue.month, (unsigned int)holdDue.day,
                              (unsigned int)holdDue.hour, (unsigned int)holdDue.minute, (unsigned int)holdDue.second,
                              (isExpiry == APP_TRUE) ? "hold expiry -> retry attach" : "hold keepalive (EWDT feed, no attach)");
@@ -1906,7 +1906,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 (void)snprintf(wutSleepBuf, sizeof(wutSleepBuf), "+%lus",
                                (unsigned long)s_appWutPlanSeconds);
 
-                APP_LOGN("RTC", "[[SleepSchedule]] now=%02u/%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u/%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u/%02u %02u:%02u:%02u (+%s, %s) | WUT(ewdt)=%s",
+                APP_LOGN("RTC", "[SleepSchedule] now=%02u/%02u %02u:%02u:%02u | next wake AlarmA(meter)=%02u/%02u %02u:%02u:%02u (+%s, %s) | AlarmB(tx)=%02u/%02u %02u:%02u:%02u (+%s, %s) | WUT(ewdt)=%s",
                          (unsigned)now.month, (unsigned)now.day,
                          (unsigned)now.hour, (unsigned)now.minute, (unsigned)now.second,
                          (unsigned)alarmADue.month, (unsigned)alarmADue.day,
@@ -1926,7 +1926,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
          * 오독된다. 실제로는 주기 WUT 으로 깨어나므로 그 사실을 notice 로 남긴다. */
         if (App_FsmUsimHoldIsPermanent() != 0u)
         {
-            APP_LOGN("RTC", "[[SleepSchedule]] terminated hold: alarms off, next wake via WUT keepalive (~%lus, EWDT feed)",
+            APP_LOGN("RTC", "[SleepSchedule] terminated hold: alarms off, next wake via WUT keepalive (~%lus, EWDT feed)",
                      (unsigned long)((APP_RTC_WAKEUP_PERIOD_MS + 999u) / 1000u));
         }
 
@@ -1985,7 +1985,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
 
                 /* [WUT-EWDT 2026-12-14] cfg = 설정 상한, tIP = 하드웨어 한계,
                  * capped = 계산값이 상한을 넘어 잘렸다는 뜻(주기 설정이 tIP 근접). */
-                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (cfg %lus, tIP~%us, margin %lds, A=%u B=%u)%s%s",
+                APP_LOGN("RTC", "[WUT] keepalive armed -> %lus (cfg %lus, tIP~%us, margin %lds, A=%u B=%u)%s%s",
                          (unsigned long)wakeupSeconds,
                          (unsigned long)APP_WUT_EWDT_WUT_SEC,
                          (unsigned)APP_WUT_EWDT_TIP_SEC,
@@ -1997,7 +1997,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
             }
             else
             {
-                APP_LOGW("RTC", "[[WUT]] keepalive arm fail st=%ld -> alarms only", (long)status);
+                APP_LOGW("RTC", "[WUT] keepalive arm fail st=%ld -> alarms only", (long)status);
             }
         }
         else if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
@@ -2045,7 +2045,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
             if (App_FsmUsimHoldIsPermanent() != 0u)
             {
                 long marginSec = 5400L - (long)wakeupSeconds;
-                APP_LOGN("RTC", "[[WUT]] keepalive armed -> %lus (TPL5010 tIP~5400s, margin %lds)%s",
+                APP_LOGN("RTC", "[WUT] keepalive armed -> %lus (TPL5010 tIP~5400s, margin %lds)%s",
                          (unsigned long)wakeupSeconds, marginSec,
                          (marginSec <= 0L) ? " ** DANGER: tIP exceeded **" : "");
             }
@@ -2218,7 +2218,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
 
     g_appSystemContext.stopEntryCount++;
 
-    APP_LOGN("LP", "[[StopExit]] wake=%s mask=0x%x count=%lu tick=%lu",
+    APP_LOGN("LP", "[StopExit] wake=%s mask=0x%x count=%lu tick=%lu",
              App_SystemGetWakeSourceString(),
              g_appSystemContext.wakeSourceMask,
              (unsigned long)g_appSystemContext.stopEntryCount,
@@ -2436,7 +2436,7 @@ AppStatus_t App_SystemInit(void)
      * (동작에는 영향 없음 — 부저 정책상 일반 부팅음 뒤 한 번 더) */
     if (App_SystemSerialProvisioned() != APP_TRUE)
     {
-        APP_LOGW("SYS", "[[ProvWarn]] serial_no unprovisioned -> device serial carries 'F' "
+        APP_LOGW("SYS", "[ProvWarn] serial_no unprovisioned -> device serial carries 'F' "
                         "(set serial_no <6 digits>)");
         App_BuzzerProvisionWarnNotify();
     }

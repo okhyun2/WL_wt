@@ -1299,7 +1299,7 @@ static void McliProcessLine(void)
     {
         s_session = 1u;
         McliWrite("WLWT-READY\r\n");
-        APP_LOGN(MCLI_TAG, "[MCLI] magic accepted -> session");
+        APP_LOGN(MCLI_TAG, "] magic accepted -> session");
         return;
     }
 

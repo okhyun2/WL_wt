@@ -4994,12 +4994,12 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
 #ifdef SUPPORT_SELFTEST
         if (isBootResetTrack == APP_TRUE)
         {
-            APP_LOGN("FSM", "[BootTrack] board boot -> run cold-boot reset/provision track before selftest");
+            APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track before selftest");
         }
 #else
         if (isBootResetTrack == APP_TRUE)
         {
-            APP_LOGN("FSM", "[BootTrack] board boot -> run cold-boot reset/provision track");
+            APP_LOGN("FSM", "[[BootTrack]] board boot -> run cold-boot reset/provision track");
         }
 #endif
 
