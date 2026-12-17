@@ -36,7 +36,9 @@
 ENTRY(Reset_Handler)
 
 /* Highest address of the user mode stack */
-_estack = ORIGIN(RAM) + LENGTH(RAM); /* end of "RAM" Ram type memory */
+/* [FW-UPD 2026-12-17] RAM 최상단 16B(0x20004FF0~0x20004FFF)는 부트로더-앱 공유
+ *  플래그 영역(BL_REQ_ADDR=0x20004FFC)으로 남긴다. 앱 슬롯 링커와 동일 값. */
+_estack = 0x20004FF0;
 
 _Min_Heap_Size = 0x200; /* required amount of heap */
 _Min_Stack_Size = 0x400; /* required amount of stack */
