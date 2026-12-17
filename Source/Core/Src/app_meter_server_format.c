@@ -143,9 +143,11 @@ static void App_MeterServerFormatEncodeBcdBe(uint32_t value, uint8_t *p_out, uin
     int32_t index;
     uint8_t digitIndex;
 
-    for (index = 0; index < 10; index++)
+    /* [BCD-GUARD 2026-12-17] digitBytes>5 면 digitIndex(uint8) 가 랩어라운드되어 digits[] 밖을
+     *  읽는다. 아래 루프가 10자리를 모두 채우므로 0 초기화 루프는 불필요(삭제). */
+    if ((p_out == NULL) || (digitBytes == 0u) || (digitBytes > 5u))
     {
-        digits[index] = 0u;
+        return;
     }
 
     for (index = 9; index >= 0; index--)
