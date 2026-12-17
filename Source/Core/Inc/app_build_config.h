@@ -486,6 +486,12 @@ extern "C" {
 #define APP_QUALITY_REPORT_FW_FIELD_MAX             (20u)
 #define APP_QUALITY_REPORT_MODULE_FW_MAX            (11u)
 
+/* [DELAY-WFI 2026-12-17] 선택형 WFI 대기(App_DelaySleep) 사용 여부.
+ *  - 대상: app_gpio_lp.c NB-IoT 격리 1초, app_fsm.c 검침 wake 125ms/300ms 시퀀스
+ *  - APP_FALSE 로 두면 App_DelaySleep 이 HAL_Delay 로 폴백한다(코드 수정 불필요).
+ *  - 전역 HAL_Delay 오버라이드가 아니므로 영향 범위는 위 호출부로 한정된다. */
+#define APP_DELAY_WFI_ENABLE                        (APP_TRUE)
+
 #define APP_FSM_USE_WFI_IDLE                        (APP_TRUE)
 #define APP_FSM_IDLE_DELAY_MS                       (1u)
 #define APP_FSM_BOOT_RESET_HOLD_MS                  (1000u)

@@ -421,15 +421,15 @@ static AppStatus_t App_FsmMeterProbeAndStore(void)
         {
             (void)memset(meterReply, 0, sizeof(meterReply));
             App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-            HAL_Delay(125u);
+            App_DelaySleep(125u);
             HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-            HAL_Delay(125u);
+            App_DelaySleep(125u);
             HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-            HAL_Delay(125u);
+            App_DelaySleep(125u);
             HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-            HAL_Delay(125u);
+            App_DelaySleep(125u);
             HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-            HAL_Delay(300u);
+            App_DelaySleep(300u);
 
             status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
             if (status == APP_STATUS_OK)
@@ -613,15 +613,15 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
         (void)memset(meterReply, 0, sizeof(meterReply));
 
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        HAL_Delay(125u);
+        App_DelaySleep(125u);
         HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-        HAL_Delay(125u);
+        App_DelaySleep(125u);
         HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        HAL_Delay(125u);
+        App_DelaySleep(125u);
         HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
-        HAL_Delay(125u);
+        App_DelaySleep(125u);
         HAL_GPIO_WritePin(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        HAL_Delay(300u);
+        App_DelaySleep(300u);
 
         status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
         if (status != APP_STATUS_OK)

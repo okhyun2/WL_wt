@@ -234,6 +234,12 @@ void    App_BuzzerProvisionWarnNotify(void);
 void Get_BootInfo(AppBootInfo_t *pBootInfo);
 uint8_t App_SystemPrepareNfcStandbyForStop(void);
 
+/* [DELAY-WFI 2026-12-17] WFI(Sleep) 기반 대기. HAL_Delay 와 대기 시간은 같고
+ * 대기 중 전류만 줄인다. APP_DELAY_WFI_ENABLE == APP_FALSE 면 HAL_Delay 로 폴백. */
+void     App_DelaySleep(uint32_t delayMs);
+uint32_t App_DelaySleepGetWfiCount(void);
+uint32_t App_DelaySleepGetGuardHitCount(void);
+
 #ifdef __cplusplus
 }
 #endif

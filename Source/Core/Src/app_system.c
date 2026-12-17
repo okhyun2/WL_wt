@@ -2570,6 +2570,74 @@ void App_SystemProcess(void)
     g_appSystemContext.loopCounter++;
 }
 
+/* ============================================================================
+ * [DELAY-WFI 2026-12-17] 선택형 절전 대기
+ *
+ * HAL_Delay() 는 busy-wait 이라 대기 내내 RUN 전류를 소모한다.
+ * 이 헬퍼는 SysTick(1ms) 인터럽트로 WFI 를 깨워 같은 시간을 Sleep 으로 보낸다.
+ *
+ *  - 전역 HAL_Delay 오버라이드가 아니라, 이득이 큰 호출부만 골라 쓰는 헬퍼다.
+ *  - 대기 중 코어 클록이 멈추므로 SysTick 은 동작하지 않는다 -> WFI 가 대기를 깨운다.
+ *  - 대기 길이는 종전과 동일(1 tick 가산 규칙도 HAL 원본과 같다). WFI 는 SysTick 이
+ *    곧 깨우므로 호출당 오버슈트는 1ms 미만이다.
+ *  - PRIMASK=1(인터럽트 차단) 이면 SysTick 이 못 들어와 tick 이 흐르지 않는다.
+ *    종전 HAL_Delay 는 이때 영구 정지(WWDG 리셋)했으나, 여기서는 WFI 반복 상한에서
+ *    빠져나와 카운터에 기록만 남긴다(상한 도달 = tick 정지 상태라는 진단 신호).
+ *  - SLEEPDEEP 은 여기서 건드리지 않는다. HAL_PWR_EnterSTOPMode() 가 탈출 시
+ *    스스로 해제하며(stm32l0xx_hal_pwr.c), STOP 구간(tick 정지)에서는 이 헬퍼를
+ *    호출하지 않는다. 호출 순서는 app_system.c STOP 경로 주석 참조.
+ * ========================================================================== */
+static volatile uint32_t g_appSystemDelayWfiCount;   /* WFI 진입 누적(진단) */
+static volatile uint32_t g_appSystemDelayGuardHit;   /* tick 정지로 상한 탈출한 횟수 */
+
+uint32_t App_DelaySleepGetWfiCount(void)
+{
+    return g_appSystemDelayWfiCount;
+}
+
+uint32_t App_DelaySleepGetGuardHitCount(void)
+{
+    return g_appSystemDelayGuardHit;
+}
+
+void App_DelaySleep(uint32_t delayMs)
+{
+#if (APP_DELAY_WFI_ENABLE == APP_TRUE)
+    uint32_t tickstart = HAL_GetTick();
+    uint32_t wait = delayMs;
+    uint32_t guardMax;
+    uint32_t guard = 0u;
+
+    if (delayMs == 0u)
+    {
+        return;
+    }
+
+    /* HAL 원본과 동일: 최소 대기 보장을 위해 1 tick 가산 */
+    if (wait < HAL_MAX_DELAY)
+    {
+        wait += (uint32_t)uwTickFreq;
+    }
+
+    /* 정상 동작은 대기 1ms 당 WFI 1회 수준이므로 이 상한에 닿지 않는다. */
+    guardMax = (wait > (0xFFFFFFFFu / 64u)) ? 0xFFFFFFFFu : ((wait * 64u) + 1024u);
+
+    while ((HAL_GetTick() - tickstart) < wait)
+    {
+        if (guard >= guardMax)
+        {
+            g_appSystemDelayGuardHit++;
+            break;
+        }
+        guard++;
+        g_appSystemDelayWfiCount++;
+        __WFI();
+    }
+#else
+    HAL_Delay(delayMs);
+#endif
+}
+
 AppStatus_t App_SystemOnBeforeStopEnter(void)
 {
     AppStatus_t status;

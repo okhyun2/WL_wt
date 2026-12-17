@@ -1,4 +1,5 @@
 #include "app_gpio_lp.h"
+#include "app_system.h"
 
 #include <string.h>
 
@@ -465,7 +466,7 @@ static void App_GpioLpIsolateNbiotInterface(void)
     LPUART1->CR1 &= ~USART_CR1_RE; // 가짜 신호 차단
 
     App_GpioLpConfigAnalogNoPull(NBIoT_RX_GPIO_Port, NBIoT_RX_Pin | NBIoT_TX_Pin);
-    HAL_Delay(1000u);   /* 캐패시터 방전 */
+    App_DelaySleep(1000u);   /* 캐패시터 방전 (WFI 절전 대기) */
     g_appGpioLpContext.nbiotInterfaceIsolated = 1u;
 }
 
