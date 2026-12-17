@@ -107,10 +107,9 @@ NFC_Result_t NFC_LP_HandleWakeup(NFC_LP_Handle_t *hlp)
 
     filtered = ((last_wakeup_valid && (sincePrevMs < NFC_ED_DEBOUNCE_MS)) ? 1u : 0u);
 
-    /* [검증] 디바운스 판정 결과를 NOTI 1줄로 남긴다.
-     *  since 가 수 시간대(예: 3600042)로 찍히면 실경과 판정이 살아 있는 것.
-     *  0~49 로 찍히면서 filtered=1 이 계속 나오면 여전히 걸러지는 것 -> 즉시 조사. */
-    APP_LOGN("NFC", "[[NfcEd]] since=%lu filtered=%u",
+    /* [검증 완료 후 DEBUG 강등 2026-12-17] since 가 수 시간대면 실경과 판정 정상,
+     *  0~49 + filtered=1 반복이면 조사. 태깅마다 블로킹 UART 출력을 피하려 DEBUG. */
+    APP_LOGD("NFC", "[[NfcEd]] since=%lu filtered=%u",
              (unsigned long)sincePrevMs,
              (unsigned int)filtered);
 

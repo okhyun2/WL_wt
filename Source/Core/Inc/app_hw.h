@@ -52,8 +52,16 @@ extern WWDG_HandleTypeDef hwwdg;
  */
 static inline void App_HwFeedEWD(void)
 {
+    uint32_t i;
+
     HAL_GPIO_WritePin(WD_FEED_GPIO_Port, WD_FEED_Pin, GPIO_PIN_SET);
-    HAL_Delay(1); //>=100ns
+    /* [EWD-PULSE 2026-12-17] TPL5010 DONE 최소 펄스 >=100ns. HAL_Delay(1) 은 +1 tick 가산으로
+     *  실제 1~2ms 대기였다. NOP 8회 = 32MHz 에서 약 250ns, MSI 2.097MHz 에서 약 3.8us
+     *  (WritePin 호출 오버헤드 별도) -> 모든 클록 구성에서 사양 충족. */
+    for (i = 0u; i < 8u; i++)
+    {
+        __NOP();
+    }
     HAL_GPIO_WritePin(WD_FEED_GPIO_Port, WD_FEED_Pin, GPIO_PIN_RESET);
 }
 

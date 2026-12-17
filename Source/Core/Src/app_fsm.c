@@ -1732,6 +1732,20 @@ static AppStatus_t App_FsmNfcProcessWakeEvent(void)
     {
         APP_LOGI("FSM", "trace nfc exchange complete -> release to stop");
     }
+
+    /* [AUTH-FIELD-LOSS 2026-12-17] 필드가 사라졌으면(폰 이탈) 인증 세션을 즉시 폐기한다.
+     *  세션 종료마다 무조건 폐기하면 안 된다: FSM 은 1프레임 처리 후 루프를 빠져나오므로
+     *  인증 후 UCMD 는 다음 ED 세션에 도착한다. 필드 유지 중에는 5분 만료(0010)가 상한.
+     *  ED 레벨 LOW = 필드 있음 (App_FsmNfcEdLevelResample 과 동일 판정).
+     *  auth CHALLENGING 대기(멀티 wake 인증) 중에는 건드리지 않는다. */
+    if ((g_nfcAuthHandle.state == NFC_AUTH_STATE_AUTHENTICATED) &&
+        (g_nfcAuthHandle.session.active == true) &&
+        (App_HwReadNfcEvent() != GPIO_PIN_RESET))
+    {
+        (void)NFC_AUTH_InvalidateSession(&g_nfcAuthHandle);
+        APP_LOGI("FSM", "trace nfc field lost -> auth session invalidated");
+    }
+
     return APP_STATUS_OK;
 }
 
