@@ -466,7 +466,7 @@ int main(void)
     HAL_Delay(3000);
     HAL_GPIO_WritePin(Piezo_PWM_GPIO_Port, Piezo_PWM_Pin, GPIO_PIN_RESET);
 
-    APP_LOGW("MAIN", "[[LSE-STUCK]] boot confirm failed -> buzzer + mgmt LSE_FAIL flag armed");
+    APP_LOGW("MAIN", "[LSE-STUCK] boot confirm failed -> buzzer + mgmt LSE_FAIL flag armed");
   }
 
   MX_WWDG_Init();

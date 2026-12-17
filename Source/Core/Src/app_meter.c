@@ -254,7 +254,7 @@ AppStatus_t App_MeterRestampRecord(AppMeterStorageRecord_t *p_record)
         p_record->flags &= (uint8_t)(~APP_METER_STORAGE_FLAG_TIME_VALID);
     }
 
-    APP_LOGN("METER", "[[Restamp]] ts=%02u/%02u/%02u %02u:%02u:%02u timeValid=%u flags=0x%02X",
+    APP_LOGN("METER", "[Restamp] ts=%02u/%02u/%02u %02u:%02u:%02u timeValid=%u flags=0x%02X",
              (unsigned int)p_record->ts[0], (unsigned int)p_record->ts[1], (unsigned int)p_record->ts[2],
              (unsigned int)p_record->ts[3], (unsigned int)p_record->ts[4], (unsigned int)p_record->ts[5],
              (unsigned int)timeValid, (unsigned int)p_record->flags);

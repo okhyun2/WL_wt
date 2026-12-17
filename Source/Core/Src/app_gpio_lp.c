@@ -409,9 +409,9 @@ static void App_GpioLpRestoreNbiotInterface(void)
     }
 
     g_appGpioLpContext.nbiotInterfaceIsolated = 0u;
-    APP_LOGN("GPIO", "[[Power]] NB-IoT power on");
+    APP_LOGN("GPIO", "[Power] NB-IoT power on");
     /* [LOG-FMT 2026-12-17] uint8_t 를 %s 로 넘겨 주소 0/1 을 문자열로 역참조하던 UB 수정 */
-    APP_LOGN("NBIOT", "[[PowerOn]]" " done powered=%u isolated=%u",
+    APP_LOGN("NBIOT", "[PowerOn]" " done powered=%u isolated=%u",
              (unsigned int)g_appGpioLpContext.nbiotPowered,
              (unsigned int)g_appGpioLpContext.nbiotInterfaceIsolated);
 }
@@ -444,7 +444,7 @@ static void App_GpioLpIsolateNbiotInterface(void)
         return;
     }
 
-    APP_LOGN("GPIO", "[[Power]] NB-IoT power off");
+    APP_LOGN("GPIO", "[Power] NB-IoT power off");
 
     /* [NB-SLEEP-SEQ] 슬립 진입 NB-IoT GPIO 제어 순서:
      * 1) NB-PWR(EN) Low  2) L-NRST Low(모듈 잔류전압으로 인한 RX/TX 레벨
@@ -674,7 +674,7 @@ AppStatus_t App_GpioLpInit(const AppGpioLpConfig_t *p_config)
      * App_GpioLpApplyRunBaseState/OnBeforeStopEnter 는 nbiotPowered==0 이면
      * 인터페이스를 격리(EN Low + NRST Low)하므로 초기값을 1 로 둬야 한다. */
     g_appGpioLpContext.nbiotPowered = 1u;
-    APP_LOGN("GPIO", "[[Dbg]] NB-IoT power hold ON: power-off requests ignored (power cycle recovery disabled)");
+    APP_LOGN("GPIO", "[Dbg] NB-IoT power hold ON: power-off requests ignored (power cycle recovery disabled)");
 #else
     g_appGpioLpContext.nbiotPowered = 0u;
 #endif
@@ -722,7 +722,7 @@ AppStatus_t App_GpioLpSetNbiotPowered(uint8_t powered)
         if (s_alwaysOnIgnoredCount < 3u)
         {
             s_alwaysOnIgnoredCount++;
-            APP_LOGN("GPIO", "[[Dbg]] NB-IoT power off request ignored (always-on build) #%u",
+            APP_LOGN("GPIO", "[Dbg] NB-IoT power off request ignored (always-on build) #%u",
                      (unsigned)s_alwaysOnIgnoredCount);
         }
         g_appGpioLpContext.nbiotPowered = 1u;
@@ -757,7 +757,7 @@ AppStatus_t App_GpioLpOnBeforeStopEnter(void)
         return APP_STATUS_OK;
     }
 
-    APP_LOGN("GPIO", "[[Sleep]] STOP External interface pins(UART, I2C, gpios..)");
+    APP_LOGN("GPIO", "[Sleep] STOP External interface pins(UART, I2C, gpios..)");
 
     App_GpioLpEnablePortClocks();
     App_GpioLpApplyUnusedPins();
@@ -860,7 +860,7 @@ AppStatus_t App_GpioLpOnBeforeStopEnter(void)
     if (App_GpioLpCanDebugLog() == 1u)
     {
         APP_LOGN("GPIO",
-                       "[[StopEnter]] prep done nbiot=%u clk_mask=0x%08lX",
+                       "[StopEnter] prep done nbiot=%u clk_mask=0x%08lX",
                        (unsigned int)g_appGpioLpContext.nbiotPowered,
                        (unsigned long)g_appGpioLpContext.lastDisabledClockMask);
     }
@@ -899,12 +899,12 @@ AppStatus_t App_GpioLpOnAfterStopExit(void)
 
     g_appGpioLpContext.stopPrepared = 0u;
 
-    APP_LOGN("GPIO", "[[Sleep]] STOP recover external interface pins(UART, I2C, gpios..)");
+    APP_LOGN("GPIO", "[Sleep] STOP recover external interface pins(UART, I2C, gpios..)");
 
 #ifdef DEBUG
     if (App_GpioLpCanDebugLog() == 1u)
     {
-        APP_LOGN("GPIO", "[[Sleep]] STOP recover done: nbiot=%u restored_mask=0x%08lX",
+        APP_LOGN("GPIO", "[Sleep] STOP recover done: nbiot=%u restored_mask=0x%08lX",
                        (unsigned int)g_appGpioLpContext.nbiotPowered,
                        (unsigned long)g_appGpioLpContext.lastDisabledClockMask);
     }

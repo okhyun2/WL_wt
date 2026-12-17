@@ -223,7 +223,7 @@ static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEV
     (void)memcpy(s_appDevSerialLogged, serialAscii, (size_t)APP_DEVICE_SERIAL_LEN);
     s_appDevSerialLoggedValid = APP_TRUE;
 
-    APP_LOGN("FMT", "[[DevSerial]] %.20s", (const char *)serialAscii);
+    APP_LOGN("FMT", "[DevSerial] %.20s", (const char *)serialAscii);
 }
 
 /* [SERIAL-UNPROV 2026-12-02] 미주입 보드의 일련번호 6자리를 MCU UID 에서 유도한다.
@@ -359,7 +359,7 @@ static uint8_t App_MeterServerReadBatteryVoltX10(void)
     if ((s_meterServerBattLogged == APP_FALSE) || ((uint8_t)voltX10 != s_meterServerBattVoltX10))
     {
         s_meterServerBattLogged = APP_TRUE;
-        APP_LOGN("FMT", "[[BattMeas]] terminal battery=%u.%uV (prev %u.%uV, vbat=%lumV)",
+        APP_LOGN("FMT", "[BattMeas] terminal battery=%u.%uV (prev %u.%uV, vbat=%lumV)",
                  (unsigned)(voltX10 / 10u), (unsigned)(voltX10 % 10u),
                  (unsigned)(s_meterServerBattVoltX10 / 10u), (unsigned)(s_meterServerBattVoltX10 % 10u),
                  (unsigned long)vbatMv);
@@ -446,7 +446,7 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
 
     status = App_MeterStorageGetInfo(&info);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    APP_LOGN("MSTOR", "[[Stor]] saved cnt=%d(%s)", info.count, (info.count > 0)? "build":"skip");
+    APP_LOGN("MSTOR", "[Stor] saved cnt=%d(%s)", info.count, (info.count > 0)? "build":"skip");
     APP_RETURN_IF_FALSE(info.count > 0u, APP_STATUS_INVALID_PARAM);
 
     startLogicalIndex = 0u;
@@ -466,7 +466,7 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
                 break;
             }
         }
-        APP_LOGN("MSTOR", "[[Stor]] unsent cnt=%u(%s)",
+        APP_LOGN("MSTOR", "[Stor] unsent cnt=%u(%s)",
                  (unsigned int)availableRecordCount,
                  (foundUnsent == APP_TRUE) ? "build" : "skip");
         APP_RETURN_IF_FALSE(foundUnsent == APP_TRUE, APP_STATUS_INVALID_PARAM);
@@ -860,7 +860,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
             if (s_appOptionsSeededLogged == APP_FALSE)
             {
                 s_appOptionsSeededLogged = APP_TRUE;
-                APP_LOGW("OPT", "[[OptionsSeed]] no valid slot (new/size-changed) -> defaults saved (%luB)",
+                APP_LOGW("OPT", "[OptionsSeed] no valid slot (new/size-changed) -> defaults saved (%luB)",
                          (unsigned long)sizeof(AppMeterServerFormatOptions_t));
             }
             return APP_STATUS_OK;
@@ -884,7 +884,7 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
             if (s_appDevSerialRebuildLogged == APP_FALSE)
             {
                 s_appDevSerialRebuildLogged = APP_TRUE;
-                APP_LOGN("FMT", "[[DevSerial]] rebuild %.20s (eeprom %.20s)",
+                APP_LOGN("FMT", "[DevSerial] rebuild %.20s (eeprom %.20s)",
                          (const char *)freshSerial, (const char *)p_options->deviceSerial);
             }
             (void)memcpy(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN);
@@ -921,12 +921,12 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
     {
         if (App_MeterServerOptionsSave(p_options) == APP_STATUS_OK)
         {
-            APP_LOGN("FMT", "[[DevSerial]] persisted to eeprom (%.20s)",
+            APP_LOGN("FMT", "[DevSerial] persisted to eeprom (%.20s)",
                      (const char *)p_options->deviceSerial);
         }
         else
         {
-            APP_LOGW("FMT", "[[DevSerial]] persist fail -> retry on next load");
+            APP_LOGW("FMT", "[DevSerial] persist fail -> retry on next load");
         }
     }
 

@@ -140,7 +140,7 @@ uint8_t App_ClockWaitLseForeground(uint32_t timeoutMs)
         }
         if (__HAL_RCC_GET_FLAG(RCC_FLAG_LSERDY) == RESET)
         {
-            APP_LOGW("CLK", "[[FG-LSE]] not ready in %lu ms -> WUT fallback", (unsigned long)timeoutMs);
+            APP_LOGW("CLK", "[FG-LSE] not ready in %lu ms -> WUT fallback", (unsigned long)timeoutMs);
             return APP_FALSE;
         }
     }
@@ -152,12 +152,12 @@ uint8_t App_ClockWaitLseForeground(uint32_t timeoutMs)
         {
             /* [[TIMEBASE]] LSE 확정은 "발진 유효"일 뿐 "기준시각 유효"가 아니다.
              * 종전 문구 "-> RTC valid"가 두 계층을 뒤섞어 time_valid 오독을 유발했다. */
-            APP_LOGN("CLK", "[[FG-LSE]] confirmed -> RTC osc valid, timebase=%s",
+            APP_LOGN("CLK", "[FG-LSE] confirmed -> RTC osc valid, timebase=%s",
                      App_ClockTimeSrcToString((AppTimeSrc_t)g_timeSrc));
             return APP_TRUE;
         }
     }
-    APP_LOGW("CLK", "[[FG-LSE]] switch failed -> WUT fallback");
+    APP_LOGW("CLK", "[FG-LSE] switch failed -> WUT fallback");
     return APP_FALSE;
 }
 
@@ -182,7 +182,7 @@ void App_ClockConfirmLseAtBoot(void)
     }
 
     g_lseStuckFlagged = APP_TRUE;
-    APP_LOGW("CLK", "[[BOOT-LSE]] 3 attempts exhausted -> LSE stuck flagged (mgmt LSE_FAIL flag armed)");
+    APP_LOGW("CLK", "[BOOT-LSE] 3 attempts exhausted -> LSE stuck flagged (mgmt LSE_FAIL flag armed)");
 }
 
 AppStatus_t App_ClockPollLseAndSwitchIfReady(void)
@@ -442,7 +442,7 @@ void App_ClockMarkTimeSynced(void)
      * (start / soft) 매번 찍으면 로그가 반복된다. 전이 시점만 남긴다. */
     if (g_timeSrc != APP_TIME_SRC_NETWORK)
     {
-        APP_LOGN("CLK", "[[Timebase]] absolute time valid -> NETWORK (prev %s, base=%u)",
+        APP_LOGN("CLK", "[Timebase] absolute time valid -> NETWORK (prev %s, base=%u)",
                  App_ClockTimeSrcToString(g_timeSrc), (unsigned)g_timeBaseSet);
     }
 

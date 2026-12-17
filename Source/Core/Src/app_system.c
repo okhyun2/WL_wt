@@ -177,7 +177,7 @@ static void handle_rtc_alarm_wakeup(uint32_t flags)
         g_appSystemContext.rtcAlarmAWakeEventCount++;
         handled = APP_TRUE;
         APP_LOGN("LP",
-                 "[[Wake]] AlarmA count=%lu",
+                 "[Wake] AlarmA count=%lu",
                  (unsigned long)g_appSystemContext.rtcAlarmAWakeEventCount);
     }
 
@@ -186,7 +186,7 @@ static void handle_rtc_alarm_wakeup(uint32_t flags)
         g_appSystemContext.rtcAlarmBWakeEventCount++;
         handled = APP_TRUE;
         APP_LOGN("LP",
-                 "[[Wake]] AlarmB count=%lu",
+                 "[Wake] AlarmB count=%lu",
                  (unsigned long)g_appSystemContext.rtcAlarmBWakeEventCount);
     }
 
@@ -199,7 +199,7 @@ static void handle_rtc_alarm_wakeup(uint32_t flags)
 static void handle_rtc_wut_wakeup(void)
 {
     g_appSystemContext.lastRtcAlarmFlags = WAKEUP_FLAG_RTC_WUT;
-    APP_LOGN("CLK", "[[Wake]] WUT rtc source=%s",
+    APP_LOGN("CLK", "[Wake] WUT rtc source=%s",
              App_ClockRtcSourceToString(App_ClockGetActiveRtcSource()));
 
     App_SystemHandleRtcCallBack();
@@ -252,7 +252,7 @@ void wakeup_process_all_pending(void)
     g_wakeup_ctx.processed_flags = WAKEUP_FLAG_NONE;
 
     APP_LOGN("LP",
-             "[[Wake]] flags=0x%08lX(%s) rtc=0x%08lX exti=0x%08lX",
+             "[Wake] flags=0x%08lX(%s) rtc=0x%08lX exti=0x%08lX",
              (unsigned long)pending_flags,
              App_SystemBuildWakeupFlagString(pending_flags),
              (unsigned long)g_wakeup_ctx.raw_rtc_isr,
@@ -703,7 +703,7 @@ AppStatus_t App_SystemRtcAlarmDisarm(uint32_t alarmId, const char *p_label)
 
     if (HAL_RTC_DeactivateAlarm(&hrtc, alarmId) != HAL_OK)
     {
-        APP_LOGW("RTC", "[[AlarmDisarm]] %s deactivate failed", p_label);
+        APP_LOGW("RTC", "[AlarmDisarm] %s deactivate failed", p_label);
         return APP_STATUS_INIT_FAILED;
     }
 
@@ -718,7 +718,7 @@ AppStatus_t App_SystemRtcAlarmDisarm(uint32_t alarmId, const char *p_label)
         __HAL_RTC_ALARM_CLEAR_FLAG(&hrtc, RTC_FLAG_ALRBF);
     }
 
-    APP_LOGN("RTC", "[[AlarmDisarm]] %s disarmed (hold active)", p_label);
+    APP_LOGN("RTC", "[AlarmDisarm] %s disarmed (hold active)", p_label);
     return APP_STATUS_OK;
 }
 
@@ -2875,12 +2875,12 @@ static void Print_BootInfo(AppBootInfo_t *pBootInfo)
      * - OFF : 해당 빌드에는 CLI 코드가 링크되지 않음
      * notice 레벨이므로 production 로그 설정에서도 확인 가능하다. */
 #if (APP_SUPPORT_MAINT_CLI == 1)
-    APP_LOGN("BOOT", "[[BootInfo]] MAINT-CLI : ON baud=%lu window=%lums idle=%lums",
+    APP_LOGN("BOOT", "[BootInfo] MAINT-CLI : ON baud=%lu window=%lums idle=%lums",
              (unsigned long)APP_MAINT_CLI_BAUD,
              (unsigned long)APP_MAINT_CLI_WINDOW_MS,
              (unsigned long)APP_MAINT_CLI_IDLE_TIMEOUT_MS);
 #else
-    APP_LOGN("BOOT", "[[BootInfo]] MAINT-CLI : OFF (not built in)");
+    APP_LOGN("BOOT", "[BootInfo] MAINT-CLI : OFF (not built in)");
 #endif
 
     APP_LOGI("BOOT", "========================================");
