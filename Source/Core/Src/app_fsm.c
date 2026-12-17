@@ -592,6 +592,7 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     {
         uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
         AppStatus_t status;
+        uint8_t attempt;
         uint32_t elapsedSincePowerOffDoneMs;
 
         const char *p_tag;
@@ -600,6 +601,16 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
         elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
         APP_LOGN("FSM", "%s first SC1xxx meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
                  (unsigned long)elapsedSincePowerOffDoneMs);
+
+        /* [BOOT-RETRY 2026-12-17] 종전에는 1차 무응답이 곧바로 placeholder 레코드였다.
+         *  실기(12-17 10:57) 부팅 1회차가 status=13 으로 끝나 무시각 placeholder 1건이
+         *  생성됐다. placeholder 는 서버로 전송되는 레코드이므로 재시도로 회복한다.
+         *  SC1xxx 는 송신 프레임 없이 TX 토글 파형이 wake 신호이므로 회차마다 파형부터
+         *  다시 만든다. placeholder 는 모든 회차가 실패한 경우에만 생성한다. */
+        status = APP_STATUS_UART_TIMEOUT;
+        for (attempt = 1u; attempt <= APP_FSM_METER_WAKE_ATTEMPTS; attempt++)
+        {
+        (void)memset(meterReply, 0, sizeof(meterReply));
 
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
         HAL_Delay(125u);
@@ -615,9 +626,9 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
         status = App_FsmMeterReinitUart(APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS);
         if (status != APP_STATUS_OK)
         {
-            APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
-                     (long)status);
-            return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+            APP_LOGW("FSM", "%s uart reinit failed status=%ld (attempt %u/%u)", p_tag,
+                     (long)status, (unsigned int)attempt, (unsigned int)APP_FSM_METER_WAKE_ATTEMPTS);
+            break;   /* UART 재초기화 실패는 재시도로 회복되지 않는다 */
         }
 
         status = App_FsmMeterReceiveBlocking(meterReply,
@@ -626,6 +637,19 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
 
         HAL_Delay(100u);
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+
+        if (status == APP_STATUS_OK)
+        {
+            break;
+        }
+        APP_LOGW("FSM", "%s first SC1xxx meter probe attempt %u/%u failed status=%ld", p_tag,
+                 (unsigned int)attempt, (unsigned int)APP_FSM_METER_WAKE_ATTEMPTS, (long)status);
+        if (attempt < APP_FSM_METER_WAKE_ATTEMPTS)
+        {
+            HAL_Delay(APP_FSM_METER_WAKE_RETRY_DELAY_MS);
+        }
+        }
+
         if (status != APP_STATUS_OK)
         {
             APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
@@ -636,6 +660,12 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                 App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
             }
             return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        }
+
+        if (attempt > 1u)
+        {
+            APP_LOGN("FSM", "%s first SC1xxx meter probe recovered on attempt %u", p_tag,
+                     (unsigned int)attempt);
         }
 
         App_LogHexDump(APP_LOG_LEVEL_DEBUG,
@@ -657,6 +687,7 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     }
     static const uint8_t meterWakeFrame[] = {0x10, 0x5B, 0x01, 0x5C, 0x16};
     uint8_t meterReply[APP_SELFTEST_UART_RX_BUFFER_SIZE] = {0};
+    uint8_t attempt;
     AppStatus_t status;
     uint32_t elapsedSincePowerOffDoneMs;
 
@@ -667,6 +698,16 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     elapsedSincePowerOffDoneMs = App_FsmMeterApplyPostNbiotPowerOffGuard(p_tag);
     APP_LOGN("FSM", "%s first meter probe start (no storage, since NBIOT power-off done=%lu ms)", p_tag,
              (unsigned long)elapsedSincePowerOffDoneMs);
+
+    /* [BOOT-RETRY 2026-12-17] 종전에는 1차 무응답이 곧바로 placeholder 레코드였다.
+     *  실기(12-17 10:57) 부팅 1회차가 status=13 으로 끝나 무시각 placeholder 1건이
+     *  생성됐다. placeholder 도 서버로 전송되는 레코드이므로 wake 프레임을 다시 보내
+     *  회복을 시도하고, placeholder 는 모든 회차가 실패한 경우에만 만든다. */
+    status = APP_STATUS_UART_TIMEOUT;
+    for (attempt = 1u; attempt <= APP_FSM_METER_WAKE_ATTEMPTS; attempt++)
+    {
+    (void)memset(meterReply, 0, sizeof(meterReply));
+
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_SET);
     HAL_Delay(100u);
 
@@ -674,9 +715,9 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
     if (status != APP_STATUS_OK)
     {
         App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        APP_LOGW("FSM", "%s uart reinit failed status=%ld -> build placeholder live record", p_tag,
-                 (long)status);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        APP_LOGW("FSM", "%s uart reinit failed status=%ld (attempt %u/%u)", p_tag,
+                 (long)status, (unsigned int)attempt, (unsigned int)APP_FSM_METER_WAKE_ATTEMPTS);
+        break;   /* UART 재초기화 실패는 재시도로 회복되지 않는다 */
     }
 
     if (HAL_UART_Transmit(APP_UART_METER_HANDLE,
@@ -684,16 +725,30 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
                           (uint16_t)sizeof(meterWakeFrame),
                           APP_SELFTEST_UART_TIMEOUT_MS) != HAL_OK)
     {
-        App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
-        APP_LOGW("FSM", "%s uart tx failed -> build placeholder live record", p_tag);
-        return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+        status = APP_STATUS_UART_TX_FAILED;
+    }
+    else
+    {
+        status = App_FsmMeterReceiveBlocking(meterReply,
+                                            APP_SELFTEST_UART_METER_NORMAL_EXPECTED_RX_MIN_LEN,
+                                            APP_SELFTEST_UART_REPLY_METER_NORMAL_TIMEOUT_MS);
     }
 
-    status = App_FsmMeterReceiveBlocking(meterReply,
-                                         APP_SELFTEST_UART_METER_NORMAL_EXPECTED_RX_MIN_LEN,
-                                         APP_SELFTEST_UART_REPLY_METER_NORMAL_TIMEOUT_MS);
     HAL_Delay(100u);
     App_GpioLpConfigOutput(Meter_TX_GPIO_Port, Meter_TX_Pin, GPIO_PIN_RESET);
+
+    if (status == APP_STATUS_OK)
+    {
+        break;
+    }
+    APP_LOGW("FSM", "%s first meter probe attempt %u/%u failed status=%ld", p_tag,
+             (unsigned int)attempt, (unsigned int)APP_FSM_METER_WAKE_ATTEMPTS, (long)status);
+    if (attempt < APP_FSM_METER_WAKE_ATTEMPTS)
+    {
+        HAL_Delay(APP_FSM_METER_WAKE_RETRY_DELAY_MS);
+    }
+    }
+
     if (status != APP_STATUS_OK)
     {
         APP_LOGW("FSM", "%s uart rx failed/timeout status=%ld -> build placeholder live record", p_tag,
@@ -704,6 +759,12 @@ AppStatus_t App_FsmMeterProbeNoStore(const char *p_logTag,
             App_SelfTestSetDiagBit(APP_DIAG_BIT_METER_OPEN); /* 단선(HIGH 정적)만 보고 */
         }
         return App_MeterBuildPlaceholderRecord(p_liveRecord, App_FsmBootMeterSrcType(), App_FsmBootMeterType());
+    }
+
+    if (attempt > 1u)
+    {
+        APP_LOGN("FSM", "%s first meter probe recovered on attempt %u", p_tag,
+                 (unsigned int)attempt);
     }
 
     App_LogHexDump(APP_LOG_LEVEL_DEBUG,
