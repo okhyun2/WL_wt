@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "app_log.h"
+#include "app_clock.h"   /* [ED-DEBOUNCE-TICK] GetCorrectedTick */
 
 /* ============================================================
  * Init
@@ -75,23 +76,54 @@ NFC_Result_t NFC_LP_EnterStop(NFC_LP_Handle_t *hlp)
 NFC_Result_t NFC_LP_HandleWakeup(NFC_LP_Handle_t *hlp)
 {
     static uint32_t   last_wakeup_tick = 0U;
+    static bool       last_wakeup_valid = false;
     uint32_t          now;
+    uint32_t          sincePrevMs = 0U;
     uint32_t          active_start;
+    uint8_t           filtered;
     NFC_WakeupEvent_t event = NFC_WAKEUP_EVENT_UNKNOWN;
 
     if (hlp == NULL || !hlp->initialized)
         return NFC_RESULT_ERROR_NOT_INIT;
 
-    now = HAL_GetTick();
+    /* [ED-DEBOUNCE-TICK 2026-12-17] STOP 중 SysTick 이 정지하므로 HAL_GetTick() 은
+     *  awake 누적 시간만 센다. 수 시간 간격 태깅도 그 사이 awake 합이 디바운스
+     *  (NFC_ED_DEBOUNCE_MS=50ms) 미만이면 통째로 걸러졌다 -> 태그를 찍어도 무반응.
+     *  STOP 구간을 누적한 GetCorrectedTick() 으로 실경과 기준으로 판정한다.
+     *
+     *  주의: GetCorrectedTick() = HAL_GetTick() + g_tick_offset 이고, g_tick_offset 은
+     *  STOP 복귀마다 RTC 차분을 더해 쌓는 값이다(RTC 오독, 24h 초과 STOP 등에서 오차가
+     *  누적될 수 있다). 따라서 아래처럼 '두 시점의 차분'으로만 쓸 것. 절대 시각으로
+     *  쓰지 말 것(nfc_secure_auth.c 세션 타임아웃도 같은 이유로 차분만 쓴다).
+     *
+     *  첫 이벤트(부팅 직후)는 기준 시각이 없으므로 무조건 통과시킨다. 종전에는 초기값이
+     *  0 이라 부팅 후 50ms 안의 첫 태깅이 조용히 버려졌다. */
+    now = GetCorrectedTick();
+
+    if (last_wakeup_valid)
+    {
+        sincePrevMs = now - last_wakeup_tick;
+    }
+
+    filtered = ((last_wakeup_valid && (sincePrevMs < NFC_ED_DEBOUNCE_MS)) ? 1u : 0u);
+
+    /* [검증] 디바운스 판정 결과를 NOTI 1줄로 남긴다.
+     *  since 가 수 시간대(예: 3600042)로 찍히면 실경과 판정이 살아 있는 것.
+     *  0~49 로 찍히면서 filtered=1 이 계속 나오면 여전히 걸러지는 것 -> 즉시 조사. */
+    APP_LOGN("NFC", "[[NfcEd]] since=%lu filtered=%u",
+             (unsigned long)sincePrevMs,
+             (unsigned int)filtered);
+
 
     /* Debounce: ignore wakeup events within NFC_ED_DEBOUNCE_MS */
-    if ((now - last_wakeup_tick) < NFC_ED_DEBOUNCE_MS) {
+    if (filtered != 0u) {
         APP_LOGD("NFC", "Debounce filtered (%lu ms elapsed)",
-               (unsigned long)(now - last_wakeup_tick));
+               (unsigned long)sincePrevMs);
         NFC_NTP53321_ClearEDFlag(hlp->hntag);
         return NFC_RESULT_OK;
     }
     last_wakeup_tick = now;
+    last_wakeup_valid = true;
 
     hlp->stats.total_wakeups++;
 
