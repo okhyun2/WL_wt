@@ -1746,7 +1746,7 @@ static AppStatus_t App_NbiotBuildMeterPacket(const char *p_logTag,
 
     /* [STORAGE-DELETE-POLICY 2026-12-01] 저장 레코드 삭제 시점은 "전송 경로"로 결정한다.
      *  - mgmt  : 송신 성공 시점에 삭제한다. 서버 app ACK 를 받지 못해도 삭제한다
-     *            (전송 자체가 성공했으면 저장소에 남길 이유가 없고, 72슬롯이
+     *            (전송 자체가 성공했으면 저장소에 남길 이유가 없고, 168슬롯이
      *             시간당 1건씩 차서 3일이면 포화되기 때문).
      *  - service: 삭제하지 않는다. app ACK 를 받아도 삭제하지 않고 SENT 표시만 한다
      *            (mgmt 가 자기 몫을 보낼 때까지 레코드를 보존해 service 누락을 막는다).
@@ -12781,24 +12781,55 @@ static AppStatus_t App_NBIoTTransmitUdpInternal(const char *p_logTag,
                     return clearStatus;
                 }
                 buildResult.cleared = (deletedCount != 0u) ? APP_TRUE : APP_FALSE;
-                /* [DELETE-TRACE 2026-11-27] 삭제 결과를 INFO 로 올린다. 종전 DEBUG 라
+                /* [DELETE-TRACE 2026-11-27] 삭제 결과를 남긴다. 종전 DEBUG 라
                  * 현장 로그(logLevel=3)에서 삭제 성공/보류를 확인할 수 없었다.
-                 * kept_unsent>0 은 service 가 아직 못 보낸 레코드를 남긴 정상 상태이지만,
-                 * 저장소가 72슬롯 rolling 이라 계속 누적되면 오래된 unsent 가 덮어써진다. */
-                if ((buildResult.recordCount - deletedCount) != 0u)
+                 *
+                 * [MGMT-LOG-SEVERITY 2026-12-17] 종전에는 '삭제 못 한 레코드가 있다'는
+                 * 이유로 WARN 을 냈는데, 그 값(packet_kept)은 최대 24
+                 * (APP_METER_SERVER_FORMAT_MAX_RECORDS_NBIOT)로 고정된 '이번 패킷에 실렸지만
+                 * SENT 가 아니어서 남긴 수'일 뿐이고 백로그가 아니다. 실기 12.6시간 로그에서
+                 * 이 WARN 이 매 세션(189회) 반복되면서 정작 저장소 적체(168/168 롤오버,
+                 * 211건 유실)는 어떤 경고도 남기지 않았다. 그래서
+                 *   ① 삭제 0건은 INFO(정상), 실제 삭제 발생 시 NOTICE
+                 *   ② 이름을 kept_unsent -> packet_kept 로 바꿔 백로그 오해를 없애고
+                 *   ③ 적체 자체를 별도 WARN 으로 드러낸다. */
                 {
-                    APP_LOGW("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=%u)",
-                             p_logTag,
-                             (unsigned int)deletedCount,
-                             (unsigned int)App_MeterStorageCount(),
-                             (unsigned int)(buildResult.recordCount - deletedCount));
-                }
-                else
-                {
-                    APP_LOGN("NBIOT", "%s storage deleted (sent=%u, remain=%u, kept_unsent=0)",
-                             p_logTag,
-                             (unsigned int)deletedCount,
-                             (unsigned int)App_MeterStorageCount());
+                    uint8_t remainCount = App_MeterStorageCount();
+                    uint8_t packetKept = (uint8_t)(buildResult.recordCount - deletedCount);
+
+                    if (deletedCount != 0u)
+                    {
+                        APP_LOGN("NBIOT", "%s storage deleted (sent=%u, remain=%u, packet_kept=%u)",
+                                 p_logTag,
+                                 (unsigned int)deletedCount,
+                                 (unsigned int)remainCount,
+                                 (unsigned int)packetKept);
+                    }
+                    else
+                    {
+                        APP_LOGI("NBIOT", "%s storage delete skipped: no leading SENT record (sent=0, remain=%u, packet_kept=%u)",
+                                 p_logTag,
+                                 (unsigned int)remainCount,
+                                 (unsigned int)packetKept);
+                    }
+
+                    /* [STOR-BACKLOG 2026-12-17] 저장소가 가득 차면 다음 push 가 가장 오래된
+                     * 레코드를 덮어쓴다(rolling). 서비스 전송이 막힌 상태에서는 이것이 곧
+                     * 데이터 유실이므로, 롤오버가 실제로 일어나기 전에 경고한다. */
+                    if (remainCount >= (uint8_t)APP_METER_STORAGE_MAX_RECORDS)
+                    {
+                        APP_LOGW("NBIOT", "%s storage backlog full (%u/%u) -> next push overwrites oldest record",
+                                 p_logTag,
+                                 (unsigned int)remainCount,
+                                 (unsigned int)APP_METER_STORAGE_MAX_RECORDS);
+                    }
+                    else if (remainCount >= (uint8_t)((APP_METER_STORAGE_MAX_RECORDS * 3u) / 4u))
+                    {
+                        APP_LOGW("NBIOT", "%s storage backlog high (%u/%u) -> service upload lagging",
+                                 p_logTag,
+                                 (unsigned int)remainCount,
+                                 (unsigned int)APP_METER_STORAGE_MAX_RECORDS);
+                    }
                 }
 
             }

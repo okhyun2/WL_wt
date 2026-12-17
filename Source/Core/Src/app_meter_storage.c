@@ -364,14 +364,30 @@ static AppStatus_t App_MeterStorageReadPhysical(uint8_t physicalIndex, AppMeterS
             stale++;
         }
     }
-    if ((status == APP_STATUS_OK) && (stale != 0u))
+    /* [STALE-EXACT 2026-12-17] 판정을 '센티널이 하나라도 남았는가'에서
+     * '버퍼가 통째로 미충전인가'로 바꾼다. H1(읽기 미실행)은 24B 전부가
+     * 센티널이므로 stale == sizeof(*p_record) 이고, 정상 레코드에서 필드 값이
+     * 우연히 0xA5 인 경우는 stale 이 1~2 에 그친다. 실기 379건 전수 확인 결과
+     * 0xA5 는 seq 하위 바이트(offset 0)에서만 나왔고 seq 256마다 1회 꼴로
+     * 재발하므로, 종전 조건은 주기적 오탐을 만들었다(seq=165 가 그 예). */
+    if ((status == APP_STATUS_OK) && (stale == (uint32_t)sizeof(*p_record)))
     {
         offset = App_MeterStorageGetRecordOffset(physicalIndex);
-        APP_LOGW("MSTOR", "ReadPhysical stale: phys=%u off=%lu addr=0x%08lX size=%u stale=%lu",
+        APP_LOGW("MSTOR", "ReadPhysical stale: phys=%u off=%lu addr=0x%08lX size=%u stale=%lu (buffer untouched)",
                  (unsigned int)physicalIndex,
                  (unsigned long)offset,
                  (unsigned long)(DATA_EEPROM_BASE + APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES + offset),
                  (unsigned int)sizeof(*p_record),
+                 (unsigned long)stale);
+    }
+    else if ((status == APP_STATUS_OK) && (stale != 0u))
+    {
+        /* 부분 일치는 정상 레코드의 우연한 필드값이다. 동작에는 영향이 없으므로
+         * 현장 로그를 오염시키지 않도록 DEBUG 로만 남긴다. */
+        offset = App_MeterStorageGetRecordOffset(physicalIndex);
+        APP_LOGD("MSTOR", "ReadPhysical sentinel byte hit (benign): phys=%u off=%lu hits=%lu",
+                 (unsigned int)physicalIndex,
+                 (unsigned long)offset,
                  (unsigned long)stale);
     }
 
@@ -1725,7 +1741,7 @@ AppStatus_t App_SimIdentityGuardCheck(void)
         (void)memcpy(oldIccid, &config.simGuard.simIccid, oldLen);
         oldIccid[oldLen] = '\0';
     }
-    /* 2) 검침 이력 72슬롯 */
+    /* 2) 검침 이력 168슬롯 */
     if (App_MeterStorageClearAll() != APP_STATUS_OK)
     {
         APP_LOGW("SIMG", "[[SimGuard]] meter storage clear FAILED");

@@ -800,7 +800,7 @@ extern "C" {
  * 1패킷은 MAX_RECORDS_NBIOT(24건) = 128B 버퍼 한계라, 적재분이 24건을 넘으면
  * 남은 레코드가 다음 날로 이월됐다(실측 11-30 02:11 - saved cnt=25 -> 1건 이월).
  * 1일 24건 생산이므로 상시 1~3건 지연이 구조적으로 발생하고, mgmt 가 이틀
- * 실패하면 48건 -> 72슬롯 rolling 덮어쓰기로 unsent 레코드가 소실된다.
+ * 실패하면 48건 -> 168슬롯 rolling 덮어쓰기로 unsent 레코드가 소실된다.
  * 첫 패킷은 종전대로 전체(unsentOnly=FALSE), 이후 패킷은 미전송분(unsentOnly=TRUE)
  * 부터 시작해 중복을 만들지 않는다. 진행(삭제)이 없으면 즉시 중단한다. */
 #define APP_MGMT_MULTI_PACKET_ENABLE                (APP_TRUE)
