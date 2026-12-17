@@ -217,6 +217,8 @@ const char *App_SystemGetWakeSourceString(void);
 const char *App_SystemGetLowPowerModeString(void);
 AppStatus_t App_SystemRunBootSelfTest(void);
 AppStatus_t App_SystemRunWakeDataCollection(void);
+/* [MCLI-WAKE-SPLIT 2026-12-17] 부팅 트랙용 수집(창은 이 경로에서만 연다). */
+AppStatus_t App_SystemRunBootDataCollection(void);
 
 /* [BUZZER-POLICY 2026-12-03] 부저 출력은 부팅 1회와 NB-IoT 서버 전송(service/mgmt/qrep)
  *  성공 1회로 제한한다. 사용 on/off 는 EEPROM device config ioFlags bit0 을 따른다. */

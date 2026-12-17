@@ -5029,7 +5029,8 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
 #else
 #if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
             APP_LOGN("FSM", "[BootTrack] reset/provision success -> collect device data");
-            APP_RETURN_IF_FALSE(App_SystemRunWakeDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
+            /* [MCLI-WAKE-SPLIT 2026-12-17] 부팅은 전용 래퍼를 쓴다(창은 여기서만 열린다). */
+            APP_RETURN_IF_FALSE(App_SystemRunBootDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
 #endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
 #endif /* SUPPORT_SELFTEST */
 

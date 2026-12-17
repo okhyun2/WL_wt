@@ -502,7 +502,7 @@ static NFC_AUTH_Result_t auth_write_status(NFC_AUTH_Handle_t *hauth,
     NFC_Result_t ret = NFC_NTP53321_WriteBlock(hauth->hntag,
                                                 NFC_SRAM_STATUS_BLOCK,
                                                 buf);
-    APP_LOGN("NFC", "[[NFC-AUTH]] status=0x%02x written", status);
+    APP_LOGN("NFC", "[NFC-AUTH] status=0x%02x written", status);
     return (ret == NFC_RESULT_OK) ? NFC_AUTH_RESULT_OK
                                   : NFC_AUTH_RESULT_I2C_ERROR;
 }
@@ -547,7 +547,7 @@ static NFC_AUTH_Result_t auth_write_cmd(NFC_AUTH_Handle_t *hauth, uint8_t cmd)
     NFC_Result_t ret = NFC_NTP53321_WriteBlock(hauth->hntag,
                                                NFC_SRAM_CMD_BLOCK,
                                                buf);
-    APP_LOGN("FSM", "[[NFC-AUTH]] trace nfc rsp written blk=0x%04X len=%u bytes=%02X %02X %02X %02X",
+    APP_LOGN("FSM", "[NFC-AUTH] trace nfc rsp written blk=0x%04X len=%u bytes=%02X %02X %02X %02X",
              (unsigned int)NFC_SRAM_CMD_BLOCK,
              (unsigned int)1,
              (unsigned int)buf[0],
@@ -971,10 +971,10 @@ NFC_AUTH_Result_t NFC_AUTH_ProcessNFCEvent(NFC_AUTH_Handle_t *hauth,
         case NFC_AUTH_CMD_CONNECT:  return auth_handle_connect_legacy(hauth);
         case NFC_AUTH_CMD_RESPONSE: return auth_handle_response_legacy(hauth);
         case NFC_AUTH_CMD_CHALLENGE_READY:
-            APP_LOGN("NFC", "[[NFC-AUTH]] challenge-ready marker observed");
+            APP_LOGN("NFC", "[NFC-AUTH] challenge-ready marker observed");
             return NFC_AUTH_RESULT_OK;
         case NFC_AUTH_CMD_CONFIRM:
-            APP_LOGN("NFC", "[[NFC-AUTH]] confirm marker observed");
+            APP_LOGN("NFC", "[NFC-AUTH] confirm marker observed");
             return NFC_AUTH_RESULT_OK;
         default:
             APP_LOGW("NFC", "Unknown CMD 0x%02X", cmd);
@@ -1025,11 +1025,11 @@ NFC_AUTH_Result_t NFC_AUTH_ProcessCommandFrame(NFC_AUTH_Handle_t *hauth,
             return auth_handle_response_indicated(hauth, start_block, block_len);
 
         case NFC_AUTH_CMD_CHALLENGE_READY:
-            APP_LOGN("NFC", "[[NFC-AUTH]] indicated challenge-ready marker observed");
+            APP_LOGN("NFC", "[NFC-AUTH] indicated challenge-ready marker observed");
             return NFC_AUTH_RESULT_OK;
 
         case NFC_AUTH_CMD_CONFIRM:
-            APP_LOGN("NFC", "[[NFC-AUTH]] indicated confirm marker observed");
+            APP_LOGN("NFC", "[NFC-AUTH] indicated confirm marker observed");
             return NFC_AUTH_RESULT_OK;
 
         default:

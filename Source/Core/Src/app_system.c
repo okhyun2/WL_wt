@@ -1217,6 +1217,18 @@ AppStatus_t App_SystemRunBootSelfTest(void)
 }
 #endif // SUPPORT_SELFTEST
 
+/* [MCLI-WAKE-SPLIT 2026-12-17] 부팅 1회 데이터 수집 경로.
+ *
+ * 양산 빌드는 SUPPORT_SELFTEST 미정의라 부팅 트랙이 RunBootSelfTest() 대신
+ * 수집 함수를 직접 부른다. 창을 수집 함수에서 떼어낸 뒤에도 부팅에서는 창이
+ * 열리도록, 부팅 호출부만 이 래퍼를 쓴다.
+ * (SUPPORT_SELFTEST 정의 빌드는 RunBootSelfTest() 가 자체적으로 창을 연다.) */
+AppStatus_t App_SystemRunBootDataCollection(void)
+{
+    App_MaintCliServiceWindow();
+    return App_SystemRunWakeDataCollection();
+}
+
 AppStatus_t App_SystemRunWakeDataCollection(void)
 {
 #if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
@@ -1229,14 +1241,6 @@ AppStatus_t App_SystemRunWakeDataCollection(void)
     {
         return APP_STATUS_SELFTEST_INIT_FAILED;
     }
-
-    /* [MCLI-READY 2026-11-27] 유지보수 CLI 진입창을 "f/w 준비 완료" 시점에 연다.
-     * 여기까지 오면 provisioning 이 끝나 IMEI/IMSI/ICCID identity 가 캐시되어 있고
-     * ADC(batt_mv) 도 읽을 수 있으며 모뎀 RF 가 살아 있어 rsrp 도 유효하다.
-     * 종전 위치(아래 셀프테스트 성공 분기)는 ① 셀프테스트가 실패하면 창이 아예 열리지
-     * 않고 ② 창이 부저 뒤라 준비 시점보다 늦었다. 계량기 UART 는 셀프테스트 이전이라
-     * 아직 점유되지 않아 독점해도 충돌이 없다. */
-    App_MaintCliServiceWindow();
 
     App_SelfTestSetNbiotExecutedHint(APP_FALSE);
     status = App_SelfTestRunDataCollectionSequence();

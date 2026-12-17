@@ -107,6 +107,11 @@ AppStatus_t App_StorageDataEepromRead(uint32_t offset, void *p_data, uint32_t si
 AppStatus_t App_StorageDataEepromWrite(uint32_t offset, const void *p_data, uint32_t sizeBytes);
 void App_MeterStorageInfo(void);
 AppStatus_t App_MeterStorageInit(void);
+
+/* [EEPROM-WORD 2026-12-17] EEPROM program 누적 계측 (진단용). */
+uint32_t App_StorageEepromGetWordOps(void);
+uint32_t App_StorageEepromGetByteOps(void);
+uint32_t App_StorageEepromGetSkipOps(void);
 uint8_t App_MeterStorageIsInitialized(void);
 AppStatus_t App_MeterStoragePush(const AppMeterStorageRecord_t *p_record);
 AppStatus_t App_MeterStoragePeekOldest(AppMeterStorageRecord_t *p_record);

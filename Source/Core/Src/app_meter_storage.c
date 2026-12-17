@@ -409,14 +409,19 @@ static AppStatus_t App_MeterStorageWritePhysical(uint8_t physicalIndex,
 
     crcCalc = App_MeterStorageCalcRecordCrc8(p_record);
     App_MeterStorageBuildHexText((const uint8_t *)p_record, (uint32_t)sizeof(*p_record), text);
-    APP_LOGI("MSTOR", "WritePhysical: tag=%s phys=%u seq=%u fl=0x%02X crc=0x%02X calc=0x%02X hex=%s",
+    /* [EEPROM-WORD 2026-12-17] w/b/s 는 부팅 후 누적 program 계측 (w=WORD, b=BYTE, s=skip).
+     *  레코드 1건이 24B 이므로 WORD 화가 정상이면 w 가 6씩 증가하고 b 는 늘지 않는다. */
+    APP_LOGI("MSTOR", "WritePhysical: tag=%s phys=%u seq=%u fl=0x%02X crc=0x%02X calc=0x%02X hex=%s w=%lu b=%lu s=%lu",
              (p_tag != NULL) ? p_tag : "?",
              (unsigned int)physicalIndex,
              (unsigned int)p_record->seq,
              (unsigned int)p_record->flags,
              (unsigned int)p_record->crc8,
              (unsigned int)crcCalc,
-             text);
+             text,
+             (unsigned long)App_StorageEepromGetWordOps(),
+             (unsigned long)App_StorageEepromGetByteOps(),
+             (unsigned long)App_StorageEepromGetSkipOps());
 
     /* VALID 비트가 없거나 CRC8 이 맞지 않는 내용을 굳히려는 경우.
      * MarkSent 계열은 읽은 레코드를 CRC 재계산 후 되쓰므로, 이미 깨진 슬롯을
@@ -454,13 +459,30 @@ AppStatus_t App_StorageDataEepromRead(uint32_t offset, void *p_data, uint32_t si
 #endif
 }
 
+/* [EEPROM-WORD 2026-12-17] EEPROM program 누적 계측 (진단용).
+ *  - w=WORD program 횟수, b=BYTE program 횟수, s=기존 값과 같아 건너뛴 칸 수.
+ *  - Program() 반환값만 보면 "쓸 게 없어서 안 쓴 것"과 "쓰기가 사라진 것"이 구분되지 않는다.
+ *    WritePhysical 로그에 함께 실어 EEPROM 실제 갱신량을 추적한다. */
+static uint32_t s_eepromWordOps;
+static uint32_t s_eepromByteOps;
+static uint32_t s_eepromSkipOps;
+
+uint32_t App_StorageEepromGetWordOps(void)  { return s_eepromWordOps; }
+uint32_t App_StorageEepromGetByteOps(void)  { return s_eepromByteOps; }
+uint32_t App_StorageEepromGetSkipOps(void)  { return s_eepromSkipOps; }
+
 AppStatus_t App_StorageDataEepromWrite(uint32_t offset, const void *p_data, uint32_t sizeBytes)
 {
 #ifdef SUPPORT_EEPROM
     const uint8_t *p_bytes;
     uint32_t address;
     uint32_t index;
-
+    uint32_t addr;
+    uint32_t word;
+    uint32_t step;
+    uint8_t  unlocked = APP_FALSE;
+    HAL_StatusTypeDef hal;
+ 
     APP_RETURN_IF_FALSE(p_data != NULL, APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((offset + sizeBytes) >= offset, APP_STATUS_INVALID_PARAM);
     APP_RETURN_IF_FALSE((offset + sizeBytes) <= APP_STORAGE_METER_DATA_EEPROM_SIZE_BYTES, APP_STATUS_INVALID_PARAM);
@@ -468,19 +490,65 @@ AppStatus_t App_StorageDataEepromWrite(uint32_t offset, const void *p_data, uint
     p_bytes = (const uint8_t *)p_data;
     address = DATA_EEPROM_BASE + APP_STORAGE_METER_DATA_EEPROM_OFFSET_BYTES + offset;
 
-    APP_RETURN_IF_HAL_ERROR(HAL_FLASHEx_DATAEEPROM_Unlock(), APP_STATUS_INIT_FAILED);
-    for (index = 0u; index < sizeBytes; index++)
+    /* [EEPROM-WORD 2026-12-17] 바이트 단위 프로그램(1회 약 3.2ms) -> 4B 정렬 구간은 WORD 단위,
+     *  기존 값과 같으면 건너뛴다(쓰기 시간/전류/내구 절감). 정렬되지 않은 앞뒤 자투리만 BYTE.
+     *  쓸 칸이 하나도 없으면 Unlock/Lock 자체를 생략한다.
+     *  L0 data EEPROM 은 쓰기 시 자동 소거되므로 별도 erase 불필요(종전과 동일).
+     *
+     *  !! 정렬 조건((addr & 3u) == 0u)을 제거하지 말 것 !!
+     *  Cortex-M0+ 는 비정렬 32bit 접근에서 UsageFault(HardFault)를 낸다. HAL 의
+     *  IS_FLASH_DATA_ADDRESS() 는 주소 범위만 검사하고 정렬은 보지 않으므로
+     *  (stm32l0xx_hal_flash_ex.h), 이 조건이 유일한 방어선이다. */
+    index = 0u;
+    while (index < sizeBytes)
     {
-        if (HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_BYTE,
-                                           address + index,
-                                           p_bytes[index]) != HAL_OK)
+        addr = address + index;
+
+        if (((addr & 3u) == 0u) && ((sizeBytes - index) >= 4u))
+        {
+            (void)memcpy(&word, &p_bytes[index], 4u);
+            step = 4u;
+            if (*(volatile const uint32_t *)addr == word)
+            {
+                s_eepromSkipOps += 4u;
+                index += step;
+                continue;
+            }
+        }
+        else
+        {
+            word = (uint32_t)p_bytes[index];
+            step = 1u;
+            if (*(volatile const uint8_t *)addr == (uint8_t)word)
+            {
+                s_eepromSkipOps++;
+                index += step;
+                continue;
+            }
+        }
+
+        if (unlocked != APP_TRUE)
+        {
+            APP_RETURN_IF_HAL_ERROR(HAL_FLASHEx_DATAEEPROM_Unlock(), APP_STATUS_INIT_FAILED);
+            unlocked = APP_TRUE;
+        }
+
+        hal = HAL_FLASHEx_DATAEEPROM_Program((step == 4u) ? FLASH_TYPEPROGRAMDATA_WORD
+                                                          : FLASH_TYPEPROGRAMDATA_BYTE,
+                                             addr, word);
+        if (hal != HAL_OK)
         {
             (void)HAL_FLASHEx_DATAEEPROM_Lock();
             App_ErrorRecord(APP_STATUS_INIT_FAILED, __FILE__, __LINE__);
             return APP_STATUS_INIT_FAILED;
         }
+        if (step == 4u) { s_eepromWordOps++; } else { s_eepromByteOps++; }
+        index += step;
     }
-    APP_RETURN_IF_HAL_ERROR(HAL_FLASHEx_DATAEEPROM_Lock(), APP_STATUS_INIT_FAILED);
+    if (unlocked == APP_TRUE)
+    {
+        APP_RETURN_IF_HAL_ERROR(HAL_FLASHEx_DATAEEPROM_Lock(), APP_STATUS_INIT_FAILED);
+    }
     return APP_STATUS_OK;
 #else
     (void)offset;
@@ -2260,7 +2328,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
     {
         s_appNetCacheValid = APP_FALSE;
         app_net_cache_load();
-        APP_LOGN("CFG", "[[NetCfg]] svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s baud=%lu)",
+        APP_LOGN("CFG", "[NetCfg] svc=%s mode=%s (svc=%u mgmt=%u@%s qrep=%u@%s baud=%lu)",
                  (const char *)dev.serverDomain,
                  (app_net_classify_host((const char *)dev.serverDomain) == 1u) ? "ip" : "dns",
                  (unsigned)p_in->servicePort, (unsigned)p_in->mgmtPort,
@@ -2268,7 +2336,7 @@ AppStatus_t App_DeviceConfigSetNet(const AppDevCfgNet_t *p_in)
                  (unsigned)p_in->qrepPort,
                  (qlen != 0u) ? p_in->qrepDomain : APP_DEFAULT_QREP_DOMAIN,
                  (unsigned long)p_in->meterBaudOverride);
-        APP_LOGN("CFG", "[[NetCfg]] platform=%u@%s servcode=%s", (unsigned)p_in->platformPort,
+        APP_LOGN("CFG", "[NetCfg] platform=%u@%s servcode=%s", (unsigned)p_in->platformPort,
                  (plen != 0u) ? p_in->platformDomain : APP_DEFAULT_PLATFORM_DOMAIN,
                  p_in->servCode);
     }
@@ -2346,7 +2414,7 @@ AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits)
         }
         if (allZero != 0u)
         {
-            APP_LOGW("STOR", "[[DevSerialSN]] reject all-zero input \"%s\" (use 1..%u)",
+            APP_LOGW("STOR", "[DevSerialSN] reject all-zero input \"%s\" (use 1..%u)",
                      p_asciiDigits, (unsigned)APP_DEVCFG_SERIAL_LEN);
             return APP_STATUS_INVALID_PARAM;
         }
@@ -2370,7 +2438,7 @@ AppStatus_t App_DeviceConfigSetSerialFromAscii(const char *p_asciiDigits)
     }
 
     (void)memcpy(dev.app.serialNo, v, (size_t)APP_DEVCFG_SERIAL_LEN);
-    APP_LOGN("STOR", "[[DevSerialSN]] stored %.6s (input \"%s\")", (const char *)v, p_asciiDigits);
+    APP_LOGN("STOR", "[DevSerialSN] stored %.6s (input \"%s\")", (const char *)v, p_asciiDigits);
     return App_DeviceConfigSave(&dev);
 }
 
@@ -2460,7 +2528,7 @@ AppStatus_t App_DeviceConfigSetCachedRsrp(int16_t rsrpDbm, uint32_t dayKey)
 
     dev.app.rsrpDbm = enc;
     dev.app.rsrpDayKey = (uint8_t)(dayKey & 0xFFu);
-    APP_LOGN("STOR", "[[RsrpCache]] %d dBm (dayKey=0x%02X) stored",
+    APP_LOGN("STOR", "[RsrpCache] %d dBm (dayKey=0x%02X) stored",
              (int)rsrpDbm, (unsigned)(dayKey & 0xFFu));
     return App_DeviceConfigSave(&dev);
 }

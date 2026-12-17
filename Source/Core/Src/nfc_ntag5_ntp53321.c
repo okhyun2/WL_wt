@@ -176,8 +176,8 @@ NFC_Result_t NFC_NTP53321_Init(NFC_NTP53321_Handle_t *hntag, I2C_HandleTypeDef *
 NFC_Result_t NFC_NTP53321_DeInit(NFC_NTP53321_Handle_t *hntag)
 {
     if (hntag == NULL) return NFC_RESULT_ERROR_INVALID_PARAM;
-    HAL_NVIC_DisableIRQ(EXTI4_15_IRQn);
     HAL_GPIO_DeInit(NFC_ED_GPIO_Port, NFC_ED_Pin);
+    EXTI->PR = NFC_ED_Pin;   /* 잔여 pending 제거 (write-1-to-clear) */
     hntag->state = NFC_STATE_UNINITIALIZED;
     APP_LOGI("NFC", "deinit");
     return NFC_RESULT_OK;
