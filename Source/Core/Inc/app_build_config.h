@@ -145,15 +145,6 @@ extern "C" {
 #define APP_MODULE_DFOTA_MCU_RESET_DELAY_MS         (200u)
 #endif //(APP_MODULE_DFOTA_URC_ENABLE == APP_TRUE)
  
-/* flash layout (bootloader + single application) */
-/*
-#define APP_FLASH_TARGET_SIZE_BYTES                 (128u * 1024u) //128KB:128u*1024u, 192KB:192u*1024u
-#define APP_BOOTLOADER_BASE_ADDR                    (0x08000000u)
-#define APP_BOOTLOADER_SIZE_BYTES                   (8u * 1024u)
-#define APP_IMAGE_BASE_ADDR                         (0x08002000u)
-#define APP_IMAGE_NAME                              "app"
-*/
-
 /* f/w 버전 체계: "0x71.5.1" (major=0x71, minor, patch).
  * 바이너리 2바이트 필드(NFC 서울/검침 서버 포맷 firmwareVersion)는 major, minor만
  * 전송(0x71, 5) — patch는 문자열(로그/QREP)에서만 표기된다. */
@@ -310,13 +301,13 @@ extern "C" {
  * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
 #define APP_STORAGE_MODE_ENABLE   APP_FALSE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
-#define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
+#define APP_LOG_STRIP_VERBOSE                       (APP_TRUE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
 #define APP_BUILD_DEBUG_ENABLED                     (APP_TRUE)
 /* [2026-11-05] 디버깅/추적 코드 게이트 — AckDbg/EvtTrace/RxProbe/probe 카운터/트레이스 상수.
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
 #undef NBIOT_TRACE_DEBUG
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
-#define APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
+#undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
 #ifdef NBIOT_CERT_SUPPORT
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)

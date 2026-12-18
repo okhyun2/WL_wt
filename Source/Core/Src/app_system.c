@@ -2525,6 +2525,32 @@ AppStatus_t App_SystemInit(void)
     return APP_STATUS_OK;
 }
 
+/* [BOOT-RESET-FLAGS 2026-12-17] 부팅 리셋 원인 조회.
+ *  app_system.h:211 에 선언만 있고 정의가 없어, APP_BUILD_IS_PRODUCTION == APP_TRUE
+ *  (APP_STORAGE_MODE_ENABLE == APP_TRUE) 빌드가 링크 단계에서
+ *  "undefined reference to App_SystemGetBootResetFlags" 로 실패했다. (app_fsm.c:5334 호출)
+ *  Get_BootInfo() 가 RCC->CSR 을 __HAL_RCC_CLEAR_RESET_FLAGS() 직전에 g_boot_info.reset_flags
+ *  로 캐시하므로 그 값을 그대로 쓴다(선언 주석의 '클리어 전' 의미). 이 캐시는 main.c:514 의
+ *  부팅 초반 1회 호출에서 채워진다.
+ *  아직 채워지지 않은 경우(0)에만 하드웨어 레지스터를 직접 읽는다 - 그 시점은 아직 클리어 전이다.
+ *  반환값은 리셋 플래그 비트만 추린다(RCC->CSR 의 LSEON/RTCSEL/RTCCLK 등 설정 비트 제외). */
+#define APP_SYSTEM_RESET_FLAG_MASK  (RCC_CSR_LPWRRSTF | RCC_CSR_WWDGRSTF | \
+                                     RCC_CSR_IWDGRSTF  | RCC_CSR_SFTRSTF  | \
+                                     RCC_CSR_PORRSTF   | RCC_CSR_PINRSTF  | \
+                                     RCC_CSR_OBLRSTF   | RCC_CSR_FWRSTF)
+
+uint32_t App_SystemGetBootResetFlags(void)
+{
+    uint32_t flags = g_boot_info.reset_flags;
+
+    if (flags == 0u)
+    {
+        flags = RCC->CSR;
+    }
+
+    return (flags & APP_SYSTEM_RESET_FLAG_MASK);
+}
+
 AppBootResetCause_t App_SystemGetBootResetCause(void)
 {
     return g_appSystemContext.bootResetCause;
