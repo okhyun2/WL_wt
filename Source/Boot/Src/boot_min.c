@@ -9,6 +9,7 @@
  *  [ 원칙 ]
  *   - 플래시 쓰기/소거 없음. 주변장치 초기화 없음(HAL 미사용, CMSIS 레지스터만).
  *   - SystemInit(startup 이 호출) 이후 MSI 2.097MHz 기본 클럭 그대로 동작.
+ *   - 시작 시 외부 워치독(TPL5010) DONE 을 1회 피드한다. 주기 피드는 앱 담당.
  *   - 부트로더와 앱이 RAM 최상단 16B 를 공유한다:
  *        0x20004FF0 .. 0x20004FFF  (앱/부트 공통 _estack = 0x20004FF0)
  *        0x20004FFC  BL_REQ 플래그 (매직 0xB007B007 기록 시 갱신 모드)
@@ -42,6 +43,13 @@
 #define BL_REQ_ADDR           (0x20004FFCu)  /* RAM 최상단 마지막 워드 */
 #define BL_REQ_MAGIC          (0xB007B007u)
 
+/* 외부 워치독 TPL5010 DONE (앱과 동일 핀: PB5) */
+#ifndef RCC_IOPENR_GPIOBEN
+#define RCC_IOPENR_GPIOBEN    (1u << 1)
+#endif
+#define EWD_GPIO_PORT  GPIOB
+#define EWD_PIN        (5u)
+
 #define SRAM_START_ADDR       (0x20000000u)
 #define SRAM_END_ADDR         (0x20005000u)  /* 20KB */
 
@@ -73,6 +81,35 @@ static uint32_t FlashEndAddress(void)
     }
 
     return FLASH_BASE_ADDR + (kb * 1024u);
+}
+
+/* --------------------------------------------------- 외부 워치독 1회 피드 */
+/* TPL5010(REXT=150k, tIP~5400s) DONE(PB5) 은 상승 에지에서 내부 타이머를 리셋한다.
+ * 이 부트로더는 4KB 예산상 주기 피드를 하지 않는다. 시작 시 1회만 먹이고 이후는
+ * 앱이 담당한다(APP_RTC_WAKEUP_PERIOD_MS = 1h 마다 APP_FSM_STATE_WATCHDOG_FEED).
+ * 1h < tIP 90min 이므로 부트 구간 1회로 충분하다.
+ * HAL 미사용: GPIOB 클럭/MODER 를 CMSIS 레지스터로 직접 설정한다.
+ * 리셋 직후 MODER 기본값이 아날로그라, 설정하지 않으면 펄스가 나가지 않는다. */
+static void BootFeedExternalWatchdog(void)
+{
+    uint32_t i;
+
+    RCC->IOPENR |= RCC_IOPENR_GPIOBEN;
+
+    EWD_GPIO_PORT->MODER    = (EWD_GPIO_PORT->MODER    & ~(3u << (EWD_PIN * 2u)))
+                            | (1u << (EWD_PIN * 2u));          /* 01 = 출력 */
+    EWD_GPIO_PORT->OTYPER  &= ~(1u << EWD_PIN);                /* push-pull */
+    EWD_GPIO_PORT->OSPEEDR &= ~(3u << (EWD_PIN * 2u));         /* low speed */
+    EWD_GPIO_PORT->PUPDR    = (EWD_GPIO_PORT->PUPDR    & ~(3u << (EWD_PIN * 2u)))
+                            | (1u << (EWD_PIN * 2u));          /* pull-up */
+
+    /* DONE 최소 펄스 100ns. MSI 2.097MHz 에서 NOP 64회 = 약 30us (충분한 여유) */
+    EWD_GPIO_PORT->BSRR = (1u << EWD_PIN);
+    for (i = 0u; i < 64u; i++)
+    {
+        __NOP();
+    }
+    EWD_GPIO_PORT->BSRR = (1u << (EWD_PIN + 16u));
 }
 
 /* ------------------------------------------------------- ROM 부트로더 진입 */
@@ -261,6 +298,9 @@ static uint32_t BootIsAppValid(uint32_t baseAddress)
 /* --------------------------------------------------------------------- main */
 int main(void)
 {
+    /* 0) 외부 워치독 1회 피드: 이후 주기 피드는 앱이 1시간마다 수행 */
+    BootFeedExternalWatchdog();
+
     /* 1) 갱신 요청 플래그: 앱이 0x20004FFC 에 매직을 쓰고 리셋하면 ROM 으로 */
     if (*(volatile uint32_t *)BL_REQ_ADDR == BL_REQ_MAGIC)
     {
