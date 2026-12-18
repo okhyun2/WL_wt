@@ -169,7 +169,7 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry flags="VALUE_WORKSPACE_PATH" kind="sourcePath" name="Boot"/>
+						<entry excluding="Src/boot_main.c|Src/boot_info.c|Src/boot_slot.c|Src/boot_crc.c|Src/boot_udp_dl.c|Src/boot_stm32l0xx_it.c" flags="VALUE_WORKSPACE_PATH" kind="sourcePath" name="Boot"/>
 						<entry excluding="Src" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
 					</sourceEntries>
