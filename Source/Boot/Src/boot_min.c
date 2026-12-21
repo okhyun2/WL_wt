@@ -5,6 +5,7 @@
  *  [ 역할 ]  1) 0x20004FFC 갱신 요청 플래그 확인 -> ROM 부트로더(0x1FF00000) 진입
  *            2) 앱 이미지 헤더(매직/크기/CRC) 검증 -> 정상이면 앱 점프
  *            3) 검증 실패 시에도 ROM 부트로더로 진입해 재기록 가능 상태 유지
+ *            4) 부저(PA7 피에조) 알림: 정상 진입 1회 / 폴백(ROM 진입) 3회
  *
  *  [ 원칙 ]
  *   - 플래시 쓰기/소거 없음. 주변장치 초기화 없음(HAL 미사용, CMSIS 레지스터만).
@@ -54,6 +55,23 @@
 #define SRAM_END_ADDR         (0x20005000u)  /* 20KB */
 
 #define CRC_POLY_MPEG2        (0x04C11DB7u)
+
+/* 부저(피에조) PA7 - 앱과 동일 핀/극성 (main.h Piezo_PWM_Pin / GPIOA) */
+#ifndef RCC_IOPENR_GPIOAEN
+#define RCC_IOPENR_GPIOAEN    (1u << 0)
+#endif
+#define PIEZO_PORT            GPIOA
+#define PIEZO_PIN             (7u)
+
+/* 부팅 알림음 정책.
+ * BOOT_BEEP_ON_ENTRY = 1 이면 정상 부팅에도 1회 짧게 울린다(앱 부팅음과 구분되는 짧은
+ * '삑' 1회). 0 이면 폴백(ROM 진입)에서만 울린다. */
+#define BOOT_BEEP_ON_ENTRY    (1u)
+#define BOOT_BEEP_ON_MS       (40u)
+#define BOOT_BEEP_OFF_MS      (0u)
+#define BOOT_FAIL_BEEP_CNT    (3u)
+#define BOOT_FAIL_BEEP_ON_MS  (120u)
+#define BOOT_FAIL_BEEP_OFF_MS (80u)
 
 typedef struct
 {
@@ -110,6 +128,60 @@ static void BootFeedExternalWatchdog(void)
         __NOP();
     }
     EWD_GPIO_PORT->BSRR = (1u << (EWD_PIN + 16u));
+}
+
+/* --------------------------------------------------------- ms 지연 / 부저 */
+/* 리셋 직후 HCLK = MSI 2.097MHz(SysTick CLKSOURCE=1 이면 HCLK). HAL 미사용이므로
+ * SysTick 을 1ms 주기로 돌려 COUNTFLAG 를 폴링한다. 인터럽트는 쓰지 않는다
+ * (1ms 마다 LOAD 2096 카운트, 24bit 이므로 문제 없다).
+ * 이 함수가 끝나면 SysTick 은 꺼 둔다 - 앱이 자기 SysTick 을 다시 설정한다. */
+static void BootDelayMs(uint32_t ms)
+{
+    SysTick->CTRL = 0u;
+    SysTick->LOAD = 2097u - 1u;                 /* 2.097MHz / 1000 */
+    SysTick->VAL  = 0u;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+
+    while (ms != 0u)
+    {
+        while ((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk) == 0u)
+        {
+        }
+        ms--;
+    }
+
+    SysTick->CTRL = 0u;
+}
+
+/* 앱의 App_BuzzerBeep 과 같은 구동 방식(능동 부저): high = 울림.
+ * 부트로더에는 EEPROM 설정을 읽을 수단이 없으므로 부저 on/off 는 컴파일 상수다.
+ * 종료 시 ODR 을 low 로 두어 앱 초기화 전까지 조용하다. */
+static void BootBeepPiezo(uint8_t count, uint32_t onMs, uint32_t offMs)
+{
+    if (count == 0u)
+    {
+        return;
+    }
+
+    RCC->IOPENR |= RCC_IOPENR_GPIOAEN;
+
+    PIEZO_PORT->MODER   = (PIEZO_PORT->MODER   & ~(3u << (PIEZO_PIN * 2u)))
+                        | (1u << (PIEZO_PIN * 2u));           /* 01 = 출력 */
+    PIEZO_PORT->OTYPER &= ~(1u << PIEZO_PIN);                 /* push-pull */
+    PIEZO_PORT->OSPEEDR &= ~(3u << (PIEZO_PIN * 2u));         /* low speed */
+    PIEZO_PORT->PUPDR  &= ~(3u << (PIEZO_PIN * 2u));          /* no pull */
+
+    while (count != 0u)
+    {
+        PIEZO_PORT->BSRR = (1u << PIEZO_PIN);
+        BootDelayMs(onMs);
+        PIEZO_PORT->BSRR = (1u << (PIEZO_PIN + 16u));
+        if (offMs != 0u)
+        {
+            BootDelayMs(offMs);
+        }
+        count--;
+    }
 }
 
 /* ------------------------------------------------------- ROM 부트로더 진입 */
@@ -301,20 +373,28 @@ int main(void)
     /* 0) 외부 워치독 1회 피드: 이후 주기 피드는 앱이 1시간마다 수행 */
     BootFeedExternalWatchdog();
 
-    /* 1) 갱신 요청 플래그: 앱이 0x20004FFC 에 매직을 쓰고 리셋하면 ROM 으로 */
+    /* 1) 갱신 요청 플래그: 앱이 0x20004FFC 에 매직을 쓰고 리셋하면 ROM 으로
+     *    (앱이 없으므로 부트로더가 폴백음을 낸다) */
     if (*(volatile uint32_t *)BL_REQ_ADDR == BL_REQ_MAGIC)
     {
         *(volatile uint32_t *)BL_REQ_ADDR = 0x00000000u;   /* 1회성 소비 */
+        BootBeepPiezo(BOOT_FAIL_BEEP_CNT, BOOT_FAIL_BEEP_ON_MS, BOOT_FAIL_BEEP_OFF_MS);
         BootEnterRomBootloader();
     }
 
     /* 2) 앱 검증 실패 시에도 ROM 으로: 재기록 가능한 상태를 유지한다 */
     if (BootIsAppValid(APP_BASE) == 0u)
     {
+        BootBeepPiezo(BOOT_FAIL_BEEP_CNT, BOOT_FAIL_BEEP_ON_MS, BOOT_FAIL_BEEP_OFF_MS);
         BootEnterRomBootloader();
     }
 
-    /* 3) 정상: 앱으로 점프 */
+#if (BOOT_BEEP_ON_ENTRY != 0u)
+    /* 3) 정상 진입 알림: 앱 부팅음(80ms x2)과 구분되는 짧은 1회 */
+    BootBeepPiezo(1u, BOOT_BEEP_ON_MS, BOOT_BEEP_OFF_MS);
+#endif
+
+    /* 4) 정상: 앱으로 점프 */
     BootJumpToApp(APP_BASE);
 }
 
