@@ -141,6 +141,47 @@ SESSION_IDLE_LIMIT = 120.0   # 펌웨어 APP_MAINT_CLI_EARLY_SESSION_IDLE_MS
 # 통신 규격 (펌웨어와 합의된 값)
 # ──────────────────────────────────────────────────────────────
 CLI_BAUD = 115200           # 앱 유지보수 모드 (8N1 고정)
+# [BOOT-SPLIT 2026-12-18] 부트로더/앱 플래시 분할 주소.
+#   부트로더 4KB @ 0x08000000 (boot_min), 앱 @ 0x08001000 (Linker/APP_SLOT_*.ld).
+#   앱 전용 hex 를 0x08000000 에 쓰면 부트로더를 덮어쓴다. 반드시 구간을 확인한다.
+BOOT_BASE_ADDR = "0x08000000"
+APP_BASE_ADDR  = "0x08001000"
+BOOT_REGION_END = 0x08001000
+
+
+def hex_covers_bootloader(path: str) -> bool:
+    """Intel HEX 가 부트로더 영역(0x08000000~0x08000FFF)에 데이터를 담고 있는지.
+
+    [BOOT-SPLIT] `-e all` 은 풀칩 소거라 4KB 부트로더도 지운다. 따라서 erase all 을
+    쓰려면 같은 hex 가 부트로더를 다시 써야 한다(make_combined.py 산출물).
+    앱 전용 hex 로 erase all 을 하면 장치가 부트로더 없이 남아 SWD 로만 복구된다.
+    """
+    base = 0
+    try:
+        with open(path, "r", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line.startswith(":") or len(line) < 11:
+                    continue
+                try:
+                    n = int(line[1:3], 16)
+                    addr = int(line[3:7], 16)
+                    typ = int(line[7:9], 16)
+                except ValueError:
+                    continue
+                if typ == 0x04:
+                    base = int(line[9:13], 16) << 16
+                elif typ == 0x02:
+                    base = int(line[9:13], 16) << 4
+                elif typ == 0x00 and n:
+                    start = base + addr
+                    if start < BOOT_REGION_END and (start + n) > 0x08000000:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
 BOOT_BAUD = 115200          # ROM 부트로더 (8E1, auto-baud)
 MAGIC = b"WLWT"             # 계량기 프레임(0x68 0x0F ...)과 구분되는 매직
 MAGIC_FRAME = MAGIC + b"\x01\x00\r\n"
@@ -1144,19 +1185,36 @@ class ProgrammerCli:
         d = os.path.dirname(self.path) if self.path else None
         return {"cwd": d} if d and os.path.isdir(d) else {}
 
-    def build_args(self, port: str, filename: str, addr: str = "0x08000000") -> List[str]:
-        return [
+    def build_args(self, port: str, filename: str,
+                   addr: str = None, erase_all: bool = True) -> List[str]:
+        """STM32_Programmer_CLI 인자 목록.
+
+        [BOOT-SPLIT 2026-12-18] 종전 기본값은 addr=0x08000000 + `-e all` 이었다.
+        부트로더가 4KB 로 앞에 상주하는 구조에서는 이 조합이 부트로더를 지우고
+        그 자리에 앱을 쓴다. 이제 주소를 hex 내용으로 판정하고, 부트로더를 포함하지
+        않는 hex 에 erase_all 을 요구하면 예외로 막는다.
+        """
+        if addr is None:
+            addr = BOOT_BASE_ADDR if hex_covers_bootloader(filename) else APP_BASE_ADDR
+
+        if erase_all and not hex_covers_bootloader(filename):
+            raise ValueError(
+                "이 hex 는 부트로더(0x08000000~0x08000FFF)를 포함하지 않습니다.\n"
+                "-e all 은 풀칩 소거라 부트로더가 사라지고 SWD 로만 복구됩니다.\n"
+                "부트로더까지 포함한 *_combined.hex 를 쓰거나, "
+                "이미 소거된 앱 영역에만 기록하십시오.")
+
+        args = [
             self.path or "STM32_Programmer_CLI",
             # [PARITY-WARN 2026-11-30] "parity=even" 을 넣으면 CLI 가
             # "Warning: Wrong connect parameter: parity=even" 를 출력한다.
             # ST UART 부트로더 기본값이 이미 even 이므로 인자를 빼서 경고를 없앤다.
             "-c", f"port={port}", f"br={BOOT_BAUD}",
-            "-e", "all",
-            "-w", filename, addr,
-            "-v",
-            "-rst",
-            "-q",
         ]
+        if erase_all:
+            args += ["-e", "all"]
+        args += ["-w", filename, addr, "-v", "-rst", "-q"]
+        return args
 
     @staticmethod
     def parse_info(log: str) -> dict:
@@ -2092,8 +2150,9 @@ class FieldToolApp(tk.Tk):
             "1. 6단계에 들어오면 업데이트 모드 전환을 확인한 뒤, 장치를 부트로더로 넘기고 칩/RDP 를 표시합니다.",
             "2. [STM32CubeProgrammer 열기] 로 GUI 실행 → UART 선택 → "
             "Port: COM4 / Baudrate: 115200 / Parity: Even / Data: 8 / Stop: 1",
-            "3. 필요하면 [Full chip erase] → [Open file] 로 .hex 선택 → "
-            "[Download] → [Verify]",
+            "3. [Open file] 로 부트로더까지 포함한 *_combined.hex 를 선택 → "
+            "[Full chip erase] → [Download] → [Verify].  "
+            "앱 전용 hex(app128/app192)를 0x08000000 에 쓰면 4KB 부트로더가 지워집니다.",
             "4. 전원을 재인가하거나 자석으로 리셋한 뒤, 2단계에서 다시 진입하고 "
             "3단계에서 fw_ver 를 확인합니다.",
         )
@@ -2108,9 +2167,11 @@ class FieldToolApp(tk.Tk):
                                font=("Consolas", 8), relief="flat", wrap="word",
                                insertbackground="#d7e3f5")
         self.txt_cmd.pack(fill="x", padx=14, pady=(0, 12))
+        # [BOOT-SPLIT 2026-12-18] 부트로더를 포함한 결합 hex 를 쓴다.
+        # 앱 전용 hex 를 0x08000000 에 쓰면 부트로더가 사라진다.
         self.txt_cmd.insert("1.0",
                             r'"<CubeProgrammer>\bin\STM32_Programmer_CLI.exe" -c port=COM4 br=115200 '
-                            "-w firmware.hex 0x08000000 -v -rst")
+                            "-e all -w bootapp192_combined.hex 0x08000000 -v -rst")
 
         # [CLI-ASYNC 2026-12-15] 부팅 중에는 탐색/실행하지 않는다(6단계 진입 시 확인).
         self.lbl_cli.configure(text="6단계 진입 시 STM32CubeProgrammer 를 확인합니다.",
