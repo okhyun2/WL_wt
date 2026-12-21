@@ -21,7 +21,7 @@
 #include "app_build_config.h"
 #include "app_maint_cli.h"
 #ifdef SUPPORT_BOOTLOADER_UPDATE
-#include "boot_info.h"
+#include "app_image_header.h"
 #endif // SUPPORT_BOOTLOADER_UPDATE
 
 /* Private includes ----------------------------------------------------------*/
