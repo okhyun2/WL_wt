@@ -79,6 +79,10 @@
 #define APP_BC95_AT_CMD_NCONFIG_CELL_RESELECTION_ON "AT+NCONFIG=CELL_RESELECTION,TRUE\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_1        "AT+QREGSWT=1\r\n"
 #define APP_BC95_AT_CMD_QREGSWT_SET_2        "AT+QREGSWT=2\r\n"
+/* [QREGSWT-OPT 2026-12-22] 0234 가 쓰는 쿼리 매크로. SET_1/SET_2 만 있고 QUERY 가
+ *  없었다(종전 사용처는 PlatformPreflight 의 Debug 주석 블록 안이라 컴파일되지 않음).
+ *  지원 확인용 쿼리를 실제로 보내려면 정의가 필요하다. */
+#define APP_BC95_AT_CMD_QREGSWT_QUERY        "AT+QREGSWT?\r\n"
 /* [FOTA-TWOSTAGE 2026-12-14] 2단 구조로 개편.
  *  매뉴얼 5.8절: <type> 0=automatic(모듈이 스스로 DL+업그레이드+리부트),
  *                1=controlled(MCU 가 2/3/4/5 로 지시할 때만 동작 = 실질 차단).
@@ -313,6 +317,9 @@ static uint8_t g_appBc95SilenceAbortEnable  = APP_FALSE;
 static uint8_t g_appBc95TotalSilenceDetected = APP_FALSE;
 /* AT+NCONFIG? 응답은 256B를 초과(실측 len=255+TRUNC)하므로 전용 대형 버퍼 사용 */
 static uint8_t g_appBc95NcfgQueryBuf[1024];
+/* [QREGSWT-OPT 2026-12-22] 이 세션에서 QREGSWT 지원 여부를 1회만 확인한다. */
+static uint8_t s_bc95QregswtUnsupported = APP_FALSE;
+static uint8_t s_bc95QregswtProbed      = APP_FALSE;
 
 /* [NRB 최적화 1단계] 마지막 NCONFIG 동기화에서 실제 수행한 NVM set 횟수
  * (0=이미 원하는 값 -> 부팅 NRB 생략 근거). 쿼리 실패 시 conservative set 2회. */
@@ -7072,7 +7079,9 @@ typedef enum
     APP_BC95_SEQ_STEP_BESTEFFORT_QUERY,
     APP_BC95_SEQ_STEP_REBOOT,
     /* AUTOCONNECT=TRUE idempotent set (프로비저닝 원래 위치 유지) */
-    APP_BC95_SEQ_STEP_NCONFIG_AUTOCONNECT_ON_IDEM
+    APP_BC95_SEQ_STEP_NCONFIG_AUTOCONNECT_ON_IDEM,
+    /* [QREGSWT-OPT 2026-12-22] 지원 확인 후 set, 미지원이면 건너뛴다 */
+    APP_BC95_SEQ_STEP_QREGSWT_SET_OPTIONAL
 } AppBc95SeqStepType_t;
 
 typedef struct
@@ -7082,6 +7091,145 @@ typedef struct
     uint32_t             rxTimeoutMs;
     const char          *p_cmdLabel;
 } AppBc95SeqStep_t;
+
+/* [SEQ-LOG 2026-12-22] 시퀀스 스텝 실패를 "스텝 번호 + 라벨 + 상태 + 마지막 응답" 으로 남긴다.
+ *  실측(12-22 09:36:51): 프로비저닝이 status=32(FATAL) 로 끝났는데, 로그에는 어느 AT 명령이
+ *  실패했는지 남지 않아 응답 시각(+CME ERROR: 4)과 코드 순서를 맞춰 추정해야 했다.
+ *  모뎀 로그(teraterm1)도 명령 echo 를 남기지 않으므로 FW 로그가 유일한 단서다.
+ *  응답 원문은 CR/LF 를 공백으로 눌러 한 줄로 담고, 비인쇄 문자는 버린다. */
+/* [CME-SCAN 2026-12-22] 마지막 AT 응답에서 "+CME ERROR: n" 의 n 을 꺼낸다. 없으면 -1. */
+static int32_t App_Bc95AtRxCmeCode(void)
+{
+    const char *p_hit = strstr((const char *)g_appBc95AtRxBuf, "CME ERROR:");
+    int32_t value = -1;
+
+    if (p_hit == NULL)
+    {
+        return -1;
+    }
+    p_hit += 10;                     /* strlen("CME ERROR:") */
+    while ((*p_hit == ' ') || (*p_hit == '\t'))
+    {
+        p_hit++;
+    }
+    if ((*p_hit < '0') || (*p_hit > '9'))
+    {
+        return -1;
+    }
+    value = 0;
+    while ((*p_hit >= '0') && (*p_hit <= '9'))
+    {
+        value = (value * 10) + (int32_t)(*p_hit - '0');
+        p_hit++;
+        if (value > 99999)
+        {
+            break;
+        }
+    }
+    return value;
+}
+
+/* [QREGSWT-OPT 2026-12-22] AT+QREGSWT=1 을 "선택 항목" 으로 다룬다.
+ *  실측(12-22 09:36:51, 신규 개통 유심): 프로비저닝 시퀀스 1번 스텝 AT+QREGSWT=1 이
+ *  +CME ERROR: 4(operation not supported) 로 거부됐고 REQUIRED_OK 였으므로 즉시
+ *  APP_STATUS_FATAL(32) 로 반환 -> provisioning/NRB/finalize 전부 미실행 ->
+ *  부트트랙 실패 -> 매 wake 마다 반복(전송 0건).
+ *  QREGSWT 는 등록 방식 선택 옵션이고, 미지원이어도 모뎀 기본값으로 attach 는 가능하다.
+ *  그래서 ① AT+QREGSWT? 로 지원 여부를 먼저 확인하고 ② 미지원이면 set 을 보내지 않으며
+ *  ③ set 이 CME 4 로 거부되면 경고 후 계속 진행한다.
+ *  단, USIM 계열 CME(유심 없음/잠김 등)는 실제 고장이므로 실패를 유지한다. */
+static AppStatus_t App_Bc95AtQregswtSetOptional(const char *p_logPrefix)
+{
+    AppStatus_t status;
+    int32_t cme;
+
+    if (s_bc95QregswtUnsupported == APP_TRUE)
+    {
+        APP_LOGN("NBIOT", "%s AT+QREGSWT=1 skip (unsupported, known this session)", p_logPrefix);
+        return APP_STATUS_OK;
+    }
+
+    if (s_bc95QregswtProbed != APP_TRUE)
+    {
+        s_bc95QregswtProbed = APP_TRUE;
+        status = App_Bc95AtSendSimpleOkCommand(APP_BC95_AT_CMD_QREGSWT_QUERY,
+                                               APP_BC95_AT_RX_TIMEOUT_MS,
+                                               "AT+QREGSWT?",
+                                               p_logPrefix);
+        if (status != APP_STATUS_OK)
+        {
+            cme = App_Bc95AtRxCmeCode();
+            s_bc95QregswtUnsupported = APP_TRUE;
+            APP_LOGW("NBIOT", "%s AT+QREGSWT? unsupported (cme=%ld, status=%d) -> skip set, keep modem default",
+                     p_logPrefix, (long)cme, (int)status);
+            return APP_STATUS_OK;
+        }
+        APP_LOGN("NBIOT", "%s AT+QREGSWT? supported -> set", p_logPrefix);
+    }
+
+    status = App_Bc95AtSendSimpleOkCommand(APP_BC95_AT_CMD_QREGSWT_SET_1,
+                                           APP_BC95_AT_RX_TIMEOUT_MS,
+                                           "AT+QREGSWT=1",
+                                           p_logPrefix);
+    if (status == APP_STATUS_OK)
+    {
+        return APP_STATUS_OK;
+    }
+
+    cme = App_Bc95AtRxCmeCode();
+    if (cme == 4)
+    {
+        s_bc95QregswtUnsupported = APP_TRUE;
+        APP_LOGW("NBIOT", "%s AT+QREGSWT=1 rejected cme=4 (unsupported) -> optional, continue",
+                 p_logPrefix);
+        return APP_STATUS_OK;
+    }
+    if (App_Bc95AtIsUsimFatalCme(cme) == APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "%s AT+QREGSWT=1 USIM fatal cme=%ld -> fail track",
+                 p_logPrefix, (long)cme);
+        return status;
+    }
+    APP_LOGW("NBIOT", "%s AT+QREGSWT=1 failed cme=%ld status=%d -> optional, continue",
+             p_logPrefix, (long)cme, (int)status);
+    return APP_STATUS_OK;
+}
+
+static void App_Bc95AtLogSeqFail(const char *p_logPrefix,
+                                 uint32_t index,
+                                 uint32_t stepCount,
+                                 const char *p_cmdLabel,
+                                 AppStatus_t status)
+{
+    char line[128];
+    uint16_t n = 0u;
+    uint16_t i = 0u;
+    char ch;
+    const char *p_label = (p_cmdLabel != NULL) ? p_cmdLabel : "?";
+
+    while ((i < 256u) && (n < (uint16_t)(sizeof(line) - 1u)))
+    {
+        ch = (char)g_appBc95AtRxBuf[i];
+        if (ch == '\0')
+        {
+            break;
+        }
+        i++;
+        if ((ch == '\r') || (ch == '\n'))
+        {
+            line[n++] = ' ';
+        }
+        else if ((ch >= 0x20) && (ch < 0x7F))
+        {
+            line[n++] = ch;
+        }
+    }
+    line[n] = '\0';
+
+    APP_LOGW("NBIOT", "%s [[Seq]] step %u/%u %s FAIL status=%d rx=\"%s\"",
+             p_logPrefix, (unsigned)(index + 1u), (unsigned)stepCount,
+             p_label, (int)status, line);
+}
 
 static AppStatus_t App_Bc95AtRunSequence(const AppBc95SeqStep_t *p_steps,
                                          uint32_t stepCount,
@@ -7104,7 +7252,11 @@ static AppStatus_t App_Bc95AtRunSequence(const AppBc95SeqStep_t *p_steps,
                                                        p_step->rxTimeoutMs,
                                                        p_step->p_cmdLabel,
                                                        p_logPrefix);
-                APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+                if (status != APP_STATUS_OK)
+                {
+                    App_Bc95AtLogSeqFail(p_logPrefix, index, stepCount, p_step->p_cmdLabel, status);
+                    return status;
+                }
                 break;
 
             case APP_BC95_SEQ_STEP_BESTEFFORT_OK:
@@ -7123,12 +7275,29 @@ static AppStatus_t App_Bc95AtRunSequence(const AppBc95SeqStep_t *p_steps,
 
             case APP_BC95_SEQ_STEP_REBOOT:
                 status = App_Bc95AtSendRebootBestEffort();
-                APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+                if (status != APP_STATUS_OK)
+                {
+                    App_Bc95AtLogSeqFail(p_logPrefix, index, stepCount, p_step->p_cmdLabel, status);
+                    return status;
+                }
                 break;
 
             case APP_BC95_SEQ_STEP_NCONFIG_AUTOCONNECT_ON_IDEM:
                 status = App_Bc95AtNconfigSetTrueIfNeeded();
-                APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+                if (status != APP_STATUS_OK)
+                {
+                    App_Bc95AtLogSeqFail(p_logPrefix, index, stepCount, p_step->p_cmdLabel, status);
+                    return status;
+                }
+                break;
+
+            case APP_BC95_SEQ_STEP_QREGSWT_SET_OPTIONAL:
+                status = App_Bc95AtQregswtSetOptional(p_logPrefix);
+                if (status != APP_STATUS_OK)
+                {
+                    App_Bc95AtLogSeqFail(p_logPrefix, index, stepCount, p_step->p_cmdLabel, status);
+                    return status;
+                }
                 break;
 
             default:
@@ -7876,7 +8045,7 @@ static AppStatus_t App_NbiotRunBoardProvisioningSequence(void)
     AppStatus_t status;
     static const AppBc95SeqStep_t kProvisionSeq[] =
     {
-        { APP_BC95_SEQ_STEP_REQUIRED_OK,      APP_BC95_AT_CMD_QREGSWT_SET_1,     APP_BC95_AT_RX_TIMEOUT_MS, "AT+QREGSWT=1" },
+        { APP_BC95_SEQ_STEP_QREGSWT_SET_OPTIONAL, NULL,                          APP_BC95_AT_RX_TIMEOUT_MS, "AT+QREGSWT=1" },
         { APP_BC95_SEQ_STEP_NCONFIG_AUTOCONNECT_ON_IDEM, NULL,                   APP_BC95_AT_RX_TIMEOUT_MS, "AT+NCONFIG=AUTOCONNECT,TRUE (idem)" },
         { APP_BC95_SEQ_STEP_BESTEFFORT_QUERY, APP_BC95_AT_CMD_QLWSERVERIP_QUERY, APP_BC95_AT_RX_TIMEOUT_MS, "AT+QLWSERVERIP?" },
         { APP_BC95_SEQ_STEP_REBOOT,           NULL,                              0u,                        "AT+NRB" }

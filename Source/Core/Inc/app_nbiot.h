@@ -24,7 +24,10 @@ extern "C" {
  *  경로가 APP_BC95_AT_RX_BUF_SIZE 로 제한해 255에서 잘리고 있었다. 이 상수를 올려 잘림을 없앤다.
  *  ※ 이 값은 g_appBc95AtRxBuf 전역과 RX 클램프(SIZE-1)에 함께 쓰이므로, 다른 쿼리
  *    (NUESTATS 등 255 초과 응답)도 같이 회복된다. RAM +256B. */
-#define APP_BC95_AT_RX_BUF_SIZE              (1024u)
+/* [RX-CAP-1536 2026-12-22] NCONFIG? 응답이 1001B(cap 1023) 로 실측되어 여유가 22B 뿐이었다.
+ *  U+ 망이 항목 1개만 추가해도 잘려 AUTOCONNECT 파싱 실패 -> set -> FATAL 이 된다(11-26 전례).
+ *  스냅샷(512)과 달리 이 버퍼는 전역 1개(BSS)이므로 RAM +512B 만 늘고 스택은 그대로다. */
+#define APP_BC95_AT_RX_BUF_SIZE              (1536u)
 /* [NCFG-BUF2 2026-11-26] 스택 스냅샷 전용 상한.
  *  0055 로 RX 상한이 511 이 된 뒤에도 NCONFIG? 는 여전히 status=13 + rxLen=511(정확히 상한 포화)로
  *  끝을 못 봤다 - 즉 응답이 511B 를 넘는다. RX 상한을 1024 로 올려 끝(OK)까지 수신한다.

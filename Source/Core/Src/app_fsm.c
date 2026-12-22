@@ -4994,6 +4994,8 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
          * 먼저 전량을 지워 mgmt 가 보낼 레코드를 없앴다(실측 11-27 14:21:20:
          * cnt=4 -> service 전송 -> mgmt cnt=0(skip) -> mgmt 0발). */
         uint8_t deleteOnServiceTx = APP_FALSE;
+        /* [BOOTTRACK-DEGRADED 2026-12-22] provisioning 실패해도 attach 는 살아 있다. */
+        uint8_t bootTrackDegraded = APP_FALSE;
         AppStatus_t trackStatus;
 
 #if (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
@@ -5034,9 +5036,19 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
 
             if (trackStatus != APP_STATUS_OK)
             {
-                return App_FsmHandleWakeupLowPower("boot reset track fail", trackStatus);
+                /* [BOOTTRACK-DEGRADED 2026-12-22] provisioning 실패는 여전히 이상 상태다.
+                 *  하지만 실측(12-22 09:36:49 attach OK -> 09:36:52 provisioning FAIL)에서
+                 *  LTE 등록/CGATT=1 은 이미 끝난 뒤 프로비저닝만 실패했다. 여기서 바로
+                 *  return 하면 전원이 꺼지고, g_appFsmFirstAttachCycleDone 이 TRUE 가 되지
+                 *  못해(STOP 은 SRAM 유지) 다음 wake 마다 같은 부트트랙을 반복하며 전송은
+                 *  영구히 0건이 된다. 그래서 실패해도 아래 BootLiveTx(mgmt) 1회를 수행한다. */
+                APP_LOGW("FSM", "[BootTrack] provisioning fail status=%d -> degraded mgmt send then low power",
+                         (int)trackStatus);
+                bootTrackDegraded = APP_TRUE;
             }
 
+            if (bootTrackDegraded != APP_TRUE)
+            {
 #ifdef SUPPORT_SELFTEST
             APP_LOGN("FSM", "[BootTrack] reset/provision success -> run full selftest");
             APP_RETURN_IF_FALSE(App_SystemRunBootSelfTest() == APP_STATUS_OK, APP_STATUS_FATAL);
@@ -5047,6 +5059,7 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             APP_RETURN_IF_FALSE(App_SystemRunBootDataCollection() == APP_STATUS_OK, APP_STATUS_FATAL);
 #endif /* APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
 #endif /* SUPPORT_SELFTEST */
+            }   /* bootTrackDegraded != APP_TRUE */
 
             /* [BootLiveTx] 첫 부팅 강제 1회 전송 (mgmt 서버 전용).
              * App_NBIoTColdBootResetTrack() 안에서 이미 attach가 완료된 상태이므로
