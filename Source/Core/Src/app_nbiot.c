@@ -2675,6 +2675,15 @@ static void App_Bc95EvtTraceDump(const char *p_tag)
  *      DisarmUrcMonitor 의 CNDTR 기반 구제-스캔이 담당한다.
  * ============================================================ */
 #define APP_BC95_AT_RX_DMA_BUF_SIZE        (256u)
+
+/* [RX-TRAFFIC 2026-12-22] 수신 경로와 무관한 누적 바이트 카운터.
+ *  0241 의 "바이트가 왔는가" 판정은 g_appBc95AtRxContext.receivedLength 만 봤는데,
+ *  그 값은 청크 시작 memset/재수신 무장과 DMA 전환에서 0 으로 되돌아간다.
+ *  실측(12-22 11:30): 프로브 응답(OK)이 청크 안에 도착했는데도 chunkRxLen=0 으로
+ *  남아 0241 분기가 한 번도 발동하지 않았고 AT stall 오진이 그대로 재현됐다.
+ *  이 카운터는 리셋하지 않고 두 수신 경로(1바이트 IT / idle-DMA)에서 모두 증가한다. */
+static volatile uint32_t s_bc95RxBytesTotal = 0u;
+
 /* [초안-검증필수] LPUART1_RX 의 DMA1 CSELR 요청 코드(DMA_REQUEST_5 임시값).
  * CubeMX에서 LPUART1_RX 에 DMA(RX, DMA1_Channel3)를 추가하면 자동 생성되는
  * Init.Request 값을 그대로 복사하는 것이 가장 확실하다. 잘못된 값은 CH3 가
@@ -2700,6 +2709,9 @@ static void App_Bc95AtRxDmaScanAndLatch(uint16_t len)
     }
     safeLen = (len > (uint16_t)APP_BC95_AT_RX_DMA_BUF_SIZE)
               ? (uint16_t)APP_BC95_AT_RX_DMA_BUF_SIZE : len;
+    /* [RX-TRAFFIC 2026-12-22] idle-DMA 로 들어온 바이트도 트래픽으로 집계한다.
+     *  청크 대기 중 DMA 가 수신을 가져가면 receivedLength 는 0 으로 남기 때문이다. */
+    s_bc95RxBytesTotal += (uint32_t)safeLen;
     App_Bc95AtScanBufferForEVTIND((const char *)s_bc95RxDmaBuf, safeLen);
 }
 
@@ -5685,6 +5697,8 @@ void App_Bc95AtOnUartRxCompleteIsr(UART_HandleTypeDef *p_huart)
  
     nextIndex = (uint16_t)(g_appBc95AtRxContext.receivedLength + 1u);
     g_appBc95AtRxContext.receivedLength = nextIndex;
+    /* [RX-TRAFFIC 2026-12-22] 1바이트 IT 경로 수신분 집계(청크 경계 리셋과 무관). */
+    s_bc95RxBytesTotal++;
 
     if (nextIndex >= g_appBc95AtRxContext.bufferSize)
     {
@@ -8998,6 +9012,12 @@ static uint8_t  s_bc95UrcAbsentChunks = 0u;
 static uint8_t  s_bc95UrcAbsentAlive  = APP_FALSE;
 
 /* "URC 없음(회선 정상)" 플래그를 1회 읽고 지운다(세션 스코프). */
+/* [RX-TRAFFIC 2026-12-22] 지정 시점 이후 누적 수신 바이트 수. */
+static uint32_t App_Bc95AtRxTrafficSince(uint32_t mark)
+{
+    return (uint32_t)(s_bc95RxBytesTotal - mark);
+}
+
 static uint8_t App_Bc95AtUrcAbsentAliveTake(void)
 {
     uint8_t alive = s_bc95UrcAbsentAlive;
@@ -9017,6 +9037,10 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
     uint8_t probeSent = 0u;      /* [STALL-GUARD] 프로브 AT 송신 여부 */
     uint16_t chunkRxLen = 0u;    /* [URC-ALIVE] 이번 청크 수신 바이트 수 */
     uint16_t hintRxLen = 0u;     /* [URC-ALIVE] 직전 청크 수신 바이트 수 */
+    uint32_t chunkMark = 0u;     /* [RX-TRAFFIC] 청크 시작 시점 누적 카운터 */
+    uint32_t chunkTraffic = 0u;  /* [RX-TRAFFIC] 이번 청크에서 실제 들어온 바이트 */
+    uint32_t waitTraffic = 0u;   /* [RX-TRAFFIC] 대기 창 전체 누적 바이트 */
+    uint32_t waitChunks = 0u;    /* [RX-TRAFFIC] 경과 청크 수 */
 
     if (p_needRegisterRetry != NULL)
     {
@@ -9044,11 +9068,15 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             return APP_STATUS_OK;
         }
 
+        chunkMark = s_bc95RxBytesTotal;
         status = App_Bc95AtWaitForLinePrefixEx(APP_BC95_AT_QLWEVTIND_PREFIX,
                                                chunk,
                                                rxSnapshot,
                                                (uint16_t)sizeof(rxSnapshot),
                                                &chunkRxLen);
+        chunkTraffic  = App_Bc95AtRxTrafficSince(chunkMark);
+        waitTraffic  += chunkTraffic;
+        waitChunks++;
         if (status == APP_STATUS_UART_TIMEOUT)
         {
             /* [URC-ALIVE 2026-12-22] 접두사는 못 봤지만 바이트가 도착했다면 AT 채널은
@@ -9058,7 +9086,9 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
              *  만들었다. 실제로는 플랫폼 미가입 상태라 URC 가 올 수 없었던 것이다.
              *  이제는 트래픽이 있는 청크를 스톨로 세지 않고, "URC 없음(회선 정상)" 으로
              *  따로 집계해 NRB 없이 이번 사이클만 포기한다. */
-            if ((chunkRxLen > 0u) || (hintRxLen > 0u))
+            /* [RX-TRAFFIC] receivedLength 는 청크 경계에서 0 으로 돌아가고 DMA 로
+                         *  수신되면 아예 증가하지 않는다. 누적 카운터 증가분을 1차 근거로 쓴다. */
+            if ((chunkTraffic > 0u) || (chunkRxLen > 0u) || (hintRxLen > 0u))
             {
                 silentChunks = 0u;
                 probeSent = 0u;
@@ -9066,8 +9096,10 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
                 if (s_bc95UrcAbsentChunks >= APP_BC95_URC_ABSENT_CHUNKS)
                 {
                     s_bc95UrcAbsentAlive = APP_TRUE;
-                    APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive (rx=%u, %u chunks) -> skip NRB, register skipped",
-                             (unsigned)chunkRxLen, (unsigned)s_bc95UrcAbsentChunks);
+                    APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu -> escalate now",
+                             (unsigned int)silentChunks,
+                             (unsigned long)s_bc95AtStallEpisodes,
+                             (unsigned long)waitTraffic, (unsigned long)waitChunks);
                     return APP_STATUS_UART_TIMEOUT;
                 }
                 hintRxLen = chunkRxLen;
@@ -9091,9 +9123,10 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             {
                 s_bc95AtStallEpisodes++;
                 s_bc95AtStallStreak++;
-                APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) -> escalate now",
-                         (unsigned int)silentChunks,
-                         (unsigned long)s_bc95AtStallEpisodes);
+                APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu -> escalate now",
+                                         (unsigned int)silentChunks,
+                                         (unsigned long)s_bc95AtStallEpisodes,
+                                         (unsigned long)waitTraffic, (unsigned long)waitChunks);
                 return APP_STATUS_UART_TIMEOUT;
             }
             continue;
