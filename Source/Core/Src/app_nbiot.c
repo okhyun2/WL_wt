@@ -381,7 +381,7 @@ static volatile uint32_t s_appNbiotServiceAppAckCount = 0u;
  *  이후는 DEBUG 로 내린다. */
 static volatile uint32_t s_bc95RxSnapCapHits = 0u;
  
-static AppStatus_t App_Bc95AtIcasePrefixMatch(const char *p_text, const char *p_token, uint16_t tokenLen);
+static uint8_t App_Bc95AtIcasePrefixMatch(const char *p_text, const char *p_token, uint16_t tokenLen);
 static uint8_t App_Bc95AtNconfigTokenHasValue(const char *p_resp, const char *p_key, const char *p_value);
 static AppStatus_t App_Bc95AtNconfigSyncIfNeeded(const char *p_key1, const char *p_val1,
                                                  const char *p_cmd1, const char *p_label1,

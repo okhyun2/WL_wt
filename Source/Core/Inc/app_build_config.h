@@ -286,7 +286,7 @@ extern "C" {
  * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
 #define APP_STORAGE_MODE_ENABLE   APP_TRUE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
-#define APP_LOG_STRIP_VERBOSE                       (APP_TRUE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
+#define APP_LOG_STRIP_VERBOSE                       (APP_TRUE) //APP_FALSE:w/ INFO. no bootloader(release), APP_TRUE: w/NOTICE App192
 #define APP_BUILD_DEBUG_ENABLED                     (APP_FALSE) //del timestamp
 /* [2026-11-05] 디버깅/추적 코드 게이트 — AckDbg/EvtTrace/RxProbe/probe 카운터/트레이스 상수.
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
@@ -302,7 +302,9 @@ extern "C" {
  * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
 #define APP_STORAGE_MODE_ENABLE   APP_FALSE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
-#define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //APP_FALSE:w/ INFO, APP_TRUE: w/NOTICE
+#ifndef APP_LOG_STRIP_VERBOSE
+#define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //APP_FALSE:w/ INFO. no bootloader(release), APP_TRUE: w/NOTICE App192
+#endif // APP_LOG_STRIP_VERBOSE
 #define APP_BUILD_DEBUG_ENABLED                     (APP_TRUE)
 /* [2026-11-05] 디버깅/추적 코드 게이트 — AckDbg/EvtTrace/RxProbe/probe 카운터/트레이스 상수.
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
