@@ -7961,11 +7961,113 @@ static AppStatus_t App_NbiotApplyParam(uint8_t same, const char *p_setCmd, const
         return APP_STATUS_OK;
     }
     status = App_Bc95AtSendSimpleOkCommand(p_setCmd, APP_BC95_AT_RX_TIMEOUT_MS, p_label, "[[BootTrack]]");
+    if (status != APP_STATUS_OK)
+    {
+        /* [PLAT-PARAM-LOG 2026-12-22] SyncPlatformParams 는 시퀀스 앞에서 돌기 때문에
+         *  [[Seq]] 로그(0233)가 찍히지 않는다. 10:33 로그에서 어느 파라미터가 죽었는지
+         *  알 수 없어 응답 시각(+CME ERROR: 4)과 코드 순서로 추정해야 했다.
+         *  여기서 라벨/상태/CME/응답원문을 한 줄로 남겨 다음부터 바로 특정한다. */
+        APP_LOGW("NBIOT", "[[BootTrack]] %s FAIL status=%d cme=%ld rx=\"%s\"",
+                 p_label, (int)status, (long)App_Bc95AtRxCmeCode(),
+                 (const char *)g_appBc95AtRxBuf);
+    }
+
 #if (APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
     /* set 성공 여부와 무관하게 응답에 CME가 섞여 있으면 보고 (CME 512/4 특정) */
     App_Bc95AtLogCmeIfPresent(p_label, g_appBc95AtRxBuf, (uint16_t)strlen((const char *)g_appBc95AtRxBuf));
 #endif //(APP_NBIOT_AT_RAW_RX_DEBUG == APP_TRUE)
     return status;
+}
+
+/* [PLAT-PARAM-OPT 2026-12-22] 플랫폼 파라미터 set 을 "선택 항목" 으로 다룬다.
+ *  실측(12-22 10:33:22.999, 신규 개통 유심): 프로비저닝 진입 직후
+ *  AT+QLWEPNS=0,ADJ1 이 +CME ERROR: 4(operation not supported) 로 거부됐고,
+ *  SyncPlatformParams 가 그대로 APP_STATUS_FATAL(32) 을 반환해 시퀀스
+ *  (QREGSWT/NRB/finalize)에 도달조차 하지 못했다. 매 wake 반복 -> 전송 0건.
+ *  EPNS/MBSPS 는 U+ 전용 eDRX/PSM 파라미터로, 미지원이어도 모뎀 기본값으로
+ *  attach/전송은 가능하다. 그래서 일반 실패는 경고 후 계속하고, USIM 계열
+ *  CME(유심 없음/잠김)만 실제 고장으로 보고 실패를 유지한다.
+ *  ※ SERVERIP/HOLDOFF 는 전송 경로에 직접 쓰이므로 종전대로 필수(ApplyParam) 유지. */
+static AppStatus_t App_NbiotApplyParamOptional(uint8_t same, const char *p_setCmd, const char *p_label)
+{
+    AppStatus_t status;
+    int32_t cme;
+
+    if (same == APP_TRUE)
+    {
+        APP_LOGN("NBIOT", "[[BootTrack]] %s same -> skip write", p_label);
+        return APP_STATUS_OK;
+    }
+
+    status = App_Bc95AtSendSimpleOkCommand(p_setCmd, APP_BC95_AT_RX_TIMEOUT_MS,
+                                           p_label, "[[BootTrack]]");
+    if (status == APP_STATUS_OK)
+    {
+        return APP_STATUS_OK;
+    }
+
+    cme = App_Bc95AtRxCmeCode();
+    if (App_Bc95AtIsUsimFatalCme(cme) == APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "[[BootTrack]] %s USIM fatal cme=%ld -> fail", p_label, (long)cme);
+        return status;
+    }
+
+    APP_LOGW("NBIOT", "[[BootTrack]] %s rejected (cme=%ld, status=%d) -> optional, keep modem default",
+             p_label, (long)cme, (int)status);
+    return APP_STATUS_OK;
+}
+
+/* [NSOST-ATTACH 2026-12-22] NSOST 가 AT ERROR 로 실패할 때 등록/PS 상태를 1회 확인한다.
+ *  실측(12-22 10:33:59~10:34:10): 플랫폼 등록이 AT stall(2회)로 실패해 NRB 로 모뎀을
+ *  리셋한 뒤, 같은 세션에서 mgmt UDP 를 이어서 보냈다. NRB 직후라 재attach 가 없었고
+ *  NSOCR(로컬 동작)은 성공했지만 NSOST 는 ERROR 였다. FW 는 그 ERROR 를 회선 문제로
+ *  보고 3회 재시도(약 3초)했지만, 실제로는 CGATT=0 상태여서 재시도가 무의미했다.
+ *  이제 실패 시 CGATT/CEREG 를 1회 읽어 로그로 남기고, 미등록이면 재시도를 중단한다. */
+static uint8_t s_bc95AttachLostOnSendFail = APP_FALSE;
+
+static void App_Bc95AtProbeAttachOnSendFail(uint32_t attempt)
+{
+    const char *p_cgatt = "?";
+    const char *p_cereg = "?";
+    uint8_t notAttached = APP_FALSE;
+
+    s_bc95AttachLostOnSendFail = APP_FALSE;
+
+    if (App_NbiotQueryNormalized("AT+CGATT?\r\n") == APP_TRUE)
+    {
+        if (App_NbiotRxHas("+CGATT:1") == APP_TRUE)
+        {
+            p_cgatt = "1";
+        }
+        else if (App_NbiotRxHas("+CGATT:0") == APP_TRUE)
+        {
+            p_cgatt = "0";
+            notAttached = APP_TRUE;
+        }
+    }
+
+    if (App_NbiotQueryNormalized("AT+CEREG?\r\n") == APP_TRUE)
+    {
+        if ((App_NbiotRxHas("+CEREG:0,1") == APP_TRUE) || (App_NbiotRxHas("+CEREG:3,1") == APP_TRUE))
+        {
+            p_cereg = "registered";
+        }
+        else if ((App_NbiotRxHas("+CEREG:0,0") == APP_TRUE) || (App_NbiotRxHas("+CEREG:3,0") == APP_TRUE))
+        {
+            p_cereg = "not_registered";
+            notAttached = APP_TRUE;
+        }
+        else
+        {
+            p_cereg = "searching";
+        }
+    }
+
+    s_bc95AttachLostOnSendFail = notAttached;
+    APP_LOGW("NBIOT", "[NSOST] at_error attempt=%lu -> CGATT=%s CEREG=%s%s",
+             (unsigned long)attempt, p_cgatt, p_cereg,
+             (notAttached == APP_TRUE) ? " (not attached: skip retries)" : "");
 }
 
 static AppStatus_t App_NbiotSyncPlatformParams(void)
@@ -8021,7 +8123,7 @@ static AppStatus_t App_NbiotSyncPlatformParams(void)
         (void)snprintf(epnsCmd, sizeof(epnsCmd), "%s%s\r\n",
                        APP_BC95_AT_CMD_LGU_QLWEPNS_SET_PREFIX,
                        App_DeviceConfigGetServCode());
-        status = App_NbiotApplyParam(same, epnsCmd, "AT+QLWEPNS=0,...");
+        status = App_NbiotApplyParamOptional(same, epnsCmd, "AT+QLWEPNS=0,...");
     }
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
@@ -8037,7 +8139,7 @@ static AppStatus_t App_NbiotSyncPlatformParams(void)
     APP_LOGN("NBIOT", "[[BootTrack]] MBSPS params: %s", params);
 
     same = (App_NbiotQueryNormalized(APP_BC95_AT_CMD_QLWMBSPS_QUERY) == APP_TRUE) ? App_NbiotRxHas(params) : APP_FALSE;
-    return App_NbiotApplyParam(same, cmd, "AT+QLWMBSPS=...");
+    return App_NbiotApplyParamOptional(same, cmd, "AT+QLWMBSPS=...");
 }
 
 static AppStatus_t App_NbiotRunBoardProvisioningSequence(void)
@@ -11293,6 +11395,16 @@ AppStatus_t App_Bc95AtUdpSendOnce(const char *p_logTag,
         if (status == APP_STATUS_INVALID_PARAM)
         {
             APP_LOGW("NBIOT", "UDP send invalid param");
+            break;
+        }
+
+        /* [NSOST-ATTACH 2026-12-22] AT ERROR 는 회선 문제가 아니라 "미등록" 일 수 있다.
+         *  상태를 1회 확인하고, 미등록이면 남은 재시도를 건너뛴다(같은 ERROR 반복). */
+        App_Bc95AtProbeAttachOnSendFail((uint32_t)attempt);
+        if (s_bc95AttachLostOnSendFail == APP_TRUE)
+        {
+            APP_LOGW("NBIOT", "UDP send abort: not attached -> skip remaining retries (attempt=%lu)",
+                     (unsigned long)attempt);
             break;
         }
 
