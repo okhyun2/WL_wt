@@ -194,7 +194,13 @@
  * 255B 스냅샷 캡으로 최종 OK는 구조적으로 못 받아 timeout 경로로 skip 판정하므로
  * 전체 응답을 기다릴 필요가 없다 - 부팅당 1.5s 절감 */
 #define APP_NBIOT_NCONFIG_QUERY_RX_TIMEOUT_MS (1500u)
-
+/* [STEER-TMO 2026-12-22] 종료 직전 AUTOCONNECT steering 조회 전용 타임아웃.
+ *  AT+NCONFIG? 응답은 1001B(항목 35개)다. 115200bps 로 1001B 는 약 87ms 이지만
+ *  모뎀이 항목을 순차로 밀어내면 수 초가 걸린다. 실측(12-22 10:56:45) 1500ms 로는
+ *  끝을 못 봐 steering 이 status=32 로 실패했고, 그 결과 "next boot NRB runs" 가 되어
+ *  다음 부팅에서 NRB 를 한 번 더 했다. 조회는 세션당 1회뿐이므로 넉넉히 준다. */
+#define APP_NBIOT_NCONFIG_STEER_RX_TIMEOUT_MS (4500u)
+ 
 #define APP_NBIOT_LOG_PREATTACH         "[[PreAttach]]"
 #define APP_NBIOT_LOG_DNS               "[DNS]"
 
@@ -416,6 +422,14 @@ static AppStatus_t App_Bc95AtWaitForLinePrefix(const char *p_prefix,
                                                 uint32_t timeoutMs,
                                                 char *p_rxSnapshot,
                                                 uint16_t snapshotSize);
+/* [URC-ALIVE 2026-12-22] 같은 대기를 하되 "이번 청크에 바이트가 왔는지" 를 함께 돌려준다.
+ *  종전에는 접두사(+QLWEVTIND) 불일치도 UART_TIMEOUT 으로 반환해, AT 채널이 살아
+ *  있는데 URC 만 없는 상태를 "무응답(스톨)" 으로 오판했다(실측 10:56). */
+static AppStatus_t App_Bc95AtWaitForLinePrefixEx(const char *p_prefix,
+                                                 uint32_t timeoutMs,
+                                                 char *p_rxSnapshot,
+                                                 uint16_t snapshotSize,
+                                                 uint16_t *p_rxLenOut);
 static AppBc95AtStatus_t App_Bc95AtParseQlwevtind(const char *p_resp, int *p_eventType);
 static uint8_t App_Bc95AtPlatformEventNeedsRegisterRetry(int eventType);
 static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, uint8_t *p_needRegisterRetry);
@@ -8777,6 +8791,27 @@ AppStatus_t App_NBIoTMgmtSocketWakeTrack(uint8_t deleteStorage)
     }
 }
 
+static AppStatus_t App_Bc95AtWaitForLinePrefixEx(const char *p_prefix,
+                                                 uint32_t timeoutMs,
+                                                 char *p_rxSnapshot,
+                                                 uint16_t snapshotSize,
+                                                 uint16_t *p_rxLenOut)
+{
+    AppStatus_t status;
+
+    if (p_rxLenOut != NULL)
+    {
+        *p_rxLenOut = 0u;
+    }
+    status = App_Bc95AtWaitForLinePrefix(p_prefix, timeoutMs, p_rxSnapshot, snapshotSize);
+    if (p_rxLenOut != NULL)
+    {
+        /* 함수가 반환한 시점의 수신 길이. OK/URC 등 "접두사가 아닌" 응답도 여기에는 잡힌다. */
+        *p_rxLenOut = g_appBc95AtRxContext.receivedLength;
+    }
+    return status;
+}
+
 static AppStatus_t App_Bc95AtWaitForLinePrefix(const char *p_prefix,
                                                 uint32_t timeoutMs,
                                                 char *p_rxSnapshot,
@@ -8955,6 +8990,23 @@ static uint8_t App_Bc95AtPlatformEventNeedsRegisterRetry(int eventType)
     return ((eventType == 1) || (eventType == 9)) ? APP_TRUE : APP_FALSE;
 }
 
+/* [URC-ALIVE 2026-12-22] "URC 없음(회선 정상)" 판정 상태.
+ *  스톨(무응답)과 구분하기 위해 청크별 수신 바이트를 세는 카운터와,
+ *  이번 사이클에서 NRB escalate 를 건너뛰어야 함을 알리는 플래그. */
+#define APP_BC95_URC_ABSENT_CHUNKS   (3u)
+static uint8_t  s_bc95UrcAbsentChunks = 0u;
+static uint8_t  s_bc95UrcAbsentAlive  = APP_FALSE;
+
+/* "URC 없음(회선 정상)" 플래그를 1회 읽고 지운다(세션 스코프). */
+static uint8_t App_Bc95AtUrcAbsentAliveTake(void)
+{
+    uint8_t alive = s_bc95UrcAbsentAlive;
+
+    s_bc95UrcAbsentAlive  = APP_FALSE;
+    s_bc95UrcAbsentChunks = 0u;
+    return alive;
+}
+
 static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, uint8_t *p_needRegisterRetry)
 {
     uint32_t startTick;
@@ -8963,11 +9015,15 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
 
     uint8_t silentChunks = 0u;   /* [STALL-GUARD] 연속 무응답 청크 수 */
     uint8_t probeSent = 0u;      /* [STALL-GUARD] 프로브 AT 송신 여부 */
+    uint16_t chunkRxLen = 0u;    /* [URC-ALIVE] 이번 청크 수신 바이트 수 */
+    uint16_t hintRxLen = 0u;     /* [URC-ALIVE] 직전 청크 수신 바이트 수 */
 
     if (p_needRegisterRetry != NULL)
     {
         *p_needRegisterRetry = APP_FALSE;
     }
+    s_bc95UrcAbsentChunks = 0u;
+    s_bc95UrcAbsentAlive  = APP_FALSE;
 
     startTick = HAL_GetTick();
     while ((HAL_GetTick() - startTick) < timeoutMs)
@@ -8988,12 +9044,38 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             return APP_STATUS_OK;
         }
 
-        status = App_Bc95AtWaitForLinePrefix(APP_BC95_AT_QLWEVTIND_PREFIX,
-                                             chunk,
-                                             rxSnapshot,
-                                             (uint16_t)sizeof(rxSnapshot));
+        status = App_Bc95AtWaitForLinePrefixEx(APP_BC95_AT_QLWEVTIND_PREFIX,
+                                               chunk,
+                                               rxSnapshot,
+                                               (uint16_t)sizeof(rxSnapshot),
+                                               &chunkRxLen);
         if (status == APP_STATUS_UART_TIMEOUT)
         {
+            /* [URC-ALIVE 2026-12-22] 접두사는 못 봤지만 바이트가 도착했다면 AT 채널은
+             *  살아 있다. 실측(12-22 10:56): 프리플라이트 쿼리 4건이 모두 OK 로 끝난
+             *  직후 FW 가 +QLWEVTIND 만 기다렸고, 15초 침묵을 "AT stall" 로 판정해
+             *  NRB 를 두 번 보냈다. 그 NRB 가 attach/소켓을 날려 mgmt 전송까지 위태롭게
+             *  만들었다. 실제로는 플랫폼 미가입 상태라 URC 가 올 수 없었던 것이다.
+             *  이제는 트래픽이 있는 청크를 스톨로 세지 않고, "URC 없음(회선 정상)" 으로
+             *  따로 집계해 NRB 없이 이번 사이클만 포기한다. */
+            if ((chunkRxLen > 0u) || (hintRxLen > 0u))
+            {
+                silentChunks = 0u;
+                probeSent = 0u;
+                s_bc95UrcAbsentChunks++;
+                if (s_bc95UrcAbsentChunks >= APP_BC95_URC_ABSENT_CHUNKS)
+                {
+                    s_bc95UrcAbsentAlive = APP_TRUE;
+                    APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive (rx=%u, %u chunks) -> skip NRB, register skipped",
+                             (unsigned)chunkRxLen, (unsigned)s_bc95UrcAbsentChunks);
+                    return APP_STATUS_UART_TIMEOUT;
+                }
+                hintRxLen = chunkRxLen;
+                continue;
+            }
+            hintRxLen = 0u;
+            s_bc95UrcAbsentChunks = 0u;
+
             /* [STALL-GUARD] 무응답 청크 연속 추적: 2청크 침묵 시 프로브 AT 송신,
              * 3청크 침묵 지속 시 대기 창 조기 포기(caller가 NRB escalate).
              * 어떤 라인이든 수신되면 카운터 리셋(혼입/URC 포함 활성 판정). */
@@ -9260,6 +9342,17 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
     if ((status != APP_STATUS_UART_TIMEOUT) && (status != APP_STATUS_FATAL))
     {
         return status;
+    }
+
+    /* [URC-ALIVE 2026-12-22] 대기 중 바이트는 계속 들어왔는데 EVTIND 만 없었다면
+     *  AT 채널은 정상이고 플랫폼 등록만 안 된 상태다(실측 12-22 10:56: 프리플라이트
+     *  쿼리 4건 OK -> EVTIND 없음 -> "AT stall" 오판 -> NRB 2회 -> attach/소켓 상실).
+     *  이 경우 NRB 는 상황을 악화시킬 뿐이므로, 이번 사이클의 플랫폼 경로만 포기하고
+     *  호출부가 mgmt 경로로 넘어가게 한다. 등록 미설정(개통 전) 상태의 정상 흐름이다. */
+    if (App_Bc95AtUrcAbsentAliveTake() == APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive -> skip register retry/NRB this cycle");
+        return APP_STATUS_UART_TIMEOUT;
     }
 
     /* fast-path에서 못 받은 경우: 이번 wake 기준으로 래치를 리셋해
@@ -13277,11 +13370,22 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
     }
 
     APP_LOGN("NBIOT", "[PowerOff] TX AT+NCONFIG? (AUTOCONNECT steering)");
-    status = App_Bc95AtSendCommand(APP_BC95_AT_CMD_NCONFIG_QUERY,
-                                   g_appBc95NcfgQueryBuf,
-                                   (uint16_t)sizeof(g_appBc95NcfgQueryBuf),
-                                   APP_NBIOT_NCONFIG_QUERY_RX_TIMEOUT_MS,
-                                   &rxLen);
+
+    {
+        uint32_t steerStart = HAL_GetTick();
+        status = App_Bc95AtSendCommand(APP_BC95_AT_CMD_NCONFIG_QUERY,
+                                       g_appBc95NcfgQueryBuf,
+                                       (uint16_t)sizeof(g_appBc95NcfgQueryBuf),
+                                       APP_NBIOT_NCONFIG_STEER_RX_TIMEOUT_MS,
+                                       &rxLen);
+        if ((status != APP_STATUS_OK) && (rxLen > 0u))
+        {
+            APP_LOGW("NBIOT", "[PowerOff] NCONFIG? partial (status=%d rxLen=%u) elapsed=%lums -> use received tail",
+                     (int)status, (unsigned)rxLen,
+                     (unsigned long)(HAL_GetTick() - steerStart));
+        }
+    }
+
     if ((status != APP_STATUS_OK) &&
         !((status == APP_STATUS_UART_TIMEOUT) && (rxLen > 0u)))
     {
