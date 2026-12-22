@@ -187,6 +187,7 @@
 #define APP_BC95_NET_REGISTERING_STUCK_MIN_POLLS (8u)
 #define APP_BC95_NET_REGISTERING_STUCK_MIN_POLLS_FAST_RECOVERY (4u)
 #define APP_NBIOT_NVM_WRITE_GAP_MS           (100u)
+#define APP_NBIOT_NCONFIG_SET_RETRY_GAP_MS   (400u)
 #define APP_NBIOT_NCONFIG_QUERY_SETTLE_MS    (500u)
 /* CFUN=0 재전송 간격 단축: detach 처리 중 모듈은 바쁘므로 300ms idle-gap 후 재시도 */
 #define APP_NBIOT_POWEROFF_CFUN0_RETRY_DELAY_MS (1000u)
@@ -200,6 +201,13 @@
  *  끝을 못 봐 steering 이 status=32 로 실패했고, 그 결과 "next boot NRB runs" 가 되어
  *  다음 부팅에서 NRB 를 한 번 더 했다. 조회는 세션당 1회뿐이므로 넉넉히 준다. */
 #define APP_NBIOT_NCONFIG_STEER_RX_TIMEOUT_MS (4500u)
+
+/* [URC-ABSENT-ONESHOT 2026-12-22] URC 없음 + AT 살아있음을 시간 기준으로 확정한다.
+ *  0241 은 연속 청크 카운터(3)로 판정했지만 프로브가 2청크마다 나가므로 트래픽 청크는
+ *  최대 2회까지만 연속된다 - 카운터가 구조적으로 3에 도달하지 못해(실측 12-22 13:39)
+ *  NRB escalate 로 승격됐다. 이제는 누적 트래픽 + 경과시간으로 판정해 프로브 주기와
+ *  무관하게 만든다. 관측 창은 종전 스톨 확정 기준과 같은 15초(3청크)다. */
+#define APP_NBIOT_URC_ABSENT_ALIVE_MIN_MS    (15000u)
  
 #define APP_NBIOT_LOG_PREATTACH         "[[PreAttach]]"
 #define APP_NBIOT_LOG_DNS               "[DNS]"
@@ -9077,6 +9085,20 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
         chunkTraffic  = App_Bc95AtRxTrafficSince(chunkMark);
         waitTraffic  += chunkTraffic;
         waitChunks++;
+        /* [URC-ABSENT-ONESHOT] 창 누적 트래픽이 있고 관측 창(15s)을 채웠는데도
+         *  EVTIND 접두사가 한 번도 없었다면 AT 채널은 살아있고 플랫폼 이벤트만
+         *  오지 않는 상태다(개통 전 정상 흐름). 30초를 다 기다리지 않고 확정한다. */
+        if ((status == APP_STATUS_UART_TIMEOUT) &&
+            (waitTraffic > 0u) &&
+            ((HAL_GetTick() - startTick) >= APP_NBIOT_URC_ABSENT_ALIVE_MIN_MS))
+        {
+            s_bc95UrcAbsentAlive = APP_TRUE;
+            APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive (traffic=%lu chunks=%lu elapsed=%lums) -> skip NRB, register skipped",
+                     (unsigned long)waitTraffic, (unsigned long)waitChunks,
+                     (unsigned long)(HAL_GetTick() - startTick));
+            return APP_STATUS_UART_TIMEOUT;
+        }
+
         if (status == APP_STATUS_UART_TIMEOUT)
         {
             /* [URC-ALIVE 2026-12-22] 접두사는 못 봤지만 바이트가 도착했다면 AT 채널은
@@ -9209,6 +9231,16 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
     App_Bc95EvtTraceDump("wait-timeout");
     App_Bc95RxProbeDump("wait-timeout");
 #endif /* NBIOT_TRACE_DEBUG */
+
+    /* [URC-ABSENT-ONESHOT] 만료 시점에도 같은 판정을 한다(관측 창을 못 채운 짧은
+     *  timeout 호출 대비). 트래픽이 있었으면 NRB escalate 대신 이번 사이클만 포기한다. */
+    if (waitTraffic > 0u)
+    {
+        s_bc95UrcAbsentAlive = APP_TRUE;
+        APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive at timeout (traffic=%lu chunks=%lu) -> skip NRB, register skipped",
+                 (unsigned long)waitTraffic, (unsigned long)waitChunks);
+        return APP_STATUS_UART_TIMEOUT;
+    }
 
     APP_LOGW("NBIOT", "[ServicePlatformWake] platform-ready wait timeout%s",
              (bootstrapSeen == APP_TRUE) ? " after bootstrap-complete" : "");
@@ -9388,6 +9420,17 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
         return APP_STATUS_UART_TIMEOUT;
     }
 
+    /* [URC-ABSENT-ONESHOT 2026-12-22] AT 는 살아있는데 EVTIND 만 없었다면 플랫폼
+     *  등록 전(개통 전) 상태이거나 이번 사이클에 이벤트가 없는 것이다. 실측(12-22 13:39):
+     *  이 경우 NRB 2회 + 대기 2회(60초)를 더 써도 EVTIND 는 오지 않고 NRB 가 attach/소켓만
+     *  흔들었다. 재시도 루프에 들어가지 않고 이번 세션의 플랫폼 경로만 포기한다.
+     *  mgmt UDP 는 호출부에서 그대로 진행된다. */
+    if (App_Bc95AtUrcAbsentAliveTake() == APP_TRUE)
+    {
+        APP_LOGW("NBIOT", "[ServicePlatformWake] register skip: AT alive but no EVTIND -> no retry/NRB this wake");
+        return APP_STATUS_UART_TIMEOUT;
+    }
+
     /* fast-path에서 못 받은 경우: 이번 wake 기준으로 래치를 리셋해
      * 등록 재시도 후의 새로운 EVTIND만 신뢰한다 */
     s_bc95LastEVTIND = -1;
@@ -9436,7 +9479,9 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
                 return APP_STATUS_UART_TIMEOUT;
             }
 
-            APP_LOGW("NBIOT", "[ServicePlatformWake] attempt 1/2 passive wait failed -> escalate NRB reset + re-register (no repeat wait)");
+            APP_LOGW("NBIOT", "[ServicePlatformWake] attempt %lu/%lu passive wait failed -> escalate NRB reset + re-register (no repeat wait)",
+                     (unsigned long)attempt,
+                     (unsigned long)APP_BC95_PLATFORM_REGISTER_RETRY_MAX);
             if (App_Bc95AtSendRebootBestEffort() != APP_STATUS_OK)
             {
                 APP_LOGW("NBIOT", "[ServicePlatformWake] attempt 2/2 NRB failed -> give up registration this wake");
@@ -9471,6 +9516,13 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
                  (unsigned long)APP_BC95_PLATFORM_REGISTER_RETRY_MAX,
                  (int)status,
                  (unsigned int)needRegisterRetry);
+
+        /* [URC-ABSENT-ONESHOT] NRB 이후 대기에서도 같은 조건이면 루프를 끊는다. */
+        if (App_Bc95AtUrcAbsentAliveTake() == APP_TRUE)
+        {
+            APP_LOGW("NBIOT", "[ServicePlatformWake] no EVTIND but AT alive after NRB -> stop retry loop (no further NRB)");
+            return APP_STATUS_UART_TIMEOUT;
+        }
 
         if (attempt < APP_BC95_PLATFORM_REGISTER_RETRY_MAX)
         {
@@ -13440,21 +13492,57 @@ static void App_NbiotSteerAutoconnectFalseAtPowerOff(void)
 
     /* 응답 꼬리가 모두 흐른 뒤 set(부팅 sync와 동일한 TX-during-TX 드랍 방지) */
     App_Bc95AtDelayWithFeed(APP_NBIOT_NCONFIG_QUERY_SETTLE_MS);
-    status = App_Bc95AtSendSimpleOkCommand(APP_BC95_AT_CMD_NCONFIG_AUTOCONNECT_OFF,
+    {
+        uint16_t setRxLen = 0u;
+        uint8_t  setTries;
+        uint8_t  setOk = APP_FALSE;
+
+        /* [STEER-SET-DIAG 2026-12-22] 0242 는 조회 타임아웃만 늘렸는데, 실측(12-22 13:41)
+         *  실패는 조회가 아니라 이 SET 단계였다(조회 1.13초 정상, 실패 status=32=FATAL).
+         *  응답 캡처 여부(rxLen)와 본문의 OK/ERROR 유무를 남겨 원인을 확정하고,
+         *  첫 시도 응답이 플러시와 겹쳐 유실되는 경우를 위해 1회 재시도한다.
+         *  SET 은 다음 부팅 NRB 1회 생략 최적화일 뿐이므로 세션 결과에는 영향이 없다. */
+        for (setTries = 0u; setTries < 2u; setTries++)
+        {
+            if (setTries != 0u)
+            {
+                App_Bc95AtDelayWithFeed(APP_NBIOT_NCONFIG_SET_RETRY_GAP_MS);
+            }
+            setRxLen = 0u;
+            status = App_Bc95AtSendCommand(APP_BC95_AT_CMD_NCONFIG_AUTOCONNECT_OFF,
+                                           g_appBc95AtRxBuf,
+                                           (uint16_t)sizeof(g_appBc95AtRxBuf),
                                            APP_BC95_AT_RX_TIMEOUT_MS,
-                                           "AT+NCONFIG=AUTOCONNECT,FALSE",
-                                           "[PowerOff]");
-    if (status == APP_STATUS_OK)
-    {
-        /* NVM 커밋 여유 후 전원 차단 */
-        App_Bc95AtDelayWithFeed(APP_NBIOT_NVM_WRITE_GAP_MS);
-        /* [NCONFIG-QUERY-SKIP] 다음 세션 부팅이 쿼리 없이 판정할 수 있게 기록 */
-        App_NbiotNcfgBkpSetState(1u);
-        APP_LOGN("NBIOT", "[PowerOff] AUTOCONNECT steering done -> next session boot NRB skippable");
-    }
-    else
-    {
-        APP_LOGW("NBIOT", "[PowerOff] AUTOCONNECT steering failed (status=%d) -> next boot NRB runs", (int)status);
+                                           &setRxLen);
+            if (status == APP_STATUS_OK)
+            {
+                if (App_Bc95AtCheckResponse((const char *)g_appBc95AtRxBuf, NULL) == APP_BC95_AT_OK)
+                {
+                    setOk = APP_TRUE;
+                    break;
+                }
+                status = APP_STATUS_FATAL;
+            }
+            APP_LOGW("NBIOT", "[PowerOff] AUTOCONNECT set try=%u failed (status=%d rxLen=%u ok=%u err=%u)",
+                     (unsigned)(setTries + 1u), (int)status, (unsigned)setRxLen,
+                     (unsigned)((strstr((const char *)g_appBc95AtRxBuf, "OK") != NULL) ? 1u : 0u),
+                     (unsigned)((strstr((const char *)g_appBc95AtRxBuf, "ERROR") != NULL) ? 1u : 0u));
+        }
+
+        if (setOk == APP_TRUE)
+        {
+            /* NVM 커밋 여유 후 전원 차단 */
+            App_Bc95AtDelayWithFeed(APP_NBIOT_NVM_WRITE_GAP_MS);
+            /* [NCONFIG-QUERY-SKIP] 다음 세션 부팅이 쿼리 없이 판정할 수 있게 기록 */
+            App_NbiotNcfgBkpSetState(1u);
+            APP_LOGN("NBIOT", "[PowerOff] AUTOCONNECT steering done (try=%u rxLen=%u) -> next session boot NRB skippable",
+                     (unsigned)(setTries + 1u), (unsigned)setRxLen);
+        }
+        else
+        {
+            APP_LOGW("NBIOT", "[PowerOff] AUTOCONNECT steering failed (status=%d) -> next boot NRB runs", (int)status);
+        }
+
     }
 }
 
