@@ -24,6 +24,8 @@ import subprocess
 import platform
 import glob
 import json
+import struct
+import tempfile
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from dataclasses import dataclass, field
@@ -130,7 +132,7 @@ def _apply_window_icon(win) -> None:
 
 
 APP_TITLE = "WL_wt 현장 유지보수 도구"
-APP_VERSION = "3.21.1"   # [CLI-ONLY 2026-12-15] GUI exe 를 CLI 로 오인해 실행하던 문제 수정   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
+APP_VERSION = "4.2.3"   # [CLI-ONLY 2026-12-15] GUI exe 를 CLI 로 오인해 실행하던 문제 수정   # [CUBE-GUI-FIX 2026-12-15] GUI 실행 환경 정리 + .lnk 우선 + 생존 확인
 # [v3.14.0 2026-12-03] 설정 항목을 운영/장치/정보 3분류 탭으로 분리.
 #   - 펌웨어 MCLI `CFG OP|DEV|INFO` 와 1:1 (qrep_domain, mgmt_domain 포함)
 #   - 적용은 "변경분만" SET (diff) · 서버 주소/포트/검침기번호는 경고 후 적용
@@ -180,6 +182,210 @@ def hex_covers_bootloader(path: str) -> bool:
     except OSError:
         return False
     return False
+
+
+# ──────────────────────────────────────────────────────────────
+# [APP-UPDATE 2026-12-21] 앱 전용 갱신용 hex 분석
+#   부트로더(4KB)는 건드리지 않고 앱 슬롯만 기록하려면, 파일이 정말 앱 전용인지
+#   (0x08001000 시작 / 부트로더 구간 미포함) 확인해야 한다. 더불어 이미지 헤더의
+#   저장 CRC 가 실제 계산값과 맞는지 파일 단계에서 미리 대조한다.
+#   CRC 는 펌웨어(post_build_crc.py)와 동일한 CRC-32/MPEG-2
+#   (poly 0x04C11DB7, init 0xFFFFFFFF, 반전/ xorout 없음).
+# ──────────────────────────────────────────────────────────────
+APP_BASE_ADDR_INT = 0x08001000
+
+
+def _hex_range(path: str) -> Tuple[int, int]:
+    """[BOOT-GUARD 2026-12-21] Intel HEX 가 덮는 (최소, 최대다음) 절대 주소."""
+    hi = 0
+    lo, hi_end = 0, 0
+    try:
+        with open(path, "r", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if len(line) < 11 or line[0] != ":":
+                    continue
+                try:
+                    n = int(line[1:3], 16)
+                    off = int(line[3:7], 16)
+                    typ = int(line[7:9], 16)
+                except ValueError:
+                    continue
+                if typ == 4:
+                    try:
+                        hi = int(line[9:13], 16) << 16
+                    except ValueError:
+                        continue
+                elif typ == 0 and n:
+                    start = hi + off
+                    if lo == 0 or start < lo:
+                        lo = start
+                    if start + n > hi_end:
+                        hi_end = start + n
+    except OSError:
+        return 0, 0
+    return lo, hi_end
+
+
+def _hex_max_addr(path: str) -> int:
+    """[FLASH-GUARD 2026-12-21] Intel HEX 가 덮는 마지막 바이트 다음 주소(절대).
+
+    CubeProgrammer 에 넘기기 전에 "이 이미지가 부품 Flash 안에 들어가는가"를
+    확인하려고 쓴다. 확장 선형 주소 레코드(:02000004)를 반영한다.
+    """
+    hi = 0
+    end_max = 0
+    try:
+        with open(path, "r", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if len(line) < 11 or line[0] != ":":
+                    continue
+                try:
+                    n = int(line[1:3], 16)
+                    off = int(line[3:7], 16)
+                    typ = int(line[7:9], 16)
+                except ValueError:
+                    continue
+                if typ == 4:
+                    try:
+                        hi = int(line[9:13], 16) << 16
+                    except ValueError:
+                        continue
+                elif typ == 0 and n:
+                    end = hi + off + n
+                    if end > end_max:
+                        end_max = end
+    except OSError:
+        return 0
+    return end_max
+FW_FLASHSIZE_REG = 0x1FF8007C     # 공장 기록 Flash 크기(KB). 부품 실물 기준 유일한 근거
+FW_EEPROM_ADDR = 0x08080000      # 데이터 EEPROM (2KB) — 설정·검침이력·시리얼
+FW_EEPROM_LEN = 0x100            # 앞 256B 만 대조(충분)
+FW_HDR_OFF = 0xC0                # BootImageHeader_t 위치 (벡터 테이블 48워드)
+FW_HDR_MAGIC = 0xDEADC0DE
+
+# 진행률 구간 가중치 (전체 %). 155KB 기록만 해도 UART 115200 8E1 에서
+# 60~90초, -v 검증이 또 같은 시간이라 검증을 별도 구간으로 떼어 둔다.
+FW_STAGE_RANGE = {
+    "connect": (10.0, 15.0),
+    "erase":   (15.0, 25.0),
+    "write":   (25.0, 75.0),
+    "verify":  (75.0, 95.0),
+}
+FW_STAGE_TEXT = {
+    "connect": "연결 중",
+    "erase":   "소거 중",
+    "write":   "기록 중",
+    "verify":  "검증 중",
+}
+
+# [PROGRESS-SMOOTH 2026-12-21] CubeProgrammer CLI 는 stdout 이 파이프면 4KB 블록
+# 버퍼로 출력한다(터미널이 아니므로 line buffering 이 아니다). 그래서 진행 막대가
+# 몇 초간 멈춰 있다가 한꺼번에 쏟아진다 — 실측 로그에도 "2% 4% ... 48%" 가 한 줄로
+# 도착했다. 자식 프로세스의 버퍼링은 우리가 바꿀 수 없으므로(PTY 없이는 불가),
+# 버스트 사이를 '경과 시간'으로 메워 막대가 부드럽게 흐르게 한다. 실제 퍼센트가
+# 도착하면 그 값이 우선한다.
+#   실측 처리량: 158,888 B / 54.219 s = 2,930 B/s (115200 8E1, 약 23.4 kbps 실효)
+FW_BPS_DEFAULT = 2930.0
+FW_RAMP_TICK = 0.2          # 보간 갱신 주기 (s)
+FW_RAMP_CAP = 0.96          # 단계 안에서 보간이 도달할 수 있는 최대 비율
+FW_VERIFY_FACTOR = 1.15     # 검증 예상 = 실측 기록시간 x 1.15
+FW_REENTER_SEC = 240.0      # 업데이트 후 자동 재진입 대기 (전원 재인가 여유)
+
+_CRC_TABLE = None
+
+
+def _crc_table():
+    global _CRC_TABLE
+    if _CRC_TABLE is None:
+        t = []
+        for i in range(256):
+            c = (i << 24) & 0xFFFFFFFF
+            for _ in range(8):
+                c = ((c << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if (c & 0x80000000) else ((c << 1) & 0xFFFFFFFF)
+            t.append(c)
+        _CRC_TABLE = t
+    return _CRC_TABLE
+
+
+def _mpeg2_crc32(data: bytes) -> int:
+    t = _crc_table()
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ t[((crc >> 24) ^ b) & 0xFF]
+    return crc
+
+
+def hex_app_info(path: str) -> dict:
+    """앱 전용 hex 를 해석해 시작주소/크기/CRC 를 돌려준다.
+
+    반환: {ok, msg, base, size, magic, stored, calc, covers_boot}
+      stored = 이미지 헤더(+0x08)에 박힌 CRC 필드
+      calc   = 같은 필드를 0 으로 치환해 계산한 CRC (일치해야 정상 산출물)
+    """
+    segs = []
+    base = 0
+    covers_boot = False
+    try:
+        with open(path, "r", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line.startswith(":") or len(line) < 11:
+                    continue
+                try:
+                    n = int(line[1:3], 16)
+                    addr = int(line[3:7], 16)
+                    typ = int(line[7:9], 16)
+                except ValueError:
+                    continue
+                if typ == 0x04:
+                    base = int(line[9:13], 16) << 16
+                elif typ == 0x02:
+                    base = int(line[9:13], 16) << 4
+                elif typ == 0x00 and n:
+                    start = base + addr
+                    if start < BOOT_REGION_END and (start + n) > 0x08000000:
+                        covers_boot = True
+                    if start >= APP_BASE_ADDR_INT:
+                        segs.append((start, bytes.fromhex(line[9:9 + n * 2])))
+    except OSError as e:
+        return {"ok": False, "msg": f"파일을 읽을 수 없습니다: {e}", "covers_boot": False}
+
+    if not segs:
+        return {"ok": False, "msg": "앱 영역(0x08001000~)에 데이터가 없습니다.",
+                "covers_boot": covers_boot}
+
+    lo = min(a for a, _ in segs)
+    hi = max(a + len(b) for a, b in segs)
+    img = bytearray(hi - lo)
+    for a, b in segs:
+        img[a - lo:a - lo + len(b)] = b
+
+    out = {"ok": True, "msg": "", "base": lo, "size": len(img),
+           "covers_boot": covers_boot, "magic": 0, "stored": 0, "calc": 0}
+
+    if lo != APP_BASE_ADDR_INT:
+        out["ok"] = False
+        out["msg"] = (f"시작 주소가 0x{lo:08X} 입니다. 앱 전용 hex 는 "
+                      f"0x{APP_BASE_ADDR_INT:08X} 에서 시작해야 합니다.")
+        return out
+
+    if len(img) < FW_HDR_OFF + 0x20:
+        out["ok"] = False
+        out["msg"] = "이미지가 너무 작아 헤더를 읽을 수 없습니다."
+        return out
+
+    out["magic"] = int.from_bytes(img[FW_HDR_OFF:FW_HDR_OFF + 4], "little")
+    out["stored"] = int.from_bytes(img[FW_HDR_OFF + 8:FW_HDR_OFF + 12], "little")
+    probe = bytearray(img)
+    probe[FW_HDR_OFF + 8:FW_HDR_OFF + 12] = b"\x00\x00\x00\x00"
+    out["calc"] = _mpeg2_crc32(bytes(probe))
+
+    if out["magic"] != FW_HDR_MAGIC:
+        out["ok"] = False
+        out["msg"] = f"이미지 헤더 magic 이 0x{out['magic']:08X} 입니다 (0xDEADC0DE 아님)."
+    return out
 
 
 BOOT_BAUD = 115200          # ROM 부트로더 (8E1, auto-baud)
@@ -851,19 +1057,59 @@ class WlwtLink:
             return token
         raise ProtocolError(f"초기화 요청 거부됨: {lines or '응답 없음'}")
 
-    def enter_fw_mode(self) -> None:
-        """장치를 BOOT0 상태로 리셋시킨다."""
-        self.drain()
-        self._write(b"FW\r\n")
-        t0 = time.time()
-        got = False
-        while time.time() - t0 < 3.0:
-            ln = self._readline(0.5)
-            if ln and FW_BYE in ln:
-                got = True
-                break
-        if not got:
-            raise ProtocolError("장치가 펌웨어 모드 진입을 확인하지 않았습니다.")
+    FW_ENTER_ACK_SEC = 4.0      # WLWT-FW 확인 대기
+
+    def enter_fw_mode(self, attempts: int = 3, on_line=None) -> str:
+        """장치를 BOOT0 상태로 리셋시킨다. 실제로 받은 줄을 돌려준다.
+
+        [FW-ENTER-RETRY 2026-12-21] 실측 19:3x: 6단계에서 업데이트 모드 전환이
+        되지 않았다. 종전에는 FW 를 **한 번만** 보내고 3초 기다린 뒤 실패로 끝냈다.
+        기기 쪽 라인 버퍼에 잔여 바이트가 남아 있으면 FW 가 잘린 명령으로 처리되어
+        ("F" 만 도착하고 줄이 끝나지 않음) 장치가 아무 응답도 하지 않는다.
+        이제 ① 보내기 전에 회선을 완전히 정리하고 ② 실패하면 세션을 다시 연 뒤
+        재시도하며 ③ 받은 줄을 모두 보존해 화면에 그대로 보여 준다.
+        """
+        seen = []
+        attempts = max(1, int(attempts))
+        for i in range(attempts):
+            try:
+                self._quiesce(quiet=0.15, limit=1.0)
+            except Exception:
+                pass
+            self.drain()
+            # 미완성 라인을 끊는다. 이후 FW 가 줄의 첫 토큰이 된다.
+            self._write(b"\r\n")
+            time.sleep(0.15)
+            self.drain()
+            self._write(b"FW\r\n")
+            self.last_activity = time.time()
+            t0 = time.time()
+            while time.time() - t0 < self.FW_ENTER_ACK_SEC:
+                ln = self._readline(0.4)
+                if ln is None:
+                    continue
+                txt = ln.strip()
+                if not txt:
+                    continue
+                seen.append(txt)
+                if on_line is not None:
+                    try:
+                        on_line(txt)
+                    except Exception:
+                        pass
+                if FW_BYE in ln:
+                    return " | ".join(seen[-4:])
+            if i + 1 < attempts:
+                try:
+                    self._resync()
+                except Exception:
+                    pass
+                time.sleep(0.3)
+        raise ProtocolError(
+            "장치가 업데이트 모드 전환을 확인하지 않았습니다.\n"
+            f"받은 줄: {(' | '.join(seen[-8:]) if seen else '없음')}\n\n"
+            "확인 순서 — ① 2단계 [진입]이 완료됐는지 ② 장치가 유휴 한도로 세션을 "
+            "닫지 않았는지(다시 진입) ③ [업데이트 모드 전환] 버튼으로 단독 시도")
 
     def exit_session(self) -> None:
         # [EXIT-GUARD] 장치가 응답한 적이 없으면 세션이 열려 있지 않다.
@@ -1186,7 +1432,8 @@ class ProgrammerCli:
         return {"cwd": d} if d and os.path.isdir(d) else {}
 
     def build_args(self, port: str, filename: str,
-                   addr: str = None, erase_all: bool = True) -> List[str]:
+                   addr: str = None, erase_all: bool = True,
+                   quiet: bool = True, reset: bool = True) -> List[str]:
         """STM32_Programmer_CLI 인자 목록.
 
         [BOOT-SPLIT 2026-12-18] 종전 기본값은 addr=0x08000000 + `-e all` 이었다.
@@ -1213,8 +1460,200 @@ class ProgrammerCli:
         ]
         if erase_all:
             args += ["-e", "all"]
-        args += ["-w", filename, addr, "-v", "-rst", "-q"]
+        args += ["-w", filename, addr, "-v"]
+        if reset:
+            args += ["-rst"]
+        # [PROGRESS 2026-12-21] -q 는 "Download in Progress [====] 42%" 출력까지
+        # 함께 끈다. 진행률을 쓰려면 -q 를 빼고 이 툴이 로그를 걸러야 한다.
+        if quiet:
+            args += ["-q"]
+        # [FLASH-GUARD 2026-12-21] 부품 Flash(F_SIZE 실측)보다 큰 이미지는 보내지 않는다.
+        #  128K 부품에 App192(155.2KB)를 기록하면 0x08020000 너머에서 실패해 앱이
+        #  반쪽만 남고 장치가 부트로더에 갇힌다. 보내기 전에 막고 구성을 알려 준다.
+        try:
+            base_int = int(str(addr), 16)
+        except ValueError:
+            base_int = 0
+        # [BOOT-GUARD 2026-12-21] 이미지가 부트로더 구간(0x08000000~0x08000FFF)을
+        #  덮으면 거부한다. WRP 를 걸지 않는 구성에서 부트로더를 지키는 최소 방어선.
+        _lo, _hi = _hex_range(filename)
+        if _lo and _lo < BOOT_REGION_END and _hi > 0x08000000:
+            raise ValueError(
+                f"이 hex 는 부트로더 구간을 덮습니다 (0x{_lo:08X} ~ 0x{_hi:08X}).\n"
+                "부트로더(0x08000000~0x08000FFF)는 현장에서 기록하지 않습니다.\n"
+                "앱 전용 hex(0x08001000 시작)를 쓰거나, 부트로더는 SWD 로 퓨징하십시오.")
+
+        kb_chip = int(getattr(self, "flash_kb", 0) or 0)
+        if kb_chip and base_int >= APP_BASE_ADDR_INT:
+            img_end = _hex_max_addr(filename)
+            limit = 0x08000000 + kb_chip * 1024
+            if img_end and img_end > limit:
+                raise ValueError(
+                    f"이 이미지는 Flash {kb_chip} KB 부품에 들어가지 않습니다.\n"
+                    f"  이미지 끝  0x{img_end:08X}\n"
+                    f"  Flash 끝  0x{limit:08X}  ({img_end - limit:,} B 초과)\n\n"
+                    f"128K 부품이면 App128 구성(앱 슬롯 126,976 B 이하)으로 다시 빌드하고,\n"
+                    f"192K 부품이면 F_SIZE 판독값을 먼저 확인하십시오.")
         return args
+
+    # ── 실행 (진행률 스트리밍) ───────────────────────────
+    def stream(self, args: List[str], on_line=None, on_pct=None,
+               timeout: float = 900.0) -> Tuple[int, str]:
+        """[PROGRESS 2026-12-21] CLI 출력을 실시간으로 읽어 진행률을 뽑는다.
+
+        CLI 는 진행 막대를 캐리지리턴(\\r)으로 같은 줄을 덮어가며 그린다. 텍스트
+        모드로 읽으면 \\r 이 \\n 으로 변환돼 막대가 수십 줄로 쌓이므로, 바이너리로
+        받아 \\r 과 \\n 을 모두 구분자로 쓴다(어느 쪽이든 동작).
+        """
+        kwargs = {}
+        if platform.system() == "Windows":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, close_fds=True,
+                **self.run_kwargs(), **kwargs)
+        except Exception as e:
+            return -1, f"실행 실패: {e}"
+
+        fd = proc.stdout.fileno()
+        buf = b""
+        t0 = time.time()
+        try:
+            while True:
+                if (time.time() - t0) > timeout:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    return -1, "시간 초과로 중단했습니다."
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                while True:
+                    # [PROGRESS-SMOOTH 2026-12-21] \b(0x08) 도 구분자로 쓴다.
+                    # CLI 는 막대를 백스페이스로 되돌리며 다시 그리는데, 종전에는
+                    # \r 과 \n 만 잘라서 \b 로 이어진 진행 조각이 개행을 만날 때까지
+                    # 한 덩어리로 쌓였다(증상: 막대가 멈췄다가 한 줄로 폭발).
+                    idx = [i for i in (buf.find(b"\n"), buf.find(b"\r"),
+                                       buf.find(b"\b")) if i >= 0]
+                    if not idx:
+                        break
+                    i = min(idx)
+                    raw, buf = buf[:i], buf[i + 1:]
+                    self._emit_line(raw, on_line, on_pct)
+            if buf:
+                self._emit_line(buf, on_line, on_pct)
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        try:
+            rc = proc.wait(timeout=30)
+        except Exception:
+            rc = -1
+        return rc, ""
+
+    @staticmethod
+    def _emit_line(raw: bytes, on_line, on_pct):
+        """한 조각을 해석해 진행률/로그로 나눈다.
+
+        [PROGRESS-SMOOTH 2026-12-21]
+          · 제어문자(\b, \x00 등)를 먼저 제거한다. 화면에 마름모(⯁)로 찍히던 원인.
+          · 퍼센트는 '가장 마지막' 값을 쓴다. 한 조각에 여러 개가 들어오면
+            첫 값(2%)이 아니라 최신 값(48%)이 맞다.
+          · 퍼센트 줄은 로그에 남기지 않고 진행률만 갱신한다(막대 잔해 방지).
+          · 단계 전환을 알리는 문구는 퍼센트가 없어도 로그로 남긴다.
+        """
+        text = raw.decode("utf-8", "replace")
+        text = "".join(ch for ch in text if ch >= " " or ch == "\t").strip()
+        if not text:
+            return
+
+        pcts = re.findall(r"(\d{1,3})\s*%", text)
+        if pcts and on_pct is not None:
+            try:
+                on_pct(min(100, int(pcts[-1])))
+            except ValueError:
+                pass
+            # 진행/막대 줄은 로그에 남기지 않는다. 단, 완료·오류는 남긴다.
+            keep = re.search(r"(complete|Complete|Verif|verified|Error|error|Fail|fail|Warning)",
+                             text)
+            if keep is None:
+                return
+            if len(pcts) > 1:
+                text = re.sub(r"\s*\d{1,3}\s*%", "", text).strip()
+                if not text:
+                    return
+
+        if on_line is not None:
+            on_line(text)
+
+    def read_mem(self, port: str, addr: int, length: int,
+                 timeout: float = 40.0) -> Tuple[bool, bytes, str]:
+        """플래시/EEPROM 을 읽어 바이트로 돌려준다 (-r)."""
+        if not _is_cli_path(self.path):
+            self.path = self.locate()
+        if not _is_cli_path(self.path):
+            return False, b"", "STM32CubeProgrammer 를 찾을 수 없습니다."
+        tmp = os.path.join(tempfile.gettempdir(),
+                           f"wlwt_rd_{os.getpid()}_{addr:08X}.bin")
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        args = [self.path, "-c", f"port={port}", f"br={BOOT_BAUD}",
+                "-r", f"0x{addr:08X}", f"0x{length:X}", tmp, "-q"]
+        kwargs = {}
+        if platform.system() == "Windows":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            r = subprocess.run(args, capture_output=True, text=True,
+                               timeout=timeout, errors="replace",
+                               **self.run_kwargs(), **kwargs)
+        except Exception as e:
+            return False, b"", f"읽기 실패: {e}"
+        log = ((r.stdout or "") + (r.stderr or "")).strip()
+        data = b""
+        try:
+            with open(tmp, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            pass
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        if r.returncode != 0 or len(data) < length:
+            return False, data, log or f"exit code {r.returncode}"
+        return True, data, log
+
+    def reset_device(self, port: str, timeout: float = 20.0) -> Tuple[bool, str]:
+        """기록 후 장치를 리셋해 새 앱으로 기동시킨다."""
+        if not _is_cli_path(self.path):
+            self.path = self.locate()
+        if not _is_cli_path(self.path):
+            return False, "STM32CubeProgrammer 를 찾을 수 없습니다."
+        args = [self.path, "-c", f"port={port}", f"br={BOOT_BAUD}", "-rst"]
+        kwargs = {}
+        if platform.system() == "Windows":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            r = subprocess.run(args, capture_output=True, text=True,
+                               timeout=timeout, errors="replace",
+                               **self.run_kwargs(), **kwargs)
+        except Exception as e:
+            return False, f"리셋 실패: {e}"
+        if r.returncode == 0:
+            return True, ""
+        return False, ((r.stdout or "") + (r.stderr or "")).strip()[:200]
 
     @staticmethod
     def parse_info(log: str) -> dict:
@@ -1255,7 +1694,159 @@ class ProgrammerCli:
         except Exception as e:
             return False, f"정보 읽기 실패: {e}", {}
         log = (r.stdout or "") + (r.stderr or "")
-        return r.returncode == 0, log.strip(), self.parse_info(log)
+        out = self.parse_info(log)
+        # [CHIP-KB-ONLY 2026-12-21] 부품 용량은 앱이 CFG 로 보고한다(실측 19:46:
+        #  flash_kb=128). 앱 보고값이 있으면 여기서 **아무 것도 더 읽지 않는다.**
+        #  19:46 실패의 원인은 6단계 진입 한 번에 CLI 를 5~6회 호출한 것이었다.
+        #  호출마다 COM 을 열고 닫는 동안 부트로더가 유휴/노이즈로 상태를 잃고,
+        #  결국 칩 정보가 오류로 끝난 뒤 장치가 앱으로 재부팅했다.
+        #  이제 정상 경로는 CLI 호출 **1회**(-ob displ)뿐이다.
+        known = int(getattr(self, "flash_kb", 0) or 0)
+        if known:
+            out["flash kb"] = known
+            out["flash kb src"] = "앱 보고"
+        else:
+            kb, src = self.read_flash_kb_ex(port, allow_probe=True)
+            if kb:
+                out["flash kb"] = kb
+                out["flash kb src"] = src
+                try:
+                    self.flash_kb = kb
+                except Exception:
+                    pass
+        return r.returncode == 0, log.strip(), out
+
+    def _fw_cli(self, port: str, extra, timeout: float):
+        """CLI 를 짧게 실행하고 (rc, 출력원문) 을 돌려준다. 공통 인자 처리를 모은다."""
+        if not _is_cli_path(self.path):
+            self.path = self.locate()
+        if not _is_cli_path(self.path):
+            return 127, "STM32CubeProgrammer 를 찾을 수 없습니다."
+        kwargs = {}
+        if platform.system() == "Windows":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        args = [self.path, "-c", f"port={port}", f"br={BOOT_BAUD}"] + list(extra)
+        t0 = time.time()
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                               errors="replace", **self.run_kwargs(), **kwargs)
+        except Exception as e:      # noqa: BLE001
+            dt = time.time() - t0
+            self._trace_cli(list(extra), 126, dt)
+            return 126, f"{e} 후 {dt:.1f}s"
+        dt = time.time() - t0
+        rc = r.returncode
+        self._trace_cli(list(extra), rc, dt)
+        return rc, ((r.stdout or "") + (r.stderr or "")).strip()
+
+    def _trace_cli(self, argv, rc: int, dt: float) -> None:
+        """[CLI-TRACE 2026-12-21] CLI 호출 1건의 (인자·exit·소요초)를 남긴다.
+
+        실측 19:46: 전환은 됐는데 칩 정보가 오류로 끝나고 장치가 재부팅했다.
+        6단계 진입 한 번에 CLI 를 여러 번 호출하는 구조라, 어느 호출이 오래
+        걸려 장치를 놓쳤는지 시간으로 확인할 수 있어야 한다.
+        """
+        tr = getattr(self, "_cli_trace", None)
+        if tr is None:
+            tr = []
+            try:
+                self._cli_trace = tr
+            except Exception:
+                return
+        op = " ".join(a for a in argv if not a.startswith("0x"))[:40]
+        tr.append((op, rc, round(dt, 1)))
+        if len(tr) > 40:
+            del tr[:-40]
+
+    def cli_trace_text(self) -> str:
+        tr = getattr(self, "_cli_trace", []) or []
+        if not tr:
+            return "CLI 호출 기록 없음"
+        return " · ".join(f"{o}({rc},{d}s)" for o, rc, d in tr)
+
+    def boot_alive(self, port: str, timeout: float = 25.0) -> Tuple[bool, str]:
+        """[BL-ALIVE 2026-12-21] 장치가 지금 UART 부트로더로 응답하는지 확인한다.
+
+        앱 모드면 CLI 의 connect 자체가 실패하므로, 연결 후 옵션바이트 조회가
+        성공하면 곧 "부트로더가 살아 있다" 는 뜻이다. 0227 에서 WRP 자동화를
+        걷어내며 read_option_bytes 를 지웠는데 0230 이 그 이름을 그대로 불러
+        `no attribute 'read_option_bytes'` 로 실패했다(실측 19:5x). 지금
+        존재하는 _fw_cli 를 그대로 쓰고, 실패 사유 원문도 함께 돌려준다.
+        """
+        rc, log = self._fw_cli(port, ["-ob", "displ"], timeout)
+        return (rc == 0), log
+
+    @staticmethod
+    def _ob_err_text(log: str) -> str:
+        """CLI 로그에서 배너/구분선을 걷어내고 실제 오류 문장만 남긴다."""
+        keep = []
+        for ln in (log or "").splitlines():
+            t = ln.strip()
+            if not t or set(t) <= set("-"):
+                continue
+            if "STM32CubeProgrammer v" in t:
+                continue
+            keep.append(t)
+        return (" / ".join(keep))[:500] or "(출력 없음)"
+
+    def read_flash_kb(self, port: str) -> int:
+        """Flash 크기(KB)를 장치에서 얻는다. 실패 시 0. (근거 문구는 flash kb src)"""
+        kb, _src = self.read_flash_kb_ex(port)
+        return kb
+
+    def read_flash_kb_ex(self, port: str, allow_probe: bool = True) -> Tuple[int, str]:
+        """(KB, 근거) — 근거는 'F_SIZE' 또는 '경계'.
+
+        [FSIZE 2026-12-21] -ob displ 의 Flash 크기는 Device ID 추정값이라 128K
+        부품에도 192K 로 찍힌다(실측). 부품 실물 값은 F_SIZE(0x1FF8007C)뿐인데,
+        UART 부트로더가 시스템 메모리 읽기를 거부하면 -r / -r32 둘 다 실패한다
+        (실측 18:37). 그때는 **플래시 경계 판정**으로 내려간다 — 부트로더의
+        Read Memory 는 공장 기록된 실제 용량으로 범위를 검사하므로, 128K 경계
+        (0x08020000)가 읽히면 192K, 안 읽히면 128K 다.
+        """
+        # 1) F_SIZE 직접 읽기 (-r32 는 콘솔로, -r 은 파일로)
+        rc, log = self._fw_cli(port, ["-r32", f"0x{FW_FLASHSIZE_REG:08X}", "1"], 40.0)
+        m = re.search(r"1FF8007C\s*:\s*(?:0x)?([0-9A-Fa-f]{1,8})", log or "", re.IGNORECASE)
+        if m:
+            kb = int(m.group(1), 16) & 0xFFFF
+            if 32 <= kb <= 512:
+                return kb, "F_SIZE"
+        # 2) 파일로 받는 방식 (-r) — CLI 버전에 따라 출력 형식이 다르다
+        try:
+            ok, data, _msg = self.read_mem(port, FW_FLASHSIZE_REG, 4)
+            if ok and len(data) >= 2:
+                kb = data[0] | (data[1] << 8)
+                if 32 <= kb <= 512:
+                    return kb, "F_SIZE"
+        except Exception:
+            pass
+        # 3) 플래시 경계 판정 — CLI 호출을 늘리므로 기본은 쓰지 않는다.
+        if not allow_probe:
+            return 0, ""
+        kb = self._probe_flash_kb(port)
+        return (kb, "경계") if kb else (0, "")
+
+    def _probe_flash_kb(self, port: str) -> int:
+        """플래시 경계를 읽어 용량을 판정한다. 0 = 판정 실패.
+
+        192K 경계(0x08030000)가 읽히면 256K 이상, 128K 경계(0x08020000)가
+        읽히면 192K, 둘 다 거부되면 128K. 범위를 벗어난 주소는 부트로더가
+        NACK 하므로 예외/Access denied 가 곧 "그 용량이 아님" 이다.
+        """
+        def readable(addr: int) -> bool:
+            try:
+                ok, data, _m = self.read_mem(port, addr, 4)
+            except Exception:
+                return False
+            return bool(ok) and len(data) >= 4
+        if readable(0x08030000):
+            return 256
+        if readable(0x08020000):
+            return 192
+        # 128K 경계가 거부됐다 → 128K (한 번 더 확인: 마지막 4바이트는 읽혀야 한다)
+        if readable(0x0801FFFC):
+            return 128
+        return 0
 
     GUI_NAME = "STM32CubeProgrammer.exe"
 
@@ -1622,12 +2213,33 @@ class FieldToolApp(tk.Tk):
         self._close_pending = False
         # 장치를 BOOT0 로 넘겨 포트를 닫아 둔 상태인지 (칩 정보 읽기 직후)
         self._fw_ready = False
+        # [CHIP-STALE 2026-12-21] 마지막으로 성공한 칩 정보와 그 시각.
+        #  장치 세션이 바뀌면(포트 열기/닫기, 진입, 업데이트 완료) 무효화한다.
+        self._chip_text = ""
+        self._chip_ts = ""
+        self._chip_kb = 0
         # [JOB-GEN 2026-11-30] 작업 세대. 포트를 닫거나 새 작업을 시작하면 증가시켜
         # 이전 작업 스레드의 결과가 뒤늦게 도착해도 무시한다.
         self._job_gen = 0
         self.prog = None
         self.btn_close_port = None
         self.lbl_busy = None
+        # [APP-UPDATE 2026-12-21] 6단계 앱 전용 갱신 상태
+        self._fw_file = None
+        self._fw_stage = "connect"
+        self._fw_last_p = 0.0
+        self._fw_eta = ""
+        self._fw_ramp = {}
+        self._fw_ramp_stop = None
+        self._fw_pbar = None
+        self._fw_log = None
+        self.lbl_fwpct = None
+        self.lbl_fwstage = None
+        self.lbl_fwinfo = None
+        self.btn_fw_auto = None
+        # [FW-MUTEX 2026-12-21] 자동 업데이트 / 수동 GUI 는 서로 배타적이다.
+        self._fw_auto_running = False
+        self._fw_gui_active = False
 
         # 준비 화면을 먼저 띄우고, 무거운 초기화는 _boot_tick 이 단계별로 실행한다.
         self._splash = _Splash(self)
@@ -2111,71 +2723,609 @@ class FieldToolApp(tk.Tk):
         self.lbl_erase.pack(anchor="w", padx=26, pady=(8, 0))
 
     # ── STEP 6 : 펌웨어 업데이트 ─────────────────────────
-    def _build_step_fw(self, f):
+    # [APP-UPDATE 2026-12-21] 앱 전용 자동 갱신.
+    #  부트로더(4KB @0x08000000)는 건드리지 않고 앱 슬롯(0x08001000~)만 기록한다.
+    #  -e all 을 쓰지 않으므로 쓰기 도중 전원이 끊겨도 부트로더가 살아 있고,
+    #  새 앱의 CRC 가 깨져도 boot_min 이 ROM 부트로더로 넘겨 UART 재시도가 된다.
+    #  GUI 는 "수동" 버튼으로 남겨 둔다(CLI 미설치·SWD 복구·옵션바이트 등).
+    def _build_step_fw(self, outer):
+        # [FW-SCROLL 2026-12-21] 창 높이(800)에서 6단계 내용이 넘쳐 마지막에 pack 된
+        # 버튼 행이 0 높이로 잘렸다(실측: CLI/GUI 경로 두 줄 추가 후 [자동 업데이트]가
+        # 사라짐). 내용 전체를 캔버스에 담아 세로 스크롤이 되게 하고, 버튼 행은
+        # 로그창보다 **먼저** pack 해서 어떤 창 높이에서도 항상 보이게 한다.
+        canvas = tk.Canvas(outer, bg=C_WHITE, highlightthickness=0, bd=0)
+        vsb = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        f = tk.Frame(canvas, bg=C_WHITE)
+        win = canvas.create_window((0, 0), window=f, anchor="nw")
+
+        def _on_conf(_evt=None):
+            try:
+                canvas.configure(scrollregion=canvas.bbox("all"))
+                canvas.itemconfigure(win, width=canvas.winfo_width())
+            except Exception:
+                pass
+
+        f.bind("<Configure>", _on_conf)
+        canvas.bind("<Configure>", _on_conf)
+
+        def _wheel(evt):
+            try:
+                canvas.yview_scroll(int(-1 * (evt.delta / 120)), "units")
+            except Exception:
+                pass
+
+        def _enter(_e=None):
+            canvas.bind_all("<MouseWheel>", _wheel)
+
+        def _leave(_e=None):
+            canvas.unbind_all("<MouseWheel>")
+
+        canvas.bind("<Enter>", _enter)
+        canvas.bind("<Leave>", _leave)
+        self._fw_canvas = canvas
+
         self._card_header(f, 5)
 
-        tk.Label(f, text="이 툴은 펌웨어 기록(fusing)을 제공하지 않습니다. "
-                         "기록은 STM32CubeProgrammer 로 하십시오.",
+        tk.Label(f, text="앱만 갱신합니다 (부트로더 유지). 파일은 0x08001000 에서 시작하는 "
+                         "앱 전용 hex 여야 하며, 부트로더를 포함한 *_combined.hex 는 거부합니다.",
                  bg=C_WHITE, fg=C_TEXT, font=ui_font(10, True),
-                 wraplength=780, justify="left", anchor="w").pack(
+                 wraplength=800, justify="left", anchor="w").pack(
             fill="x", padx=26, pady=(14, 6))
+
+        # [PATHS-VIEW 2026-12-21] CLI / GUI 실행 파일 위치를 칩 정보 위에 상시 표시.
+        self.lbl_paths = tk.Label(f, text="CLI  —\nGUI  —", bg=C_WHITE, fg=C_MUTED,
+                                  font=("Consolas", 8), wraplength=820,
+                                  justify="left", anchor="w")
+        self.lbl_paths.pack(fill="x", padx=26, pady=(0, 8))
+        self._gui_path = getattr(self, "_gui_path", "") or ""
 
         self.lbl_chip = tk.Label(f, text="칩 정보: 6단계에 들어오면 업데이트 모드 전환을 묻고 자동으로 읽습니다 (2단계 진입 상태 필요)",
                                  bg=C_WHITE, fg=C_MUTED, font=ui_font(10, True),
-                                 wraplength=780, justify="left", anchor="w")
+                                 wraplength=800, justify="left", anchor="w")
         self.lbl_chip.pack(fill="x", padx=26, pady=(0, 10))
 
+        frow = tk.Frame(f, bg=C_WHITE)
+        frow.pack(fill="x", padx=26, pady=(0, 4))
+        tk.Label(frow, text="펌웨어", bg=C_WHITE, fg=C_TEXT,
+                 font=ui_font(10)).pack(side="left")
+        self.var_fwfile = tk.StringVar(value="")
+        tk.Entry(frow, textvariable=self.var_fwfile, state="readonly",
+                 readonlybackground=C_RO, fg=C_TEXT, relief="flat",
+                 font=ui_font(9)).pack(side="left", fill="x", expand=True, padx=(10, 8))
+        ttk.Button(frow, text="찾아보기", style="Big.TButton",
+                   command=self._fw_pick_file).pack(side="left")
+
+        self.lbl_fwinfo = tk.Label(f, text="파일을 선택하십시오.",
+                                   bg=C_WHITE, fg=C_MUTED, font=ui_font(9),
+                                   wraplength=800, justify="left", anchor="w")
+        self.lbl_fwinfo.pack(fill="x", padx=26, pady=(0, 8))
+
+        prow = tk.Frame(f, bg=C_WHITE)
+        prow.pack(fill="x", padx=26, pady=(0, 2))
+        self._fw_pbar = ttk.Progressbar(prow, mode="determinate", maximum=100.0)
+        self._fw_pbar.pack(side="left", fill="x", expand=True)
+        self.lbl_fwpct = tk.Label(prow, text="0%", bg=C_WHITE, fg=C_NAVY,
+                                  font=ui_font(10, True), width=6, anchor="e")
+        self.lbl_fwpct.pack(side="left", padx=(10, 0))
+
+        self.lbl_fwstage = tk.Label(f, text="대기", bg=C_WHITE, fg=C_MUTED,
+                                    font=ui_font(10, True), anchor="w")
+        self.lbl_fwstage.pack(fill="x", padx=26, pady=(0, 8))
+
         btnrow = tk.Frame(f, bg=C_WHITE)
-        btnrow.pack(anchor="w", padx=26, pady=(0, 10))
-        # [AUTO-CHIP 2026-12-15] [칩 정보 읽기] 버튼 삭제 — 6단계 진입 시 자동 실행.
+        btnrow.pack(anchor="w", padx=26, pady=(0, 8))
         self.btn_chip = None
-        self.btn_cube = ttk.Button(btnrow, text="STM32CubeProgrammer 열기", style="Accent.TButton",
-                                   command=self._do_open_cube)
-        self.btn_cube.pack(side="left")
-        ttk.Button(btnrow, text="경로 직접 지정", style="Big.TButton",
-                   command=self._pick_cli).pack(side="left", padx=(10, 0))
-        ttk.Button(btnrow, text="탐색 내역", style="Big.TButton",
-                   command=self._show_cli_diag).pack(side="left", padx=(10, 0))
+        self.btn_fw_auto = ttk.Button(btnrow, text="자동 업데이트", style="Accent.TButton",
+                                      command=self._do_fw_auto)
+        self.btn_fw_auto.pack(side="left")
+        self.btn_cube = ttk.Button(btnrow, text="수동 (CubeProgrammer GUI)",
+                                   style="Big.TButton", command=self._do_open_cube)
+        self.btn_cube.pack(side="left", padx=(10, 0))
+        # [BTN-TRIM 2026-12-21] 용량 진단 / 업데이트 모드 전환 단독 버튼 제거.
+        #  용량은 앱 CFG 보고(flash_kb)로 확정되고(실측 128), 모드 전환은
+        #  6단계가 직접 한다. 버튼이 늘면 같은 COM 포트를 두 경로가 잡을
+        #  위험만 커진다.
+        # [PATHS-VIEW 2026-12-21] 경로 직접 지정·탐색 내역 버튼 제거.
+        #  CLI/GUI 경로는 위에 상시 표시되고, 없을 때는 각 버튼이 직접 지정 창을 띄운다.
 
         self.lbl_cli = tk.Label(f, text="", bg=C_WHITE, fg=C_MUTED, font=ui_font(9),
-                                wraplength=780, justify="left", anchor="w")
+                                wraplength=800, justify="left", anchor="w")
         self.lbl_cli.pack(fill="x", padx=26, pady=(0, 10))
+
+        self._fw_log = tk.Text(f, height=6, bg="#0f1d33", fg="#d7e3f5",
+                               font=("Consolas", 8), relief="flat",
+                               insertbackground="#d7e3f5", wrap="none")
+        self._fw_log.pack(fill="both", expand=True, padx=26, pady=(0, 10))
 
         guide = tk.Frame(f, bg="#f4f7fb", highlightthickness=1,
                          highlightbackground=C_LINE)
         guide.pack(fill="x", padx=26, pady=(0, 12))
-        tk.Label(guide, text="기록 절차 (STM32CubeProgrammer)", bg="#f4f7fb", fg=C_NAVY,
+        tk.Label(guide, text="수동 기록 절차 (CubeProgrammer GUI)", bg="#f4f7fb", fg=C_NAVY,
                  font=ui_font(10, True), anchor="w").pack(fill="x", padx=14, pady=(10, 4))
+        # [GUIDE-RED 2026-12-21] 부트로더를 지우는 유일한 실수를 눈에 띄게 만든다.
+        #  같은 줄에 섞여 있으면 읽고 넘어가므로 별도 줄 + 붉은 굵은 글씨로 분리.
         steps = (
-            "1. 6단계에 들어오면 업데이트 모드 전환을 확인한 뒤, 장치를 부트로더로 넘기고 칩/RDP 를 표시합니다.",
-            "2. [STM32CubeProgrammer 열기] 로 GUI 실행 → UART 선택 → "
-            "Port: COM4 / Baudrate: 115200 / Parity: Even / Data: 8 / Stop: 1",
-            "3. [Open file] 로 부트로더까지 포함한 *_combined.hex 를 선택 → "
-            "[Full chip erase] → [Download] → [Verify].  "
-            "앱 전용 hex(app128/app192)를 0x08000000 에 쓰면 4KB 부트로더가 지워집니다.",
-            "4. 전원을 재인가하거나 자석으로 리셋한 뒤, 2단계에서 다시 진입하고 "
-            "3단계에서 fw_ver 를 확인합니다.",
+            ("1. 6단계 진입 시 업데이트 모드 전환을 확인하면 장치가 부트로더로 재시작되고 COM 포트가 해제됩니다.", False),
+            ("2. [수동 (CubeProgrammer GUI)] 실행 → UART 선택 → "
+             "Port: COM4 / Baudrate: 115200 / Parity: Even / Data: 8 / Stop: 1", False),
+            ("3. [Open file] 로 앱 전용 hex 선택  →  [Download]  →  [Verify]", False),
+            ("      ⚠  [Full chip erase] 를 누르지 마십시오 — 4KB 부트로더가 지워지면 "
+             "SWD 로만 복구할 수 있습니다.", True),
+            ("4. 전원을 재인가하거나 자석으로 리셋한 뒤 2단계에서 다시 진입해 3단계 fw_ver 를 확인합니다.", False),
         )
-        for line in steps:
-            tk.Label(guide, text=line, bg="#f4f7fb", fg=C_TEXT, font=ui_font(9),
-                     wraplength=750, justify="left", anchor="w").pack(
-                fill="x", padx=14, pady=1)
-        tk.Label(guide, text="CLI 예시 (복사해서 사용)",
+        for line, warn in steps:
+            tk.Label(guide, text=line, bg="#f4f7fb",
+                     fg=(C_ERR if warn else C_TEXT),
+                     font=ui_font(9, True) if warn else ui_font(9),
+                     wraplength=770, justify="left", anchor="w").pack(
+                fill="x", padx=14, pady=((4, 2) if warn else 1))
+        tk.Label(guide, text="CLI 예시 (앱 전용 · 부트로더 보존)",
                  bg="#f4f7fb", fg=C_MUTED, font=ui_font(8), anchor="w").pack(
             fill="x", padx=14, pady=(8, 2))
         self.txt_cmd = tk.Text(guide, height=2, bg="#0f1d33", fg="#d7e3f5",
                                font=("Consolas", 8), relief="flat", wrap="word",
                                insertbackground="#d7e3f5")
         self.txt_cmd.pack(fill="x", padx=14, pady=(0, 12))
-        # [BOOT-SPLIT 2026-12-18] 부트로더를 포함한 결합 hex 를 쓴다.
-        # 앱 전용 hex 를 0x08000000 에 쓰면 부트로더가 사라진다.
         self.txt_cmd.insert("1.0",
                             r'"<CubeProgrammer>\bin\STM32_Programmer_CLI.exe" -c port=COM4 br=115200 '
-                            "-e all -w bootapp192_combined.hex 0x08000000 -v -rst")
+                            "-w bootapp192.hex 0x08001000 -v -rst")
+        self.after(300, self._update_paths)
 
-        # [CLI-ASYNC 2026-12-15] 부팅 중에는 탐색/실행하지 않는다(6단계 진입 시 확인).
-        self.lbl_cli.configure(text="6단계 진입 시 STM32CubeProgrammer 를 확인합니다.",
-                               fg=C_MUTED)
+    # ── 6단계 : 앱 전용 자동 갱신 ────────────────────────
+    def _fw_log_add(self, text: str):
+        try:
+            w = self._fw_log
+            if w is None:
+                return
+            w.insert("end", str(text) + "\n")
+            w.see("end")
+        except Exception:
+            pass
+
+    def _fw_prog(self, pct, stage: str = ""):
+        """진행률 갱신. [PROGRESS-SMOOTH] 뒤로 가지 않는다(단조 증가)."""
+        try:
+            p = max(0.0, min(100.0, float(pct)))
+            if p < getattr(self, "_fw_last_p", 0.0):
+                p = getattr(self, "_fw_last_p", 0.0)
+            self._fw_last_p = p
+            if self._fw_pbar is not None:
+                self._fw_pbar["value"] = p
+            if self.lbl_fwpct is not None:
+                self.lbl_fwpct.configure(text=f"{int(p)}%")
+            if stage and self.lbl_fwstage is not None:
+                eta = getattr(self, "_fw_eta", "")
+                self.lbl_fwstage.configure(
+                    text=f"{stage} … {int(p)}%" + (f" · {eta}" if eta else ""), fg=C_MUTED)
+        except Exception:
+            pass
+
+    # ── 칩 정보 표시 (옛값 무효화) ───────────────────────
+    def _chip_ok(self, text: str):
+        """[CHIP-STALE 2026-12-21] 정상 판독. 읽은 시각을 함께 남겨 옛값임을 알 수 있게 한다."""
+        self._chip_text = text
+        self._chip_ts = time.strftime("%H:%M:%S")
+        if self.lbl_chip is not None:
+            try:
+                self.lbl_chip.configure(text=f"{text}   ·  읽은 시각 {self._chip_ts}", fg=C_OK)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _flash_desc(info: dict) -> str:
+        """[KB-ONLY 2026-12-21] Flash 크기는 앱이 CFG 로 보고한 flash_kb 하나만 쓴다.
+
+        CLI(-ob displ)가 보고하는 Flash size 는 Device ID(0x447)로 추정한 패밀리
+        최대값이라, 128K 부품에도 "192 KB" 로 찍힌다(실측 19:46). 그 값을 옆에
+        병기하면 "192 인가 128 인가" 를 매번 다시 보게 되므로 **표시하지 않는다.**
+        20:06 지적: 이전 판올 v4.2.2 에서 여전히 "CLI 표시 192 KB 추정 — 무시"
+        가 붙어 나왔다(아래 분기에 잔여). 이제 문구 자체를 만들지 않는다.
+        """
+        kb = info.get("flash kb") or 0
+        src = info.get("flash kb src") or ""
+        if kb:
+            tag = {"앱 보고": "앱 보고", "F_SIZE": "F_SIZE 실측"}.get(src, "플래시 경계 판정")
+            return f"Flash {kb} KB ({tag})"
+        return "Flash ? KB — 앱 보고(flash_kb) 대기"
+
+    def _chip_note(self, text: str = "", fg: str = C_MUTED):
+        """안내/경고 표시. 이전 판독값은 더 이상 유효하지 않으므로 지운다."""
+        self._chip_text = ""
+        self._chip_ts = ""
+        self._chip_kb = 0
+        if self.lbl_chip is not None:
+            try:
+                self.lbl_chip.configure(text=text, fg=fg)
+            except Exception:
+                pass
+
+    def _chip_clear(self, text: str = "칩 정보: — (아직 읽지 않음)",
+                    fg: str = C_MUTED):
+        self._chip_note(text, fg)
+
+    def _fw_buttons_busy(self, running: bool):
+        """[FW-MUTEX 2026-12-21] 자동/수동 버튼을 함께 잠그고 함께 푼다.
+
+        두 버튼은 같은 COM 포트를 쓰므로 동시에 살아 있으면 안 된다.
+        """
+        state = "disabled" if running else "normal"
+        for b in (getattr(self, "btn_fw_auto", None), getattr(self, "btn_cube", None)):
+            if b is None:
+                continue
+            try:
+                b.configure(state=state)
+            except Exception:
+                pass
+
+    def _gui_still_running(self) -> bool:
+        """[FW-MUTEX 2026-12-21] CubeProgrammer GUI 프로세스가 살아 있는지 확인."""
+        try:
+            if platform.system() == "Windows":
+                r = subprocess.run(
+                    ["tasklist", "/FI", "IMAGENAME eq STM32CubeProgrammer.exe", "/NH"],
+                    capture_output=True, text=True, timeout=8, errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return "stm32cubeprogrammer" in (r.stdout or "").lower()
+            r = subprocess.run(["pgrep", "-f", "STM32CubeProgrammer"],
+                               capture_output=True, text=True, timeout=8)
+            return r.returncode == 0 and bool((r.stdout or "").strip())
+        except Exception:
+            return False
+
+    def _fw_finish(self, ok: bool, msg: str):
+        self._busy = False
+        self._fw_auto_running = False
+        # [CHIP-STALE 2026-12-21] 업데이트가 끝나면 장치는 더 이상 부트로더에 있지
+        # 않다. _fw_ready 를 남겨 두면 다음에 6단계를 눌러도 "_fw_ready == True" 로
+        # 조기 반환해 칩 정보를 **다시 읽지 않고** 옛 문자열이 그대로 남았다
+        # (실측: v4.1.3 에서 2회차 이후 판독값이 갱신되지 않음).
+        self._fw_ready = False
+        self._chip_clear("칩 정보: — (업데이트 완료 · 다음 진입 후 6단계에서 새로 읽습니다)")
+        self._fw_buttons_busy(False)
+        if ok:
+            self._fw_prog(100, "완료")
+            if self.lbl_fwstage is not None:
+                self.lbl_fwstage.configure(text="완료 — " + msg, fg=C_OK)
+            self.log("앱 업데이트 완료 — 장치는 부트로더(업데이트 모드)에 있습니다")
+            # [NO-AUTO-ENTER 2026-12-21] 자동 재진입을 없앴다. 재인가 시점은 현장
+            #  상황(계량기 선 분리, 자석 준비, 검침 일정)에 달려 있어 툴이 앞서
+            #  나가면 오히려 혼란스럽다. 완료 창은 "다음에 무엇을 할지"만 알린다.
+            messagebox.showinfo(
+                APP_TITLE,
+                msg + "\n\n"
+                "기록·검증·헤더 대조를 모두 마쳤습니다.\n"
+                "장치는 지금 부트로더(업데이트 모드)에 있습니다.\n\n"
+                "다음 순서로 진행하십시오.\n"
+                "   1) 전원을 뺐다가 다시 넣습니다 (또는 자석을 3초 이상 댑니다).\n"
+                "   2) 새 앱으로 기동하며 부저가 울립니다.\n"
+                "   3) [2. 장치 진입] 에서 [장치 진입 대기 시작] 을 누른 뒤\n"
+                "      자석을 3초 이상 대고 떼십시오.\n"
+                "   4) [3. 상태 확인] 에서 fw_ver 이 새 버전인지 확인합니다.\n\n"
+                "부트로더는 그대로이므로 전원이 끊겨도 복구됩니다.",
+                parent=self)
+        else:
+            if self.lbl_fwstage is not None:
+                self.lbl_fwstage.configure(text="실패 — " + msg, fg=C_WARN)
+            self.log("앱 업데이트 실패: " + msg)
+            messagebox.showerror(APP_TITLE, msg, parent=self)
+
+    def _fw_pick_file(self):
+        path = filedialog.askopenfilename(
+            title="앱 전용 펌웨어 hex 선택 (0x08001000 시작)",
+            filetypes=[("Intel HEX", "*.hex"), ("모든 파일", "*.*")],
+            parent=self)
+        if not path:
+            return
+        info = hex_app_info(path)
+        name = os.path.basename(path)
+        if not info.get("ok", False):
+            self._fw_file = None
+            self.var_fwfile.set(name)
+            self.lbl_fwinfo.configure(text=f"{name} — 사용할 수 없음: {info.get('msg','')}",
+                                      fg=C_WARN)
+            return
+        self._fw_file = path
+        self.var_fwfile.set(name)
+        crc_ok = (info["stored"] == info["calc"])
+        head = ("부트로더 포함(combined) — 앱 전용 갱신에 쓸 수 없습니다."
+                if info["covers_boot"] else "앱 전용 확인")
+        detail = (f"{head} · 0x{info['base']:08X} · {info['size']:,} B "
+                  f"({info['size'] / 1024:.1f} KB) · CRC 0x{info['stored']:08X}")
+        if not crc_ok:
+            detail += f" · CRC 불일치(계산 0x{info['calc']:08X})"
+        # [FILE-PATH 2026-12-21] 파일 이름만 보이면 어느 폴더의 산출물인지 알 수 없다.
+        detail += "\n경로: " + path
+        self.lbl_fwinfo.configure(
+            text=detail, fg=(C_WARN if (info["covers_boot"] or not crc_ok) else C_OK))
+
+    def _fw_port(self) -> str:
+        for obj, name in ((self, "_port_name"), (self, "_port"),
+                          (self.state_, "port"), (self.state_, "port_name"),
+                          (self.state_, "com")):
+            try:
+                v = getattr(obj, name, None)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            except Exception:
+                continue
+        return "COM4"
+
+    def _do_fw_auto(self):
+        if self._busy or getattr(self, "_fw_auto_running", False):
+            return
+        # [FW-MUTEX 2026-12-21] 수동 GUI 가 떠 있는 동안은 자동 기록을 막는다.
+        #  같은 COM 포트를 두 프로세스가 동시에 잡으면 기록이 중간에 깨진다.
+        if getattr(self, "_fw_gui_active", False) and self._gui_still_running():
+            messagebox.showwarning(
+                APP_TITLE,
+                "STM32CubeProgrammer(GUI) 가 실행 중입니다.\n\n"
+                "같은 COM 포트를 두 프로그램이 동시에 잡으면 기록이 실패합니다.\n"
+                "GUI 를 닫은 뒤 [자동 업데이트] 를 다시 누르십시오.", parent=self)
+            return
+        self._fw_gui_active = False
+        # [CLI-ENSURE 2026-12-21] CLI 가 없으면 여기서 직접 지정을 받고 이어서 진행.
+        if not self._ensure_cli(interactive=True):
+            return
+        path = self._fw_file
+        if not path:
+            messagebox.showwarning(APP_TITLE, "펌웨어 파일을 먼저 선택하십시오.", parent=self)
+            return
+        info = hex_app_info(path)
+        if not info.get("ok", False):
+            messagebox.showerror(APP_TITLE, info.get("msg", "hex 를 읽을 수 없습니다."), parent=self)
+            return
+        if info["covers_boot"]:
+            messagebox.showerror(
+                APP_TITLE,
+                "부트로더(0x08000000~0x08000FFF)를 포함한 hex 입니다.\n\n"
+                "앱 전용 갱신에는 쓸 수 없습니다. Boot+App 구성을 빌드할 때 나오는\n"
+                "앱 전용 hex(예: bootapp192.hex, app192.hex)를 선택하십시오.",
+                parent=self)
+            return
+        if info["stored"] != info["calc"]:
+            messagebox.showerror(
+                APP_TITLE,
+                f"hex 의 CRC 필드가 계산값과 다릅니다.\n"
+                f"저장 0x{info['stored']:08X} / 계산 0x{info['calc']:08X}\n\n"
+                "빌드 산출물이 손상되었거나 post_build_crc.py 가 적용되지 않았습니다.",
+                parent=self)
+            return
+        if not self._fw_ready:
+            messagebox.showinfo(
+                APP_TITLE,
+                "장치가 아직 업데이트 모드가 아닙니다.\n\n"
+                "2단계에서 유지보수 모드로 진입한 뒤 [6. 펌웨어 업데이트] 를 눌러\n"
+                "업데이트 모드로 전환하십시오.",
+                parent=self)
+            return
+
+        port = self._fw_port()
+        self._busy = True
+        self._fw_auto_running = True
+        self._cancel = False
+        gen = self._job_gen = self._job_gen + 1
+        self._fw_stage = "connect"
+        # [PROGRESS-RESET 2026-12-21] 앞 실행에서 단조 증가 상한(_fw_last_p)이
+        # 100 에 남아 있으면 새 실행의 prog(0) 이 100 으로 잘려 진행바가 100% 에서
+        # 시작했다(실측 보고 15:59). 실행 시작 시 기준값을 되돌린다.
+        self._fw_last_p = 0.0
+        self._fw_eta = ""
+        self._fw_ramp = {"stage": "connect", "lo": 0.0, "hi": 0.0,
+                         "dur": 0.0, "t0": time.time(), "done": 0.0}
+        try:
+            if self._fw_log is not None:
+                self._fw_log.delete("1.0", "end")
+        except Exception:
+            pass
+        self._fw_prog(0, "준비 중")
+        self._fw_buttons_busy(True)
+        self._fw_log_add(f"포트 {port} · 앱 전용 갱신 시작")
+        self._fw_log_add(f"파일 {os.path.basename(path)}")
+
+        def worker():
+            try:
+                ok, msg = self._fw_update_job(path, info, port, gen)
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"내부 오류: {e}"
+            self.q.put(("ui", ("fw", ("done", ok, msg)), None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ── 진행률 보간 ──────────────────────────────────────
+    def _fw_ramp_set(self, stage: str, dur: float, done: float = 0.0):
+        """단계 진입: 버스트 사이를 시간으로 채울 기준을 잡는다.
+
+        dur  = 예상 소요(초). 크기/처리량으로 계산해 넘긴다.
+        done = 이 단계의 시작 오프셋(0~1). 기록 도중 진입한 경우 진행분을 반영.
+        """
+        lo, hi = FW_STAGE_RANGE.get(stage, (0.0, 100.0))
+        self._fw_ramp = {"stage": stage, "lo": lo, "hi": hi,
+                         "dur": float(dur), "t0": time.time(), "done": float(done)}
+
+    def _fw_ramp_start(self, emit, alive):
+        """보간 스레드. 실제 퍼센트가 앞서 있으면 아무것도 하지 않는다."""
+        self._fw_ramp_stop = threading.Event()
+        stop = self._fw_ramp_stop
+
+        def run():
+            while not stop.is_set():
+                r = dict(self._fw_ramp)
+                if r.get("dur", 0.0) > 0.0:
+                    elapsed = time.time() - r["t0"]
+                    # [PROGRESS-RAMP 2026-12-21] 상한을 96% 로 낮춘다. 예상 시간을
+                    # 넘기면 98.5% 에 붙어 "멈춘 것처럼" 보이던 문제(검증 단계 실측:
+                    # 예상 54s, 실제 120s)를 막는다.
+                    frac = min(FW_RAMP_CAP, elapsed / r["dur"])
+                    if r.get("done", 0.0) > 0.0:
+                        frac = max(frac, r["done"])
+                    est = r["lo"] + (r["hi"] - r["lo"]) * frac
+                    left = max(0.0, r["dur"] - elapsed)
+                    if alive():
+                        emit(est, FW_STAGE_TEXT.get(r["stage"], "진행"), left)
+                if stop.wait(FW_RAMP_TICK):
+                    break
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return stop
+
+    def _fw_stream(self, args, log, prog, size_bytes: int = 0, bps: float = None,
+                   initial_stage: str = "write", initial_done: float = 0.0) -> int:
+        """CLI 출력을 단계/퍼센트로 매핑해 진행률을 갱신한다."""
+        bps = bps or FW_BPS_DEFAULT
+        total_s = (size_bytes / bps) if (size_bytes and bps > 0) else 0.0
+        self._fw_stage = initial_stage
+        self._fw_ramp_set(initial_stage, total_s, initial_done)
+        # [PROGRESS-RAMP 2026-12-21] 기록 구간의 실측 소요를 재서 검증 예상을 맞춘다.
+        # 검증은 같은 양을 되읽으므로 기록 시간에 비례한다. 고정값을 쓰면 어긋나
+        # 보간이 일찍 포화되고 "Read progress 에서 멈춘" 것처럼 보인다.
+        t_write0 = time.time()
+        measured = {"write_s": 0.0}
+
+        def on_line(t):
+            low = t.lower()
+            if "erasing" in low:
+                if self._fw_stage != "erase":
+                    self._fw_stage = "erase"
+                    self._fw_ramp_set("erase", 3.0)
+                    prog(FW_STAGE_RANGE["erase"][0], FW_STAGE_TEXT["erase"])
+            elif ("download in progress" in low) or ("write progress" in low):
+                if self._fw_stage != "write":
+                    self._fw_stage = "write"
+                    self._fw_ramp_set("write", total_s)
+                    prog(FW_STAGE_RANGE["write"][0], FW_STAGE_TEXT["write"])
+            elif "file download complete" in low:
+                # 기록 종료 시각을 확정하고 **곧바로 검증 구간을 연다**.
+                # [VERIFY-IMMEDIATE 2026-12-21] 종전에는 "Read progress" 줄이 나올
+                # 때까지 기다렸는데, 자식 프로세스가 4KB 블록 버퍼링을 해서 그 줄이
+                # 10초쯤 늦게 도착했다. 그 사이 진행바가 멈춰 보였다(실측 15:59 보고).
+                # 검증은 기록 직후 반드시 시작되므로 여기서 보간을 켜 두면 공백이 없다.
+                measured["write_s"] = max(1.0, time.time() - t_write0)
+                self._fw_stage = "verify"
+                vs = measured["write_s"] * FW_VERIFY_FACTOR
+                self._fw_ramp_set("verify", vs)
+                prog(FW_STAGE_RANGE["verify"][0], FW_STAGE_TEXT["verify"])
+            elif "read progress" in low or "verif" in low:
+                if self._fw_stage != "verify":
+                    self._fw_stage = "verify"
+                    # 실측 기록시간이 있으면 그 값 x 1.15, 없으면 크기 기반 예상
+                    vs = (measured["write_s"] * FW_VERIFY_FACTOR) if measured["write_s"] > 0.0 \
+                        else total_s
+                    self._fw_ramp_set("verify", vs)
+                    prog(FW_STAGE_RANGE["verify"][0], FW_STAGE_TEXT["verify"])
+            log(t)
+
+        def on_pct(p):
+            lo, hi = FW_STAGE_RANGE.get(self._fw_stage, (10.0, 20.0))
+            prog(lo + (hi - lo) * p / 100.0, FW_STAGE_TEXT.get(self._fw_stage, "진행"))
+
+        rc, err = self.prog.stream(args, on_line=on_line, on_pct=on_pct)
+        if err:
+            log(err)
+        return rc
+
+    def _fw_update_job(self, path, info, port, gen):
+        def alive():
+            return (gen == self._job_gen) and (not self._cancel)
+
+        def log(t):
+            if alive():
+                self.q.put(("ui", ("fw", ("log", t)), None))
+
+        def prog(pct, stage, eta_left=None):
+            if alive():
+                self.q.put(("ui", ("fw", ("prog", float(pct), stage, eta_left)), None))
+
+        log(f"이미지 {info['size']:,} B · CRC 0x{info['stored']:08X} (파일 자체검증 통과)")
+
+        # [BL-ALIVE 2026-12-21] 쓰기 전에 장치가 아직 부트로더인지 확인한다.
+        #  실측 19:46: 칩 정보를 읽는 사이 장치가 앱으로 재부팅해, 이어지는
+        #  자동 업데이트가 이유도 없이 실패했다. 여기서 먼저 잡아 안내한다.
+        prog(3, "부트로더 확인")
+        ok_bl, log_bl = self.prog.boot_alive(port)
+        if not ok_bl:
+            return False, ("장치가 업데이트 모드에 없습니다(응답 없음).\n"
+                           "칩 정보를 읽는 사이 장치가 앱으로 돌아간 것으로 보입니다.\n\n"
+                           "2단계 [진입] → 6단계 [6. 펌웨어 업데이트] 를 다시 누르십시오 "
+                           "(전환은 6단계가 스스로 합니다).\n"
+                           f"CLI: {self.prog._ob_err_text(log_bl)[:200]}")
+        log("부트로더 확인 OK")
+
+        # 1) EEPROM 스냅샷 — 앱 전용 기록이 설정/검침이력을 지우지 않는지 대조용
+        prog(4, "EEPROM 백업")
+        ok_e0, eep0, msg_e0 = self.prog.read_mem(port, FW_EEPROM_ADDR, FW_EEPROM_LEN)
+        if ok_e0:
+            log(f"EEPROM {FW_EEPROM_LEN} B 백업 완료")
+        else:
+            log(f"EEPROM 백업 실패(계속 진행): {msg_e0}")
+
+        # 2) 기록 — erase_all 을 쓰지 않는다(부트로더 보존)
+        size_b = int(info.get("size", 0) or 0)
+        est_s = size_b / FW_BPS_DEFAULT if size_b else 0.0
+        log(f"예상 소요: 기록 {est_s:.0f}s + 검증 {est_s:.0f}s "
+            f"(2,930 B/s 실측 기준)")
+        prog(10, "기록 준비")
+        args = self.prog.build_args(port, path, addr=APP_BASE_ADDR,
+                                    erase_all=False, quiet=False, reset=False)
+        log("명령: " + " ".join(args[1:]))
+        prog(12, FW_STAGE_TEXT["connect"])
+        self._fw_ramp_start(prog, alive)
+        rc = self._fw_stream(args, log, prog, size_bytes=size_b)
+        if self._fw_ramp_stop is not None:
+            self._fw_ramp_stop.set()
+        if rc != 0:
+            return False, (f"기록 실패 (exit code {rc}).\n"
+                           "부트로더는 그대로이므로 전원을 재인가한 뒤 다시 시도하십시오.")
+
+        # 3) EEPROM 재확인
+        prog(78, "EEPROM 확인")
+        ok_e1, eep1, msg_e1 = self.prog.read_mem(port, FW_EEPROM_ADDR, FW_EEPROM_LEN)
+        if ok_e0 and ok_e1:
+            if eep0[:FW_EEPROM_LEN] == eep1[:FW_EEPROM_LEN]:
+                log("EEPROM 유지 확인 (전후 동일)")
+            else:
+                bak = path + ".eeprom_before.bin"
+                try:
+                    with open(bak, "wb") as fh:
+                        fh.write(eep0)
+                    log(f"[경고] EEPROM 내용이 바뀌었습니다. 이전 값 저장: {bak}")
+                except OSError as e:
+                    log(f"[경고] EEPROM 내용이 바뀌었고 백업도 실패했습니다: {e}")
+        else:
+            log(f"EEPROM 재확인 실패(계속): {msg_e1}")
+
+        # 4) 플래시에 박힌 헤더를 직접 읽어 대조
+        prog(90, "헤더 확인")
+        ok_h, hdr, msg_h = self.prog.read_mem(port, info["base"] + FW_HDR_OFF, 0x20)
+        if ok_h and len(hdr) >= 12:
+            magic, hsize, hcrc = struct.unpack_from("<III", hdr, 0)
+            good = (magic == FW_HDR_MAGIC and hsize == info["size"]
+                    and hcrc == info["stored"])
+            log(f"플래시 헤더 magic=0x{magic:08X} size={hsize:,} crc=0x{hcrc:08X} -> "
+                + ("일치" if good else "불일치"))
+            if not good:
+                return False, ("플래시에 기록된 헤더가 hex 와 다릅니다.\n"
+                               "전원을 재인가하면 부트로더가 ROM 으로 넘겨 재기록할 수 있습니다.")
+        else:
+            log(f"헤더 확인 실패(계속): {msg_h}")
+
+        # [WRP-YIELD 2026-12-21] 부트로더 쓰기 보호(WRP)는 양산 SWD 단계에서
+        #  옵션바이트로 설정한다(UART 부트로더는 시스템 메모리 쓰기를 지원하지
+        #  않아 -ob 기록이 불가능하다 — AN2606 표 5). 현장 툴은 WRP 를 건드리지
+        #  않고, 아래 hex 범위 검사로 부트로더 구간 기록만 막는다.
+        # 5) 리셋 → 새 앱 기동
+        prog(96, "리셋")
+        # [RESET-UART 2026-12-21] STM32CubeProgrammer 는 UART 부트로더에서 -rst 를
+        # 지원하지 않는다(실측: 배너만 출력하고 exit code != 0 — 로그에 그 배너가
+        # "자동 리셋 실패" 로 찍혀 오류처럼 보였다). 재시도 대신 안내만 남기고,
+        # 이어지는 자동 재진입이 전원 재인가를 감지해 처리한다.
+        log("기록 완료 — 장치는 부트로더에 있습니다. 전원을 재인가하면 새 앱으로 기동합니다.")
+
+        prog(100, "완료")
+        return True, "앱 업데이트 완료"
 
     def _check_cli(self, force: bool = False):
         """[CLI-ASYNC 2026-12-15] 탐색·검증을 작업 스레드에서 수행한다.
@@ -2198,6 +3348,114 @@ class FieldToolApp(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _update_paths(self):
+        """[PATHS-VIEW 2026-12-21] CLI / GUI 실행 파일 위치를 한 곳에 표시한다."""
+        try:
+            prog = getattr(self, "prog", None)
+            cli = getattr(prog, "path", None) or ""
+            gui = getattr(self, "_gui_path", "") or ""
+            if not gui and prog is not None:
+                try:
+                    gui = prog.find_gui() or ""
+                except Exception:
+                    gui = ""
+                self._gui_path = gui
+            txt = ("CLI  " + (cli or "(아직 없음 — [자동 업데이트] 시 직접 지정)") +
+                   "\nGUI  " + (gui or "(아직 없음 — [수동 (CubeProgrammer GUI)] 시 직접 지정)"))
+            self.lbl_paths.configure(text=txt, fg=(C_OK if (cli and gui) else C_MUTED))
+        except Exception:
+            pass
+
+    def _ask_cli_path(self):
+        """CLI 실행 파일을 사람에게 직접 받는다. 취소하면 None."""
+        if platform.system() == "Windows":
+            init = r"C:\Program Files\STMicroelectronics"
+            if not os.path.isdir(init):
+                init = os.path.expanduser("~")
+            path = filedialog.askopenfilename(
+                title="STM32_Programmer_CLI 실행 파일 선택", initialdir=init,
+                filetypes=[("STM32_Programmer_CLI", "STM32_Programmer_CLI.exe"),
+                           ("실행 파일", "*.exe"), ("모든 파일", "*.*")], parent=self)
+        else:
+            path = filedialog.askopenfilename(title="STM32_Programmer_CLI 실행 파일 선택",
+                                              parent=self)
+        if not path:
+            return None
+        if not os.path.isfile(path):
+            messagebox.showerror(APP_TITLE, "선택한 파일이 없습니다.", parent=self)
+            return None
+        if not _is_cli_path(path):
+            messagebox.showerror(
+                APP_TITLE,
+                "STM32_Programmer_CLI.exe 를 선택하십시오.\n"
+                "(STM32CubeProgrammer.exe 는 GUI 이며 [수동] 버튼에서 사용됩니다)",
+                parent=self)
+            return None
+        return path
+
+    def _ask_gui_path(self):
+        """GUI 실행 파일을 사람에게 직접 받는다. 취소하면 None."""
+        path = filedialog.askopenfilename(
+            title="STM32CubeProgrammer.exe 선택",
+            initialdir=r"C:\Program Files\STMicroelectronics" if platform.system() == "Windows"
+            else os.path.expanduser("~"),
+            filetypes=[("STM32CubeProgrammer", "STM32CubeProgrammer.exe"),
+                       ("바로 가기", "*.lnk"), ("실행 파일", "*.exe"),
+                       ("모든 파일", "*.*")], parent=self)
+        if not path:
+            return None
+        if not os.path.exists(path):
+            messagebox.showerror(APP_TITLE, "선택한 파일이 없습니다.", parent=self)
+            return None
+        return path
+
+    def _ensure_cli(self, interactive: bool = True) -> bool:
+        """[CLI-ENSURE 2026-12-21] CLI 확보. 없으면 직접 지정 창을 띄우고 이어서 진행.
+
+        종전에는 [경로 직접 지정] 버튼을 사람이 먼저 눌러야 했다. 이제 실행 버튼을
+        누른 시점에 경로가 없으면 여기서 창을 띄우고, 지정이 끝나면 같은 동작을
+        그대로 계속한다.
+        """
+        prog = getattr(self, "prog", None)
+        exe = getattr(prog, "path", None)
+        if _is_cli_path(exe) and os.path.isfile(exe):
+            return True
+        try:
+            found = prog.locate(force=False) if prog is not None else None
+        except Exception:
+            found = None
+        if _is_cli_path(found) and os.path.isfile(found):
+            self._update_paths()
+            return True
+        if not interactive:
+            return False
+        messagebox.showinfo(
+            APP_TITLE,
+            "STM32_Programmer_CLI 실행 파일을 자동으로 찾지 못했습니다.\n\n"
+            "확인 창을 닫으면 지정 창이 열립니다 — 파일을 고르면 방금 누른 작업이 "
+            "그대로 이어집니다.", parent=self)
+        picked = self._ask_cli_path()
+        if not picked:
+            self.log("CLI 경로 지정을 취소했습니다 — 자동 업데이트를 시작할 수 없습니다.")
+            return False
+        try:
+            prog.set_override(picked)
+        except Exception:
+            pass
+        try:
+            prog.path = picked
+        except Exception:
+            pass
+        ok, msg = prog.verify(picked)
+        if not ok:
+            messagebox.showerror(
+                APP_TITLE,
+                f"이 실행 파일로는 진행할 수 없습니다: {msg}\n\n{picked}", parent=self)
+            return False
+        self.log(f"CLI 경로 지정: {picked} ({msg})")
+        self._update_paths()
+        return True
+
     def _apply_cli_result(self, p, ok, msg):
         if not p:
             self.lbl_cli.configure(
@@ -2215,6 +3473,7 @@ class FieldToolApp(tk.Tk):
                 text=f"파일은 찾았으나 실행 확인 실패: {msg}\n{p}\n"
                      "설치가 손상되었다면 ST 공식 사이트에서 재설치해 주십시오.",
                 fg=C_ERR)
+        self._update_paths()
 
     def _pick_cli(self):
         title = "STM32_Programmer_CLI 실행 파일 선택"
@@ -2273,21 +3532,63 @@ class FieldToolApp(tk.Tk):
         if idx == 2:
             self.after(300, self._auto_read_after_enter)
 
+    # ── 단계 이동 가드 ───────────────────────────────────
+    NEEDS_DEVICE = {2: "상태 확인", 3: "설정 변경", 4: "공장 초기화", 5: "펌웨어 업데이트"}
+
+    def _confirm_step_move(self, idx: int) -> bool:
+        """[STEP-GUARD 2026-12-21] 단계를 건너뛰거나, 장치 없이 3~6단계로 갈 때 경고.
+
+        - 두 단계 이상 뛰어넘으면 건너뛴 단계 목록을 보여 주고 확인을 받는다.
+        - 3단계 이후는 장치가 진입된 상태에서만 의미가 있으므로 별도로 알린다.
+        """
+        cur = int(getattr(self.state_, "step", 0))
+        if idx == cur:
+            return True
+        if idx > cur + 1:
+            skipped = "\n".join(f"   · {self.STEPS[i][1]}" for i in range(cur + 1, idx))
+            if not messagebox.askyesno(
+                    APP_TITLE,
+                    f"{idx + 1}단계로 바로 이동합니다 — 다음 단계를 건너뜁니다.\n\n"
+                    f"{skipped}\n\n"
+                    "건너뛴 단계의 작업(설정 읽기·대조 등)은 수행되지 않습니다.\n"
+                    "그래도 이동하시겠습니까?",
+                    icon="warning", default="no", parent=self):
+                return False
+        if idx in self.NEEDS_DEVICE:
+            entered = bool(getattr(self.state_, "entered", False))
+            try:
+                opened = bool(self.link.is_open)
+            except Exception:
+                opened = False
+            if not (entered and opened):
+                if not messagebox.askyesno(
+                        APP_TITLE,
+                        f"{idx + 1}단계({self.NEEDS_DEVICE[idx]})는 장치에 접속된 상태에서만 "
+                        "동작합니다.\n\n"
+                        "지금은 장치가 진입되지 않았습니다 — 1단계 연결 준비와 2단계 장치 진입을 "
+                        "먼저 하십시오.\n\n"
+                        "이동하면 화면만 볼 수 있고 버튼은 동작하지 않습니다.\n"
+                        "그래도 이동하시겠습니까?",
+                        icon="warning", default="no", parent=self):
+                    return False
+        return True
+
     def _nav_click(self, idx: int):
-        # 앞 단계로는 자유롭게, 뒤로는 한 단계씩만
-        if idx <= self.state_.step or idx == self.state_.step + 1:
+        if self._confirm_step_move(idx):
             self._show_step(idx)
 
     def _next_step(self):
         if self.state_.step < len(self.STEPS) - 1:
-            self._show_step(self.state_.step + 1)
+            nxt = self.state_.step + 1
+            if self._confirm_step_move(nxt):
+                self._show_step(nxt)
         else:
             messagebox.showinfo(APP_TITLE, "모든 단계를 마쳤습니다.\n"
                                            "케이블을 분리하고 자석으로 리셋하면 정상 동작합니다.")
 
     def _prev_step(self):
         if self.state_.step > 0:
-            self._show_step(self.state_.step - 1)
+            self._show_step(self.state_.step - 1)   # 뒤로 가기는 묻지 않는다
 
     # ── 로그 ─────────────────────────────────────────────
     def log(self, msg: str):
@@ -2352,6 +3653,21 @@ class FieldToolApp(tk.Tk):
             return
         if payload[0] == "log":
             self.log(str(payload[1]))
+            return
+        if payload[0] == "fw":
+            ev = payload[1]
+            if ev[0] == "log":
+                self._fw_log_add(ev[1])
+            elif ev[0] == "prog":
+                eta = None
+                if len(ev) > 3 and ev[3] is not None:
+                    sec = max(0, int(ev[3]))
+                    eta = f"남은 약 {sec // 60}분 {sec % 60:02d}초" if sec >= 60 \
+                        else f"남은 약 {sec}초"
+                self._fw_eta = eta or ""
+                self._fw_prog(ev[1], ev[2] if len(ev) > 2 else "")
+            elif ev[0] == "done":
+                self._fw_finish(ev[1], ev[2])
             return
         if payload[0] == "enter":
             _tag, text = payload
@@ -2476,10 +3792,13 @@ class FieldToolApp(tk.Tk):
         """헤더의 연결 상태와 '포트 닫기' 버튼 표시를 한 곳에서 관리한다."""
         try:
             if is_open:
+                # 새 연결 = 다른 계량기일 수 있다. 이전 판독값을 즉시 지운다.
+                self._chip_clear("칩 정보: — (새 연결 · 6단계에서 새로 읽습니다)")
                 self.lbl_conn.configure(text=text or "\u25cf  연결됨", fg=fg)
                 if self.btn_close_port is not None and self.btn_close_port.winfo_manager() == "":
                     self.btn_close_port.pack(side="left")
             else:
+                self._chip_clear("칩 정보: — (포트 닫힘 · 다시 읽어야 합니다)")
                 self.lbl_conn.configure(text="\u25cf  연결 안 됨", fg="#ff9a9a")
                 if self.btn_close_port is not None and self.btn_close_port.winfo_manager() != "":
                     self.btn_close_port.pack_forget()
@@ -2592,6 +3911,8 @@ class FieldToolApp(tk.Tk):
                 pass
             self.log("앞서 남아 있던 작업 표시를 정리했습니다.")
         self._enter_last_log = -1
+        # [CHIP-STALE] 진입은 새 세션의 시작이다. 앞선 판독값은 이 장치의 것이 아니다.
+        self._chip_clear("칩 정보: — (장치 진입 대기 중 · 진입 후 6단계에서 읽습니다)")
         self.state_.entered = False
         self._auto_read_started = False   # [AUTO-READ] 재진입 시 자동 읽기 재실행
         self._enter_cancel = threading.Event()
@@ -2604,13 +3925,21 @@ class FieldToolApp(tk.Tk):
             def prog(elapsed, last):
                 self.q.put(("ui", ("enter", f"대기 {elapsed:.0f}s — 자석으로 리셋하십시오  "
                                             f"[수신 {self.link.rx_bytes}B] "
-                                            f"{last or '없음'}")))
+                                            f"{last or '매직 미수신'}")))
                 # 5초마다 로그에 남겨, 대기가 실제로 돌고 있는지 화면에서 바로 보이게 한다.
                 slot = int(elapsed) // 5
                 if slot != getattr(self, "_enter_last_log", -1):
                     self._enter_last_log = slot
-                    self._th_log(f"진입 대기 {elapsed:.0f}s — 수신 {self.link.rx_bytes}B"
-                                 + (f", 마지막: {last}" if last else " (장치 무응답)"))
+                    rx = int(getattr(self.link, "rx_bytes", 0) or 0)
+                    if last:
+                        tail = f", 마지막: {last}"
+                    elif rx:
+                        # [RX-CLASSIFY 2026-12-21] 바이트가 오는데 매직이 아니면 앱 로그/노이즈.
+                        # "장치 무응답" 으로 뭉뚱그리면 통신이 죽은 것처럼 읽힌다.
+                        tail = " (수신 있음 · 매직 아님 — 앱 로그/노이즈로 보임)"
+                    else:
+                        tail = " (수신 없음)"
+                    self._th_log(f"진입 대기 {elapsed:.0f}s — 수신 {rx}B" + tail)
             self.link.wait_magic(ENTER_WAIT_SEC, prog, self._enter_cancel)
             return True
 
@@ -2892,6 +4221,14 @@ class FieldToolApp(tk.Tk):
 
     # ── STEP6 동작 ───────────────────────────────────────
     def _do_open_cube(self):
+        # [FW-MUTEX 2026-12-21] 자동 업데이트가 도는 동안 GUI 를 띄우지 않는다.
+        if self._busy or getattr(self, "_fw_auto_running", False):
+            messagebox.showwarning(
+                APP_TITLE,
+                "자동 업데이트가 진행 중입니다.\n\n"
+                "끝난 뒤에 [수동 (CubeProgrammer GUI)] 을 사용하십시오.\n"
+                "지금 GUI 로 COM 포트를 열면 기록이 중단됩니다.", parent=self)
+            return
         # [BOOT-GUARD 2026-12-15] 부트로더 상태가 아니면 GUI Connect 가
         # 'Timeout ... waiting for acknowledgement' 로 실패한다.
         if not self._fw_ready:
@@ -2906,20 +4243,25 @@ class FieldToolApp(tk.Tk):
         # GUI 가 COM4 를 열 수 있도록 먼저 포트를 놓는다.
         if self.link.is_open:
             self._release_port_for_cube()
-        if not self.prog.find_gui():
-            path = filedialog.askopenfilename(
-                title="STM32CubeProgrammer.exe 선택",
-                initialdir=r"C:\Program Files\STMicroelectronics" if platform.system() == "Windows"
-                else os.path.expanduser("~"),
-                filetypes=[("STM32CubeProgrammer", "STM32CubeProgrammer.exe"),
-                           ("바로 가기", "*.lnk"), ("실행 파일", "*.exe"),
-                           ("모든 파일", "*.*")])
+        # [GUI-ENSURE 2026-12-21] GUI 를 못 찾으면 안내 후 지정 창을 띄우고,
+        # 지정 즉시 이어서 실행한다(버튼을 두 번 누를 필요 없음).
+        if not (getattr(self, "_gui_path", "") or self.prog.find_gui()):
+            messagebox.showinfo(
+                APP_TITLE,
+                "STM32CubeProgrammer.exe 를 자동으로 찾지 못했습니다.\n\n"
+                "확인 창을 닫으면 지정 창이 열립니다 — 파일을 고르면 GUI 가 바로 실행됩니다.",
+                parent=self)
+        if not (getattr(self, "_gui_path", "") or self.prog.find_gui()):
+            path = self._ask_gui_path()
             if not path:
                 return
             self.prog.set_gui_override(path)
+            self._gui_path = path
             self.log(f"GUI 경로 지정: {path}")
+            self._update_paths()
         ok, msg = self.prog.open_gui()
         if ok:
+            self._fw_gui_active = True
             self.log(f"STM32CubeProgrammer 를 실행했습니다: {msg}")
             self.log("이 툴은 COM4 를 놓았습니다. GUI 작업이 끝나면 1단계에서 포트를 다시 열고 "
                      "2단계에서 자석으로 재진입하십시오.")
@@ -2945,11 +4287,25 @@ class FieldToolApp(tk.Tk):
                 self._check_cli()
             return
         if self._fw_ready:
+            # 장치는 지금 부트로더(업데이트 모드)다. FW 명령을 다시 보낼 수 없으므로
+            # 판독은 하지 않되, 저장된 값이 있으면 시각과 함께 그대로 보여 준다.
             self._check_cli()
+            if self._chip_text:
+                self._chip_ok(self._chip_text)
+            else:
+                self._chip_note("칩 정보: 업데이트 모드(기록 대기) — 아직 읽지 않았습니다", C_MUTED)
             return
         if not (self.link.is_open and self.state_.entered):
+            # 여기서 조용히 돌아가면 "칩 정보를 읽지 못했습니다" 만 남아 원인을
+            # 알 수 없었다(실측 19:3x). 상태를 그대로 알린다.
+            self._chip_note(
+                text=("칩 정보: 2단계 진입 상태가 아닙니다 "
+                      f"(포트 {'열림' if self.link.is_open else '닫힘'} · "
+                      f"진입 {'완료' if self.state_.entered else '안 됨'}). "
+                      "1단계 포트 열기 → 2단계 진입 후 다시 시도하십시오."),
+                fg=C_WARN)
             self._check_cli()
-            self.lbl_chip.configure(
+            self._chip_note(
                 text="칩 정보: 장치가 유지보수 모드가 아닙니다 — "
                      "2단계에서 진입한 뒤 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
                 fg=C_WARN)
@@ -2979,7 +4335,7 @@ class FieldToolApp(tk.Tk):
 
         if not ok:
             self.log("업데이트 모드 전환을 취소했습니다 — 장치는 유지보수 모드 그대로입니다.")
-            self.lbl_chip.configure(
+            self._chip_note(
                 text="칩 정보: 업데이트 모드 전환 취소됨 — "
                      "[6. 펌웨어 업데이트] 를 다시 누르면 다시 묻습니다.",
                 fg=C_MUTED)
@@ -3001,7 +4357,7 @@ class FieldToolApp(tk.Tk):
         CLI 를 확인하지 못하면 장치를 부트로더로 넘기지 않는다.
         """
         port = self.state_.port
-        self.lbl_chip.configure(text="칩 정보를 읽는 중\u2026 (장치를 업데이트 모드로 전환합니다)",
+        self._chip_note(text="칩 정보를 읽는 중\u2026 (장치를 업데이트 모드로 전환합니다)",
                                 fg=C_MUTED)
         try:
             self.lbl_cli.configure(text="STM32CubeProgrammer 확인 중\u2026", fg=C_MUTED)
@@ -3019,8 +4375,29 @@ class FieldToolApp(tk.Tk):
             self.q.put(("ui", ("cli", p, ok_cli, msg_cli), None))
             if not (p and ok_cli):
                 return ("nocli", msg_cli)
+            # [APP-CHIP-KB 2026-12-21] 부품 Flash 크기는 **앱 모드에서만** 정확히
+            #  얻을 수 있다(부트로더는 시스템 메모리 raw read 를 거부). 부트로더로
+            #  넘기기 전에 CFG 응답의 flash_kb 를 읽어 둔다.
+            app_kb = 0
             try:
-                self.link.enter_fw_mode()
+                cfg = self.link.get_config() or {}
+                app_kb = int(str(cfg.get("flash_kb", "0")).strip() or 0)
+                self.q.put(("ui", ("fw", ("log", f"앱 보고 flash_kb={app_kb or '없음'} "
+                                                  f"(항목 {len(cfg)}개)")), None))
+            except Exception as e:      # noqa: BLE001
+                app_kb = 0
+                self.q.put(("ui", ("fw", ("log", f"앱 정보 읽기 실패(계속): {e}")), None))
+            if not (32 <= app_kb <= 512):
+                app_kb = 0
+            try:
+                self.prog.flash_kb = app_kb     # 기록 전 용량 검사에 즉시 사용
+            except Exception:
+                pass
+            try:
+                ack = self.link.enter_fw_mode(
+                    attempts=3,
+                    on_line=lambda t: self.q.put(("ui", ("fw", ("log", f"  장치: {t}")), None)))
+                self.q.put(("ui", ("fw", ("log", f"업데이트 모드 전환 확인: {ack}")), None))
             except Exception as e:      # noqa: BLE001 - 자동 경로는 팝업 없이 표시
                 return ("fwfail", str(e))
             try:
@@ -3029,18 +4406,19 @@ class FieldToolApp(tk.Tk):
                 pass
             self._fw_ready = True       # 부트로더 상태 · 포트 닫힘
             time.sleep(1.6)
-            return ("ok", self.prog.read_info(port))
+            info_res = self.prog.read_info(port)
+            return ("ok", (info_res, app_kb))
 
         def done(res):
             if self._fw_ready:
                 self.state_.entered = False
                 self._set_port_state(False)
             if not res:
-                self.lbl_chip.configure(text="칩 정보를 읽지 못했습니다", fg=C_WARN)
+                self._chip_note(text="칩 정보를 읽지 못했습니다", fg=C_WARN)
                 return
             kind, val = res
             if kind == "nocli":
-                self.lbl_chip.configure(
+                self._chip_note(
                     text="칩 정보: STM32CubeProgrammer CLI 를 확인하지 못해 전환하지 않았습니다 — "
                          "[경로 직접 지정] 후 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
                     fg=C_WARN)
@@ -3051,7 +4429,7 @@ class FieldToolApp(tk.Tk):
                         pass
                 return
             if kind == "fwfail":
-                self.lbl_chip.configure(
+                self._chip_note(
                     text=f"칩 정보: 업데이트 모드 전환 실패 — {val}\n"
                          "2단계에서 다시 진입한 뒤 [6. 펌웨어 업데이트] 를 다시 누르십시오.",
                     fg=C_WARN)
@@ -3064,25 +4442,40 @@ class FieldToolApp(tk.Tk):
                 return
 
             self.log("포트를 놓았습니다 — 이제 STM32CubeProgrammer 가 COM 포트를 사용할 수 있습니다.")
-            ok, log, info = val
+            (ok, log, info), app_kb = val
             if not ok and not info:
-                self.lbl_chip.configure(
+                self._chip_note(
                     text=f"칩 정보를 읽지 못했습니다 — {log[:160]}\n"
                          "(장치는 업데이트 모드입니다. GUI 에서 Connect 를 시도해 보십시오)",
                     fg=C_WARN)
                 return
             name = info.get("device name") or info.get("device type") or "?"
             rdp = info.get("rdp level") or info.get("rdp") or "?"
-            fsz = info.get("flash size") or "?"
-            self.lbl_chip.configure(
-                text=f"칩 정보: {name} · Flash {fsz} · RDP level {rdp}", fg=C_OK)
-            self.log(f"칩 정보: {name} / Flash {fsz} / RDP {rdp} "
+            desc = self._flash_desc(info)
+            self._chip_ok(f"칩 정보: {name} · {desc} · RDP level {rdp}")
+            self._chip_kb = info.get("flash kb") or 0
+            self.log(f"칩 정보: {name} / {desc} / RDP {rdp} "
                      f"(chip id {info.get('chip id', '?')})")
+            try:
+                self.log("CLI 호출: " + self.prog.cli_trace_text())
+            except Exception:
+                pass
+            if self._chip_kb:
+                self.log(f"부품 Flash {self._chip_kb} KB (앱 보고 flash_kb) — 이 용량을 "
+                         f"넘는 이미지는 기록 전에 거부됩니다.")
+            else:
+                self.log("부품 Flash 용량 미확정 — 앱이 CFG 로 flash_kb 를 보고하지 "
+                         "않았습니다(구버전 앱). 기록 전 용량 검사는 생략됩니다.")
             if str(rdp).strip() in ("1", "0x1", "0x01"):
                 self.log("주의: RDP level 1 — 읽기 보호가 걸려 있습니다. "
                          "STM32CubeProgrammer GUI 에서 [Full chip erase] 로 해제하십시오.")
-            self.log("이제 [STM32CubeProgrammer 열기] 로 GUI 를 띄우고 바로 Connect 하십시오. "
-                     "기록 후 전원 재인가 → 2단계 재진입 → 3단계에서 버전 확인.")
+            # [APP-CHIP-KB] 앱이 보고한 값을 최우선 근거로 쓴다.
+            if app_kb:
+                info["flash kb"] = app_kb
+                info["flash kb src"] = "앱 보고"
+            # [AUTO-UPDATE 2026-12-21] GUI 안내를 없애고 자동 업데이트로 유도한다.
+            self.log("이제 [자동 업데이트] 를 누르십시오 — 기록·검증·리셋·버전 확인까지 "
+                     "자동으로 진행됩니다(부트로더 유지, 약 2분).")
 
         self._run_async(job, done, label="칩 정보 읽는 중", watchdog_sec=120.0)
 
