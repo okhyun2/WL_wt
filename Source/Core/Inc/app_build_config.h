@@ -269,10 +269,15 @@ extern "C" {
 #define APP_LOG_BUFFER_SIZE                         (192u)
 #define APP_LOG_HEXDUMP_BYTES_PER_LINE              (16u)
 
-#undef NBIOT_CERT_SUPPORT     //LGU NBIOT Certification
-
+/* [PROD-PER-CONFIG 2026-12-21] 이 값은 IDE 구성별 -D 로 정한다.
+ *   App128 / Boot+App128 : -DAPP_BUILD_IS_PRODUCTION=APP_TRUE   (128KB 부품 양산)
+ *   그 외(192KB, Debug 등): -DAPP_BUILD_IS_PRODUCTION=APP_FALSE  (디버깅 허용)
+ *  종전에는 여기서 무조건 (APP_FALSE) 로 덮어써서 -D 가 무효였다
+ *  (컴파일러 경고 "redefined" 후 헤더 값이 이겼다). 그래서 #ifndef 로 감싼다.
+ *  -D 가 없을 때(구성 누락·외부 빌드)의 기본값은 디버깅 가능한 APP_FALSE. */
+#ifndef APP_BUILD_IS_PRODUCTION
 #define APP_BUILD_IS_PRODUCTION                     (APP_FALSE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
-//#define APP_BUILD_IS_PRODUCTION                     (APP_TRUE) //if true. change swd&debug pin -> analog input.(=disable swd&debug).
+#endif
 
 #if (APP_BUILD_IS_PRODUCTION == APP_TRUE)
 /* [STORAGE-MODE 0164] 창고(출하 대기) 모드 - 활성 스위치.
@@ -289,11 +294,7 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_FALSE)
-#ifdef NBIOT_CERT_SUPPORT
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
-#else
-#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
-#endif // NBIOT_CERT_SUPPORT
 #else
 /* [STORAGE-MODE 0164] 창고(출하 대기) 모드 - 활성 스위치.
  * 0(기본) = 종전 동작. 이 패치의 상태기/게이트 코드는 컴파일에서 제외된다.
@@ -301,7 +302,7 @@ extern "C" {
  * 빌드 옵션으로 덮어쓸 수 있게 #ifndef 로 둔다(-DAPP_STORAGE_MODE_ENABLE=1). */
 #define APP_STORAGE_MODE_ENABLE   APP_FALSE
 /* APP_TRUE: APP_LOGT/D/I 호출과 포맷 문자열을 빌드에서 제거(flash 절감). SWD 핀 설정과 무관. 검증용 빌드는 APP_FALSE. */
-#define APP_LOG_STRIP_VERBOSE                       (APP_TRUE) //debug:APP_FALSE, PRODUCTION:APP_TRUE
+#define APP_LOG_STRIP_VERBOSE                       (APP_FALSE) //APP_FALSE:w/ INFO, APP_TRUE: w/NOTICE
 #define APP_BUILD_DEBUG_ENABLED                     (APP_TRUE)
 /* [2026-11-05] 디버깅/추적 코드 게이트 — AckDbg/EvtTrace/RxProbe/probe 카운터/트레이스 상수.
  * 제품 빌드에서 끄면 관련 전역·함수·로그가 모두 컴파일에서 제외된다. */
@@ -309,11 +310,9 @@ extern "C" {
 /* 가속 테스트(검침,주기보고,MGMT보고)시: define */
 #undef APP_TEST_PERIOD_ACCEL //PRODUCT-> #undef
 #define APP_TEST_SERVER_TX_BUZZER_ENABLE            (APP_TRUE)
-#ifdef NBIOT_CERT_SUPPORT
-#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u)
-#else
+//LGU NBIOT Certification 40000u:규격, 3000:테스트
+//#define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (40000u) 
 #define APP_POLICY_SERVICE_ACK_TIMEOUT_MS          (3000u)
-#endif // NBIOT_CERT_SUPPORT
 #endif //(APP_BUILD_IS_PRODUCTION == APP_TRUE)
 
 //////////////////////////////////////////////////////////////////////////////////////

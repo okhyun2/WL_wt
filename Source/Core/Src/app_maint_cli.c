@@ -566,6 +566,25 @@ static void McliEmitConfig(uint8_t cat)
     {
         McliWrite("fw_ver=" APP_FW_VERSION_STRING "\r\n");
 
+        /* [FLASH-KB 2026-12-21] 부품 Flash 크기(KB)를 앱이 직접 보고한다.
+         *  UART 부트로더는 시스템 메모리 raw read 를 거부하고(-r/-r32 실패),
+         *  -ob displ 의 Flash 크기는 Device ID 추정값이라 128K 부품에도 192K 로
+         *  찍힌다. 공장 기록 레지스터(0x1FF8007C)는 앱 모드에서 제약 없이 읽힌다.
+         *  PC 툴은 이 값을 칩 정보 표시와 "이미지가 부품에 들어가는가" 사전 검사에
+         *  쓴다. 값이 비정상이면 0 을 보고해 툴이 판정 포기 표시를 하게 한다. */
+        {
+            uint32_t flashKb = (uint32_t)(*(volatile uint16_t *)0x1FF8007Cu);
+
+            if ((flashKb < 32u) || (flashKb > 512u))
+            {
+                flashKb = 0u;
+            }
+
+            (void)snprintf(buf, sizeof(buf), "flash_kb=%lu\r\n",
+                           (unsigned long)flashKb);
+            McliWrite(buf);
+        }
+
         (void)McliBcdToStr(&opt.mobileIdBcd[0], APP_BC95_IMEI_BCD_BYTES, num, sizeof(num));
         (void)snprintf(buf, sizeof(buf), "imei=%s\r\n", num);
         McliWrite(buf);
