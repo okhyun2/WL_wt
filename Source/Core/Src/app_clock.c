@@ -145,7 +145,6 @@ uint8_t App_ClockWaitLseForeground(uint32_t timeoutMs)
         }
     }
 
-    HAL_Delay(APP_CLOCK_LSE_POST_READY_SETTLE_MS);
     if (App_ClockPollLseAndSwitchIfReady() == APP_STATUS_OK) /* 정착->전환->CSS 무장 시퀀스 실행 */
     {
         if (App_ClockGetActiveRtcSource() == APP_RTC_CLOCK_SOURCE_LSE)
