@@ -42,9 +42,8 @@ NFC_Result_t NFC_LP_HandleWakeup(NFC_LP_Handle_t *hlp);
 void         NFC_LP_RegisterCallbacks(NFC_LP_Handle_t *hlp,
                                        void (*OnWakeup)(NFC_WakeupEvent_t),
                                        void (*OnPreSleep)(void));
-void         NFC_LP_GetStats(NFC_LP_Handle_t *hlp, NFC_LP_Stats_t *stats);
-void         NFC_LP_PrintStats(NFC_LP_Handle_t *hlp);
 uint32_t     NFC_LP_GetAvgCurrent_x100(NFC_LP_Handle_t *hlp);
+void         NFC_LP_GetStats(NFC_LP_Handle_t *hlp, NFC_LP_Stats_t *stats);
 
 #ifdef __cplusplus
 }

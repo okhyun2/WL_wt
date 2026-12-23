@@ -167,6 +167,46 @@ NFC_Result_t NFC_LP_HandleWakeup(NFC_LP_Handle_t *hlp)
  * Average Current (fixed-point, no FPU)
  * Unit: 0.01 µA  (divide result by 100 to get µA)
  * ============================================================ */
+/* [SIZE-OPT] 64bit / 32bit 나눗셈 (몫 < 65536 전용, libgcc 미링크)
+ *
+ * numerator = (active_ms * ACTIVE_X100) + (sleep_ms * STOP_X100)
+ * 로 가중 평균을 구하므로 몫은 항상 두 전류 상수의 최대값
+ * (NFC_LP_ACTIVE_CURRENT_X100 = 43800) 이하이고, 따라서 2^16 미만이다.
+ * 이 성질을 이용해 16회 시프트-감산으로 몫을 구하면
+ *   __aeabi_uldivmod / _udivmoddi4 / _clzdi2  를 링크하지 않아도 된다.
+ * (곱셈은 64bit 이 필요하므로 _muldi3 는 남는다.)
+ *
+ * 64bit 연산은 비교/감산/시프트만 사용하며 이들은 모두 인라인 명령으로
+ * 전개되므로 라이브러리 호출이 발생하지 않는다.
+ */
+static uint32_t App_NfcLpDivU64ByU32_SmallQ(uint64_t numerator, uint32_t divisor)
+{
+    uint32_t quotient = 0U;
+    uint64_t remainder = numerator;
+    uint64_t shifted;
+    int32_t  bit;
+
+    if (divisor == 0U)
+    {
+        return 0U;
+    }
+
+    shifted = (uint64_t)divisor << 15;   /* 몫의 최상위 비트부터 내려온다 */
+
+    for (bit = 15; bit >= 0; bit--)
+    {
+        quotient <<= 1;
+        if (remainder >= shifted)
+        {
+            remainder -= shifted;
+            quotient  |= 1U;
+        }
+        shifted >>= 1;
+    }
+
+    return quotient;
+}
+
 uint32_t NFC_LP_GetAvgCurrent_x100(NFC_LP_Handle_t *hlp)
 {
     uint32_t total_ms;
@@ -182,7 +222,7 @@ uint32_t NFC_LP_GetAvgCurrent_x100(NFC_LP_Handle_t *hlp)
                 ((uint64_t)hlp->stats.total_sleep_ms  *
                  (uint64_t)NFC_LP_STOP_CURRENT_X100);
 
-    return (uint32_t)(numerator / (uint64_t)total_ms);
+    return App_NfcLpDivU64ByU32_SmallQ(numerator, total_ms);
 }
 
 /* ============================================================
@@ -192,34 +232,5 @@ void NFC_LP_GetStats(NFC_LP_Handle_t *hlp, NFC_LP_Stats_t *stats)
 {
     if (hlp == NULL || stats == NULL) return;
     memcpy(stats, &hlp->stats, sizeof(NFC_LP_Stats_t));
-}
-
-void NFC_LP_PrintStats(NFC_LP_Handle_t *hlp)
-{
-    uint32_t avg_x100;
-    uint32_t total_ms;
-    uint32_t duty_x100;
-
-    if (hlp == NULL) return;
-
-    avg_x100 = NFC_LP_GetAvgCurrent_x100(hlp);
-    APP_LOGI("NFC", "=== Low Power Stats ===");
-    APP_LOGI("NFC", "Wakeups     : %lu",
-           (unsigned long)hlp->stats.total_wakeups);
-    APP_LOGI("NFC", "Active ms   : %lu",
-           (unsigned long)hlp->stats.total_active_ms);
-    APP_LOGI("NFC", "Sleep ms    : %lu",
-           (unsigned long)hlp->stats.total_sleep_ms);
-    APP_LOGI("NFC", "Avg current : %lu.%02lu uA",
-           (unsigned long)(avg_x100 / 100U),
-           (unsigned long)(avg_x100 % 100U));
-
-    total_ms = hlp->stats.total_active_ms + hlp->stats.total_sleep_ms;
-    if (total_ms > 0U) {
-        duty_x100 = (hlp->stats.total_active_ms * 10000U) / total_ms;
-        APP_LOGI("NFC", "Duty cycle  : %lu.%02lu%%",
-               (unsigned long)(duty_x100 / 100U),
-               (unsigned long)(duty_x100 % 100U));
-    }
 }
 
