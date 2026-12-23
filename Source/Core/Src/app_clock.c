@@ -389,18 +389,20 @@ uint32_t GetCorrectedTick(void)
  * 누적 없이 절대값 계산: elapsed = (RTC 현재 - RTC_SetTime 기준) mod 24h.
  * RTC 읽기 스파이크(RF 버스트 중 오독)는 누적되지 않고 다음 읽기에서 자동 소멸.
  * 첫 타임싱크(RTC_SetTime) 이후 유효하며, 그 전에는 RTC 값(0 근처)을 그대로 표시. */
-static uint64_t s_logRefTodMs = 0;
+static uint32_t s_logRefTodMs = 0;   /* [SIZE-OPT] ms-of-day < 86,400,000 -> 32bit 충분 */
 static uint8_t  s_logRefValid = 0;
 
 uint64_t App_ClockGetLogElapsedMs(void)
 {
-    uint64_t now = RTC_GetTimeMs() % 86400000ULL;
+    /* [SIZE-OPT] RTC_GetTimeMs() 는 0 ~ 86,399,999 (하루 이내) 이므로 32bit 로 안전.
+     *   종전 64bit % 연산이 __aeabi_uldivmod / _udivmoddi4 를 링크시켰다. */
+    uint32_t now = (uint32_t)RTC_GetTimeMs() % 86400000u;
 
     if (s_logRefValid == 0u)
     {
-        return now;                 /* 첫 타임싱크 전: RTC 값 그대로(부정확 허용) */
+        return (uint64_t)now;       /* 첫 타임싱크 전: RTC 값 그대로(부정확 허용) */
     }
-    return (now + 86400000ULL - s_logRefTodMs) % 86400000ULL;
+    return (uint64_t)((now + 86400000u - s_logRefTodMs) % 86400000u);
 }
 
 /* ── [[TIMEBASE]] 기준시각(base) 상태 ────────────────────────────────
@@ -477,9 +479,9 @@ void RTC_SetTime(int year, int month, int date, int hour, int min, int sec)
   HAL_RTC_SetDate(APP_RTC_HANDLE, &sDate, RTC_FORMAT_BIN);
       
   /* 로그 상대시간 기준점 = 가장 최근 RTC 세팅 시각 */
-  s_logRefTodMs = ((uint64_t)hour * 3600000ULL) +
-                  ((uint64_t)min * 60000ULL) +
-                  ((uint64_t)sec * 1000ULL);
+  s_logRefTodMs = ((uint32_t)hour * 3600000u) +
+                  ((uint32_t)min * 60000u) +
+                  ((uint32_t)sec * 1000u);
   s_logRefValid = 1u;
 }
 
@@ -559,19 +561,19 @@ uint64_t RTC_GetTimeMs(void)
     HAL_RTC_GetTime(APP_RTC_HANDLE, &sTime, RTC_FORMAT_BIN);
     HAL_RTC_GetDate(APP_RTC_HANDLE, &sDate, RTC_FORMAT_BIN);   // Time 읽은 후 Date도 반드시 읽어야 함
 
-    // 시/분/초를 밀리초로 변환
-    uint64_t ms = 0;
-    ms += (uint64_t)sTime.Hours   * 3600000ULL;
-    ms += (uint64_t)sTime.Minutes * 60000ULL;
-    ms += (uint64_t)sTime.Seconds * 1000ULL;
+    // 시/분/초를 밀리초로 변환  [SIZE-OPT] 하루 이내 값이므로 32bit 연산으로 충분
+    uint32_t ms = 0u;
+    ms += (uint32_t)sTime.Hours   * 3600000u;
+    ms += (uint32_t)sTime.Minutes * 60000u;
+    ms += (uint32_t)sTime.Seconds * 1000u;
 
     // SubSeconds를 이용한 밀리초 정밀도 향상
-    if (hrtc.Init.SynchPrediv > 0) {
-        ms += ((hrtc.Init.SynchPrediv - sTime.SubSeconds) * 1000) 
-              / (hrtc.Init.SynchPrediv + 1);
+    if (hrtc.Init.SynchPrediv > 0u) {
+        uint32_t sub = (uint32_t)(hrtc.Init.SynchPrediv - sTime.SubSeconds);
+        ms += (sub * 1000u) / ((uint32_t)hrtc.Init.SynchPrediv + 1u);
     }
 
-    return ms;
+    return (uint64_t)ms;
 }
 
 extern CRC_HandleTypeDef hcrc;

@@ -652,9 +652,6 @@
 	</storageModule>
 	<storageModule moduleId="scannerConfiguration">
 		<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
-		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.a128;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.a128.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.2061718901.a128;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.2070506019.a128">
-			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
-		</scannerConfigBuildInfo>
 		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1946799328.boot;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1946799328.boot.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.2020568562.boot;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.1819991983.boot">
 			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
 		</scannerConfigBuildInfo>
@@ -667,10 +664,16 @@
 		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.c192;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.c192.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.2061718901.c192;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.2070506019.c192">
 			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
 		</scannerConfigBuildInfo>
+		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.a128;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1664012624.a128.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.2061718901.a128;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.2070506019.a128">
+			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
+		</scannerConfigBuildInfo>
 		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.debug.647261603.dbg;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.debug.647261603.dbg.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.316369121.dbg;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.392720069.dbg">
 			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
 		</scannerConfigBuildInfo>
 		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.rel;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.rel.;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.360972855.rel;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.537757678.rel">
+			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
+		</scannerConfigBuildInfo>
+		<scannerConfigBuildInfo instanceId="com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1946799328.boot;com.st.stm32cube.ide.mcu.gnu.managedbuild.config.exe.release.522224498.1946799328..boot;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.2020568562.boot;com.st.stm32cube.ide.mcu.gnu.managedbuild.tool.c.compiler.input.c.1819991983.boot">
 			<autodiscovery enabled="true" problemReportingEnabled="true" selectedProfileId=""/>
 		</scannerConfigBuildInfo>
 	</storageModule>

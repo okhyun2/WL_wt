@@ -198,6 +198,9 @@ static void MX_LPTIM1_Init(void);
 static void MX_WWDG_Init(void);
 /* USER CODE BEGIN PFP */
 
+/* [SIZE-OPT] UART 송수신 안정화 공통 루틴 (LPUART1/USART1/USART2 3중 중복 제거) */
+static void App_UartStabilizeAndFlush(UART_HandleTypeDef *p_huart);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -863,23 +866,8 @@ static void MX_LPUART1_UART_Init(void)
   }
   /* USER CODE BEGIN LPUART1_Init 2 */
 
-  // wait stable condition. if not, received first byte is gabage data.
-  {
-    /* 핀 안정화 대기 */
-    HAL_Delay(10);
-
-    /* 모든 에러 플래그 클리어 */
-    __HAL_UART_CLEAR_FLAG(&hlpuart1, UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
-
-    /* 수신 버퍼 강제 플러시 */
-    __HAL_UART_SEND_REQ(&hlpuart1, UART_RXDATA_FLUSH_REQUEST);
-
-    /* IDLE 플래그 클리어 */
-    __HAL_UART_CLEAR_IDLEFLAG(&hlpuart1);
-
-    /* 최종 안정화 */
-    HAL_Delay(5);
-  }
+  /* [SIZE-OPT] 핀 안정화 + 에러 플래그 클리어 + RX 플러시 + IDLE 클리어 */
+  App_UartStabilizeAndFlush(&hlpuart1);
 
   /* USER CODE END LPUART1_Init 2 */
 
@@ -916,23 +904,8 @@ static void MX_USART1_UART_Init(void)
   }
   /* USER CODE BEGIN USART1_Init 2 */
 
-  // wait stable condition. if not, received first byte is gabage data.
-  {
-    /* 핀 안정화 대기 */
-    HAL_Delay(10);
-
-    /* 모든 에러 플래그 클리어 */
-    __HAL_UART_CLEAR_FLAG(&huart1, UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
-
-    /* 수신 버퍼 강제 플러시 */
-    __HAL_UART_SEND_REQ(&huart1, UART_RXDATA_FLUSH_REQUEST);
-
-    /* IDLE 플래그 클리어 */
-    __HAL_UART_CLEAR_IDLEFLAG(&huart1);
-
-    /* 최종 안정화 */
-    HAL_Delay(5);
-  }
+  /* [SIZE-OPT] 핀 안정화 + 에러 플래그 클리어 + RX 플러시 + IDLE 클리어 */
+  App_UartStabilizeAndFlush(&huart1);
 
   /* USER CODE END USART1_Init 2 */
 
@@ -969,23 +942,8 @@ static void MX_USART2_UART_Init(void)
   }
   /* USER CODE BEGIN USART2_Init 2 */
 
-  // wait stable condition. if not, received first byte is gabage data.
-  {
-    /* 핀 안정화 대기 */
-    HAL_Delay(10);
-
-    /* 모든 에러 플래그 클리어 */
-    __HAL_UART_CLEAR_FLAG(&huart2, UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
-
-    /* 수신 버퍼 강제 플러시 */
-    __HAL_UART_SEND_REQ(&huart2, UART_RXDATA_FLUSH_REQUEST);
-
-    /* IDLE 플래그 클리어 */
-    __HAL_UART_CLEAR_IDLEFLAG(&huart2);
-
-    /* 최종 안정화 */
-    HAL_Delay(5);
-  }
+  /* [SIZE-OPT] 핀 안정화 + 에러 플래그 클리어 + RX 플러시 + IDLE 클리어 */
+  App_UartStabilizeAndFlush(&huart2);
 
   /* USER CODE END USART2_Init 2 */
 
@@ -1192,7 +1150,20 @@ void APP_WWDGFeed(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+/* [SIZE-OPT] UART 초기화 직후 안정화.
+ *   기동 직후 첫 바이트가 깨지는 문제를 막기 위해 10 ms 대기 -> 에러 플래그 클리어
+ *   -> RX 데이터 플러시 -> IDLE 플래그 클리어 -> 5 ms 대기 순으로 처리한다.
+ *   종전에는 LPUART1/USART1/USART2 초기화 함수마다 같은 17 줄이 3벌 있었다. */
+static void App_UartStabilizeAndFlush(UART_HandleTypeDef *p_huart)
+{
+  HAL_Delay(10);
+  __HAL_UART_CLEAR_FLAG(p_huart, UART_CLEAR_OREF | UART_CLEAR_FEF |
+                               UART_CLEAR_NEF  | UART_CLEAR_PEF);
+  __HAL_UART_SEND_REQ(p_huart, UART_RXDATA_FLUSH_REQUEST);
+  __HAL_UART_CLEAR_IDLEFLAG(p_huart);
+  HAL_Delay(5);
+}
+ 
 /* USER CODE END 4 */
 
 /**

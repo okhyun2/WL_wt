@@ -16,6 +16,7 @@ static volatile uint32_t s_appDebugTxFailCount = 0u;
 
 static void App_DebugConsoleEmitTruncMark(uint16_t length)
 {
+#if (APP_LOG_LEVEL < APP_LOG_LEVEL_E_NONE)
     char marker[64];
     int32_t printed;
 
@@ -34,6 +35,10 @@ static void App_DebugConsoleEmitTruncMark(uint16_t length)
                             (uint8_t *)marker,
                             (uint16_t)printed,
                             APP_DEBUG_UART_TIMEOUT_MS);
+#else
+    /* 로그 전면 제거 구성(APP_BUILD_IS_PRODUCTION=TRUE): 마커 문자열/snprintf 미링크 */
+    (void)length;
+#endif
 }
 
 AppStatus_t App_DebugConsoleInit(void)

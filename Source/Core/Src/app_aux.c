@@ -313,11 +313,15 @@ HAL_StatusTypeDef SHT40_ReadTempHumidity(I2C_HandleTypeDef *hi2c, SHT40_Data_t *
     uint16_t rawT  = ((uint16_t)rx[0] << 8) | rx[1];
     uint16_t rawRH = ((uint16_t)rx[3] << 8) | rx[4];
 
-    data->temperature = -45.0f + 175.0f * ((float)rawT  / 65535.0f);
-    data->humidity    =          100.0f * ((float)rawRH / 65535.0f);
+    /* [SIZE-OPT] 정수 연산으로 대체 (libgcc 소프트 float 링크 제거)
+     *   rawT  * 17500 = 최대 1,146,862,500 < INT32_MAX -> 32bit 안전
+     *   rawRH * 10000 = 최대   655,350,000 < INT32_MAX -> 32bit 안전
+     *   +32767 은 반올림(0.5) 보정 */
+    data->temperature_x100 = -4500 + (int32_t)(((uint32_t)rawT  * 17500u + 32767u) / 65535u);
+    data->humidity_x100    =         (int32_t)(((uint32_t)rawRH * 10000u + 32767u) / 65535u);
 
-    if (data->humidity < 0.0f)   data->humidity = 0.0f;
-    if (data->humidity > 100.0f) data->humidity = 100.0f;
+    if (data->humidity_x100 < 0)     { data->humidity_x100 = 0; }
+    if (data->humidity_x100 > 10000) { data->humidity_x100 = 10000; }
 
     return HAL_OK;
 }

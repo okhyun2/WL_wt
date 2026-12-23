@@ -2118,16 +2118,16 @@ static AppStatus_t App_NbiotAppendMgmtEnvTrailer(uint8_t *p_packet, uint16_t pac
 
     if (SHT40_ReadTempHumidity(APP_I2C_AUX_HANDLE, &th) == HAL_OK)
     {
-        float tempScaled = th.temperature * 100.0f;
-        float rhScaled   = th.humidity * 100.0f;
+        int32_t t100 = th.temperature_x100;
+        int32_t h100 = th.humidity_x100;
 
-        if (tempScaled > 32767.0f) { tempScaled = 32767.0f; }
-        if (tempScaled < -32768.0f) { tempScaled = -32768.0f; }
-        if (rhScaled < 0.0f) { rhScaled = 0.0f; }
-        if (rhScaled > 65535.0f) { rhScaled = 65535.0f; }
+        if (t100 > 32767)  { t100 = 32767; }
+        if (t100 < -32768) { t100 = -32768; }
+        if (h100 < 0)      { h100 = 0; }
+        if (h100 > 65535)  { h100 = 65535; }
 
-        tempX100 = (int16_t)tempScaled;
-        rhX100   = (uint16_t)rhScaled;
+        tempX100 = (int16_t)t100;
+        rhX100   = (uint16_t)h100;
         validFlags = 0x03u; /* bit0=temp valid, bit1=humidity valid */
 
         env[0] = validFlags;

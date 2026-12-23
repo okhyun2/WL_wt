@@ -184,15 +184,6 @@ void RTC_IRQHandler(void)
     return; /* LSECSS만 발생했고 RTC 알람/WUT는 없는 정상 케이스 */
   }
 
-  /* 디버그용 원본 값 저장 */
-  g_wakeup_ctx.raw_rtc_isr = rtc_isr;
-
-  /* 처리할 플래그가 없으면 즉시 반환 */
-  if (!(rtc_isr & (RTC_ISR_ALRAF | RTC_ISR_ALRBF | RTC_ISR_WUTF)))
-  {
-    return;
-  }
-
   /* RTC 쓰기 보호 해제 */
   RTC->WPR = APP_SYSTEM_RTC_WPR_KEY1;
   RTC->WPR = APP_SYSTEM_RTC_WPR_KEY2;

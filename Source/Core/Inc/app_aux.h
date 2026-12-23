@@ -41,9 +41,12 @@ void App_UpdateBatteryToOptions(uint8_t voltX10, uint8_t alarm);
 
 #define SHT40_MEAS_DELAY_MS   10U    /* high rep. max 8.3ms + margin */
 
+/* [SIZE-OPT] 소프트 float 제거: 0.01 단위 고정소수점
+ *   temperature_x100 : -4500 ~ 13000  (-45.00 ~ 130.00 degC)
+ *   humidity_x100    :     0 ~ 10000  (  0.00 ~ 100.00 %RH) */
 typedef struct {
-    float temperature;
-    float humidity;
+    int32_t temperature_x100;
+    int32_t humidity_x100;
 } SHT40_Data_t;
 
 HAL_StatusTypeDef SHT40_Init(I2C_HandleTypeDef *hi2c);

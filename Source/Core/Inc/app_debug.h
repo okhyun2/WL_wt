@@ -20,11 +20,9 @@ typedef struct
 {
     uint8_t initialized;
     uint8_t echoEnabled;
-    uint8_t ignoreLineFeed;
-    uint16_t rxLength;
-    uint32_t commandCount;
-    uint32_t unknownCommandCount;
-    char rxLine[APP_DEBUG_CONSOLE_RX_LINE_SIZE];
+    /* [SIZE-OPT] 미사용 필드 제거: ignoreLineFeed / rxLength / commandCount /
+     *            unknownCommandCount / rxLine[APP_DEBUG_CONSOLE_RX_LINE_SIZE]
+     *            (app_debug.c 내부 참조 0건 확인 후 삭제, RAM 76 B 회수) */
 } AppDebugConsoleContext_t;
 
 /**

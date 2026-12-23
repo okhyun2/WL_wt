@@ -862,10 +862,10 @@ static AppStatus_t App_SelfTestCheckAuxI2c(void)
 
     if (SHT40_ReadTempHumidity(APP_I2C_AUX_HANDLE, &th) == HAL_OK)
     {
-        int t_int = (int)th.temperature;
-        int t_dec = (int)((th.temperature - t_int) * 100);
-        int h_int = (int)th.humidity;
-        int h_dec = (int)((th.humidity - h_int) * 100);
+        int t_int = (int)(th.temperature_x100 / 100);
+        int t_dec = (int)(th.temperature_x100 % 100);
+        int h_int = (int)(th.humidity_x100 / 100);
+        int h_dec = (int)(th.humidity_x100 % 100);
         if (t_dec < 0)
             t_dec = -t_dec;
 
