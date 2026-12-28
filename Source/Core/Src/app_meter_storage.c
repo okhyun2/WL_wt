@@ -411,7 +411,7 @@ static AppStatus_t App_MeterStorageWritePhysical(uint8_t physicalIndex,
     App_MeterStorageBuildHexText((const uint8_t *)p_record, (uint32_t)sizeof(*p_record), text);
     /* [EEPROM-WORD 2026-12-17] w/b/s 는 부팅 후 누적 program 계측 (w=WORD, b=BYTE, s=skip).
      *  레코드 1건이 24B 이므로 WORD 화가 정상이면 w 가 6씩 증가하고 b 는 늘지 않는다. */
-    APP_LOGI("MSTOR", "WritePhysical: tag=%s phys=%u seq=%u fl=0x%02X crc=0x%02X calc=0x%02X hex=%s w=%lu b=%lu s=%lu",
+    APP_LOGD("MSTOR", "WritePhysical: tag=%s phys=%u seq=%u fl=0x%02X crc=0x%02X calc=0x%02X hex=%s w=%lu b=%lu s=%lu",
              (p_tag != NULL) ? p_tag : "?",
              (unsigned int)physicalIndex,
              (unsigned int)p_record->seq,

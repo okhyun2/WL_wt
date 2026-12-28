@@ -478,6 +478,31 @@ static volatile uint32_t s_bc95AtStallEpisodes = 0u;   /* 스톨 에피소드 �
  * 정상 라인 수신 시 리셋(스톨 종료 판정). */
 static volatile uint32_t s_bc95AtStallStreak = 0u;     /* 연속 스톨 에피소드(클러스터 내) */
 #define APP_BC95_AT_STALL_CLUSTER_NRB_SKIP_MIN (2u)    /* streak>=2면 NRB 스킵 */
+/* [STALL-LOG 2026-12-28] 스톨 로그에 "마지막으로 보낸 AT 명령"을 남긴다.
+ * 종전 스톨 로그는 침묵 사실만 알려 주어 어떤 명령 뒤에 멈췄는지 알 수 없었다.
+ * 명령 문자열은 정적 복사본에 담고 제어문자/비ASCII 에서 절단한다(바이너리 페이로드 보호). */
+#define APP_BC95_AT_LAST_CMD_LEN               (64u)
+static char s_bc95AtLastCmdText[APP_BC95_AT_LAST_CMD_LEN] = {0};
+
+static void App_Bc95AtRememberLastCmd(const char *p_cmd)
+{
+    uint32_t i;
+
+    if (p_cmd == NULL)
+    {
+        return;
+    }
+    for (i = 0u; i < (APP_BC95_AT_LAST_CMD_LEN - 1u); i++)
+    {
+        char ch = p_cmd[i];
+        if ((ch < 0x20) || (ch > 0x7E))
+        {
+            break;
+        }
+        s_bc95AtLastCmdText[i] = ch;
+    }
+    s_bc95AtLastCmdText[i] = '\0';
+}
 static void App_Bc95AtUpdateEVTINDLatch(const char *p_line);
 static uint8_t App_Bc95AtEVTINDMaskReady(uint16_t seenMask);
 static void App_Bc95AtScanBufferForEVTIND(const char *p_buf, uint16_t len);
@@ -3896,6 +3921,9 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
                                           waitLineBuf, (uint16_t)sizeof(waitLineBuf));
     }
     APP_LOGW("NBIOT", "[ServicePlatformWake] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
+    /* [LOG-NOISE 2026-12-28] 플랫폼 ACK OK + 앱 ACK(push) 부재는 정상이라 WARN -> INFO.
+     * 실측 5일 로그에서 27건이 실제 이상 7건을 가렸다. */
+    APP_LOGI("NBIOT", "[ServicePlatformWake] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
     /* [SERVICE-STAT-LOG] 트랜잭션 단위 service 통계 요약 (결과 로그 뒤 1행) */
     APP_LOGN("NBIOT", "[ServiceStat] try=%u seq=%u platform4=1 appAck=0",
              (unsigned)(s_appNbiotServiceTxAttempts > 0u ? s_appNbiotServiceTxAttempts : 1u),
@@ -4506,6 +4534,8 @@ AppStatus_t App_Bc95AtSendCommand(const char *p_cmd, uint8_t *p_rxBuf, uint16_t 
     cmdLen = (uint16_t)strlen(p_cmd);
     APP_RETURN_IF_FALSE((cmdLen > 0u), APP_STATUS_INVALID_PARAM);
 
+    App_Bc95AtRememberLastCmd(p_cmd);   /* [STALL-LOG] 스톨 로그용 마지막 AT 명령 */
+
     App_Bc95AtDrainRxLine(APP_UART_NBIOT_HANDLE, 30u);
 
     halStatus = HAL_UART_Transmit(APP_UART_NBIOT_HANDLE,
@@ -4898,7 +4928,9 @@ static AppStatus_t App_Bc95AtWakeDelayAndWaitForCpinReady(void)
         g_appBc95ShortRetryCpinGuardOnce = APP_FALSE;
     }
 
-    APP_LOGW("NBIOT",
+    /* [LOG-NOISE 2026-12-28] 정상 흐름(웨이크마다 1회)이라 WARN -> INFO.
+     * 실측 5일 로그에서 40건이 실제 이상 7건을 가렸다. */
+    APP_LOGI("NBIOT",
              "[[ReadyProbe]] wake CPIN guard start fixedDelay=%lums timeout=%lums poll=%lums",
              (unsigned long)fixedDelayMs,
              (unsigned long)APP_BC95_WAKE_CPIN_GUARD_TIMEOUT_MS,
@@ -7448,6 +7480,7 @@ static AppStatus_t App_Bc95AtSendRebootBestEffort(void)
     APP_RETURN_IF_FALSE((APP_UART_NBIOT_HANDLE != NULL), APP_STATUS_INVALID_PARAM);
 
     cmdLen = (uint16_t)strlen(APP_BC95_AT_CMD_NRB);
+    App_Bc95AtRememberLastCmd(APP_BC95_AT_CMD_NRB);   /* [STALL-LOG] */
     App_Bc95AtDrainRxLine(APP_UART_NBIOT_HANDLE, 30u);
     APP_LOGN("NBIOT", "[[BootTrack]] TX AT+NRB");
     halStatus = HAL_UART_Transmit(APP_UART_NBIOT_HANDLE,
@@ -8637,6 +8670,11 @@ AppStatus_t App_NBIoTServicePlatformWakeTrack(uint8_t deleteStorage)
             /* service 플랫폼 TX 성공 시에만 여기 도달 (등록+전송 모두 OK) */
             p_wakeResult = "sent";
             wakeSent = 1u;
+            /* [STALL-CLUSTER-RESET 2026-12-28] 전송 성공 = 플랫폼 경로 정상 ->
+             * 스톨 클러스터 종료로 보고 streak 를 리셋한다. 종전에는 EVTIND 대기 루프
+             * 안에서만 리셋되어, 정상 등록 래치로 조기 반환되는 세션에서는 리셋되지
+             * 않아 streak 가 2->3->4 로 누적됐다(12-23~12-27 필드 로그). */
+            s_bc95AtStallStreak = 0u;
         }
     }
 
@@ -9118,10 +9156,11 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
                 if (s_bc95UrcAbsentChunks >= APP_BC95_URC_ABSENT_CHUNKS)
                 {
                     s_bc95UrcAbsentAlive = APP_TRUE;
-                    APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu -> escalate now",
+                    APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu last=%s -> escalate now",
                              (unsigned int)silentChunks,
                              (unsigned long)s_bc95AtStallEpisodes,
-                             (unsigned long)waitTraffic, (unsigned long)waitChunks);
+                             (unsigned long)waitTraffic, (unsigned long)waitChunks,
+                             (s_bc95AtLastCmdText[0] != '\0') ? s_bc95AtLastCmdText : "(none)");
                     return APP_STATUS_UART_TIMEOUT;
                 }
                 hintRxLen = chunkRxLen;
@@ -9145,10 +9184,11 @@ static AppStatus_t App_Bc95AtWaitForPlatformReadyWithPolicy(uint32_t timeoutMs, 
             {
                 s_bc95AtStallEpisodes++;
                 s_bc95AtStallStreak++;
-                APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu -> escalate now",
+                APP_LOGW("NBIOT", "[ServicePlatformWake] AT stall detected (silent %u chunks, probe sent, episode=%lu) traffic=%lu chunks=%lu last=%s -> escalate now",
                                          (unsigned int)silentChunks,
                                          (unsigned long)s_bc95AtStallEpisodes,
-                                         (unsigned long)waitTraffic, (unsigned long)waitChunks);
+                                         (unsigned long)waitTraffic, (unsigned long)waitChunks,
+                                         (s_bc95AtLastCmdText[0] != '\0') ? s_bc95AtLastCmdText : "(none)");
                 return APP_STATUS_UART_TIMEOUT;
             }
             continue;
@@ -9390,6 +9430,9 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
         App_Bc95EvtTraceDump("register-immediate");
         App_Bc95RxProbeDump("register-immediate");
 #endif /* NBIOT_TRACE_DEBUG */
+        /* [STALL-CLUSTER-RESET 2026-12-28] 정상 등록 래치로 즉시 준비완료된 세션도
+         * 스톨 클러스터 종료로 본다(종전 이 경로는 streak 를 리셋하지 않았다). */
+        s_bc95AtStallStreak = 0u;
         return APP_STATUS_OK;
     }
  
@@ -9464,19 +9507,23 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
             if (s_bc95EvtindReadyVerifyPending == 1u)
             {
                 s_bc95EvtindReadyVerifyPending = 0u;
-                APP_LOGN("NBIOT", "[ServicePlatformWake] skip NRB escalation: verify registration by first TX (last=3/8 seen)");
+                APP_LOGN("NBIOT", "[ServicePlatformWake] skip NRB escalation: verify registration by first TX");
                 /* NRB 없이 재대기 없이 전송으로 진행: 루프를 통과해 send 단계로 이동.
                  * wait 실패이므로 상태는 UART_TIMEOUT 대신 OK로 간주해 진행한다. */
                 return APP_STATUS_OK;
             }
 
             /* [STALL-CLUSTER] 연속 스톨(클러스터)이면 NRB 무의미(실측: NRB 후에도
-             * 스톨 지속). NRB 생략하고 즉시 세션 포기 -> 다음 세션 회복에 맡김. */
+             * 스톨 지속). NRB 생략은 유지하되 [STALL-CLUSTER-TX 2026-12-28] 세션을
+             * 그냥 포기하지 않고 전송 1회로 등록을 검증한다(FIX-EVTIND-4 와 같은 경로).
+             * TX 성공 시 이번 세션 레코드가 그대로 나가고, 실패하면 종전과 동일하게
+             * register_fail 로 끝난다(추가 손실 없음). */
             if (s_bc95AtStallStreak >= APP_BC95_AT_STALL_CLUSTER_NRB_SKIP_MIN)
             {
-                APP_LOGW("NBIOT", "[ServicePlatformWake] stall cluster streak=%lu -> skip attempt 2 NRB, give up this session",
+                s_bc95EvtindReadyVerifyPending = 1u;   /* 다음 loop 진입 시 verify-by-TX 로 복귀 */
+                APP_LOGW("NBIOT", "[ServicePlatformWake] stall cluster streak=%lu -> skip attempt 2 NRB, verify registration by first TX",
                          (unsigned long)s_bc95AtStallStreak);
-                return APP_STATUS_UART_TIMEOUT;
+                continue;
             }
 
             APP_LOGW("NBIOT", "[ServicePlatformWake] attempt %lu/%lu passive wait failed -> escalate NRB reset + re-register (no repeat wait)",
@@ -9529,6 +9576,15 @@ static AppStatus_t App_Bc95AtPlatformRegister(void)
             App_Bc95AtDelayWithFeed(APP_BC95_PLATFORM_RETRY_BACKOFF_MS);
             continue;
         }
+    }
+
+    /* [STALL-CLUSTER-TX 2026-12-28] 재시도를 모두 소진한 시점에도 스톨 클러스터면
+     * 포기 대신 전송 1회로 등록을 검증한다(위 loop 내부 분기와 같은 취지). */
+    if (s_bc95AtStallStreak >= APP_BC95_AT_STALL_CLUSTER_NRB_SKIP_MIN)
+    {
+        APP_LOGW("NBIOT", "[ServicePlatformWake] register retry exhausted in stall cluster (streak=%lu) -> verify registration by first TX",
+                 (unsigned long)s_bc95AtStallStreak);
+        return APP_STATUS_OK;
     }
 
     return APP_STATUS_UART_TIMEOUT;

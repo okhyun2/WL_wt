@@ -782,33 +782,34 @@ void App_MeterPrintUnionDetailed(const App_MeterUnion_t *pRxFrame)
     ident = App_MeterGetIdentificationNumber((App_MeterUnion_t *)pRxFrame);
     data  = App_MeterGetMeasurementData((App_MeterUnion_t *)pRxFrame);
 
-    APP_LOGI("METER", "----- Meter Union Dump -----");
-    APP_LOGI("METER", "Start1      : 0x%02X", pRxFrame->frame.Start1);
-    APP_LOGI("METER", "L_Field1    : 0x%02X", pRxFrame->frame.L_Field1);
-    APP_LOGI("METER", "L_Field2    : 0x%02X", pRxFrame->frame.L_Field2);
-    APP_LOGI("METER", "Start2      : 0x%02X", pRxFrame->frame.Start2);
-    APP_LOGI("METER", "C_Field     : 0x%02X", pRxFrame->frame.C_Field);
-    APP_LOGI("METER", "A_Field     : 0x%02X", pRxFrame->frame.A_Field);
-    APP_LOGI("METER", "CI_Field    : 0x%02X", pRxFrame->frame.CI_Field);
+    APP_LOGI("METER", "----- Meter -----");
+    APP_LOGD("METER", "- Meter Union Dump -");
+    APP_LOGD("METER", "Start1      : 0x%02X", pRxFrame->frame.Start1);
+    APP_LOGD("METER", "L_Field1    : 0x%02X", pRxFrame->frame.L_Field1);
+    APP_LOGD("METER", "L_Field2    : 0x%02X", pRxFrame->frame.L_Field2);
+    APP_LOGD("METER", "Start2      : 0x%02X", pRxFrame->frame.Start2);
+    APP_LOGD("METER", "C_Field     : 0x%02X", pRxFrame->frame.C_Field);
+    APP_LOGD("METER", "A_Field     : 0x%02X", pRxFrame->frame.A_Field);
+    APP_LOGD("METER", "CI_Field    : 0x%02X", pRxFrame->frame.CI_Field);
 
-    APP_LOGI("METER", "MDH         : 0x%02X", pRxFrame->frame.UserData.MDH);
-    APP_LOGI("METER", "IdentNr raw : %02X %02X %02X %02X",
+    APP_LOGD("METER", "MDH         : 0x%02X", pRxFrame->frame.UserData.MDH);
+    APP_LOGD("METER", "IdentNr raw : %02X %02X %02X %02X",
              pRxFrame->frame.UserData.IdentNr[0],
              pRxFrame->frame.UserData.IdentNr[1],
              pRxFrame->frame.UserData.IdentNr[2],
              pRxFrame->frame.UserData.IdentNr[3]);
-    APP_LOGI("METER", "Status      : 0x%02X", pRxFrame->frame.UserData.Status);
-    APP_LOGI("METER", "DIF         : 0x%02X", pRxFrame->frame.UserData.DIF);
-    APP_LOGI("METER", "VIF         : 0x%02X", pRxFrame->frame.UserData.VIF);
-    APP_LOGI("METER", "Data raw    : %02X %02X %02X %02X",
+    APP_LOGD("METER", "Status      : 0x%02X", pRxFrame->frame.UserData.Status);
+    APP_LOGD("METER", "DIF         : 0x%02X", pRxFrame->frame.UserData.DIF);
+    APP_LOGD("METER", "VIF         : 0x%02X", pRxFrame->frame.UserData.VIF);
+    APP_LOGD("METER", "Data raw    : %02X %02X %02X %02X",
              pRxFrame->frame.UserData.Data[0],
              pRxFrame->frame.UserData.Data[1],
              pRxFrame->frame.UserData.Data[2],
              pRxFrame->frame.UserData.Data[3]);
 
-    APP_LOGI("METER", "CheckSum    : 0x%02X", pRxFrame->frame.CheckSum);
-    APP_LOGI("METER", "Stop        : 0x%02X", pRxFrame->frame.Stop);
-    APP_LOGI("METER", "----------------------------");
+    APP_LOGD("METER", "CheckSum    : 0x%02X", pRxFrame->frame.CheckSum);
+    APP_LOGD("METER", "Stop        : 0x%02X", pRxFrame->frame.Stop);
+    APP_LOGD("METER", "----------------------------");
 
     APP_LOGI("METER", "IdentNr     : 0x%08lX (%08d)",
              (unsigned long)ident,
