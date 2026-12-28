@@ -3920,7 +3920,6 @@ static AppStatus_t App_Bc95AtWaitServiceAckNnmi(uint8_t seqNum, uint32_t timeout
         (void)App_Bc95AtWaitForLinePrefix(APP_BC95_AT_NNMI_PREFIX, pollMs,
                                           waitLineBuf, (uint16_t)sizeof(waitLineBuf));
     }
-    APP_LOGW("NBIOT", "[ServicePlatformWake] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
     /* [LOG-NOISE 2026-12-28] 플랫폼 ACK OK + 앱 ACK(push) 부재는 정상이라 WARN -> INFO.
      * 실측 5일 로그에서 27건이 실제 이상 7건을 가렸다. */
     APP_LOGI("NBIOT", "[ServicePlatformWake] service ACK(+NNMI) timeout (platform OK seq=%u, app ACK absent)", (unsigned)seqNum);
