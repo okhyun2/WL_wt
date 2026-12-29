@@ -2716,7 +2716,7 @@ class FieldToolApp(tk.Tk):
     def _build_step_erase(self, f):
         self._card_header(f, 4)
         self._note(f, "이 단계는 보통 필요하지 않습니다.\n"
-                      "설정만 초기화해도 단말 번호·주기·서버 정보가 모두 사라지고 다시 시드됩니다.\n"
+                      "설정만 초기화해도 단말 번호·주기·서버 정보가 모두 사라지고 다시 시도됩니다.\n"
                       "검침 이력까지 지우려면 [전체 초기화] 를 선택하십시오.", "err")
 
         box = tk.Frame(f, bg=C_WHITE)
