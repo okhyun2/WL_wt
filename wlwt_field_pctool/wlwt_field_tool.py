@@ -504,9 +504,11 @@ CONFIG_SPECS: List[Tuple[str, str, str, str, str,
     ("fw_ver",         "펌웨어 버전",         "info", "ro",   "", None, None, None,
      "모듈 펌웨어 버전 (읽기 전용)"),
     ("dev_serial",     "단말 시리얼",         "info", "ro",   "", None, None, None,
-     "20자리 단말기번호 (읽기 전용) · 일련번호 미주입이면 업체 자리가 F"),
+     "20자리 단말기번호 (읽기 전용) · [DEV-SERIAL20] 앞 10자리=년도2+제조사1+모델1+HW1+LOT5, "
+     "뒤 10자리=우편3+망·통신사1+일련6 · 미주입은 우편 000+통신사 0 ('F' 표기 폐지)"),
     ("serial_no",      "단말 시리얼 일련번호", "info", "text", "", None, None, None,
-     "숫자 1~6자리 · 부여 후 변경 금지 · 미주입이면 부팅 때 경고음"),
+     "숫자 10자리 = 우편3 + 망·통신사1(1~7) + 일련번호6 · 000/0/8·9/000000 거부 "
+     "· 부여 후 변경 금지 · 미주입이면 부팅 때 경고음"),
     ("imei",           "IMEI",               "info", "ro",   "", None, None, None,
      "모듈에서 읽은 값 (읽기 전용)"),
     ("imsi",           "IMSI",               "info", "ro",   "", None, None, None,
@@ -620,8 +622,18 @@ def check_value(key: str, raw: str) -> Tuple[str, str]:
         return str(iv), ""
     if fmt == "text":
         if key == "serial_no":
-            if not re.fullmatch(r"[0-9]{1,6}", val):
-                return val, "숫자 1~6자리로 입력하십시오."
+            # [DEV-SERIAL20 2026-12-29] 하위 10자리 체계 = 우편3 + 망·통신사1 + 일련번호6.
+            # 펌웨어 App_MeterServerOptionsSetSerialNo() 검증 규칙과 동일하게 사전 검증한다.
+            if not re.fullmatch(r"[0-9]{10}", val):
+                return val, "숫자 10자리로 입력하십시오 (우편3 + 망·통신사1 + 일련번호6)."
+            if val[:3] == "000":
+                return val, "설치지역(우편 앞 3자리) 000 은 미주입 표지라 사용할 수 없습니다."
+            if val[3] == "0":
+                return val, "망·통신사 코드 0 은 미주입 표지입니다 (1~7 입력)."
+            if val[3] in "89":
+                return val, "망·통신사 코드 8·9 는 예약 코드입니다 (1~7 입력)."
+            if val[4:] == "000000":
+                return val, "일련번호 000000 은 사용할 수 없습니다."
             return val, ""
         if not (1 <= len(val) < 48):
             return val, "1~47자로 입력하십시오."
