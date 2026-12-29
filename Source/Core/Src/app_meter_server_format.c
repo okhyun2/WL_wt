@@ -13,6 +13,10 @@
 #define APP_METER_SERVER_FORMAT_FIXED_NBIOT_QUALITY_BYTES  (10u)
 #define APP_METER_SERVER_FORMAT_FIXED_NBIOT_MOBILE_ID_BYTES (16u)
 
+/* [DEV-SERIAL20 2026-12-29] 옵션 슬롯 영역 — 파일 아래에서 초기화한다. BuildDeviceSerial 이
+ * 슬롯을 직접 읽어 주입값을 판정하므로 여기서 먼저 선언해 둔다(tentative definition). */
+static AppConfigSlotRegion_t g_appMeterServerOptionsRegion;
+
 uint8_t App_MeterServerOptionsIsPeriodSupported(uint8_t hours)
 {
     switch (hours)
@@ -46,6 +50,13 @@ AppStatus_t App_MeterServerOptionsValidate(AppMeterServerFormatOptions_t *p_opti
     uint8_t originalSpread;
 
     APP_RETURN_IF_FALSE(p_options != NULL, APP_STATUS_INVALID_PARAM);
+
+    /* [DEV-SERIAL20 2026-12-29] deviceSerial 형식 보증: 비어 있거나 형식이 무효한 값
+     * (구 10자리 시절 좌측 0 패딩 값, 0x00/0xFF 등)은 미주입 기본값으로 바꾼다. */
+    if (App_MeterServerSerialFormatValid(p_options->deviceSerial) != APP_TRUE)
+    {
+        App_MeterServerSerialBuildDefault(p_options->deviceSerial);
+    }
 
     originalMetering = p_options->meteringPeriodHours;
     originalReporting = p_options->reportingPeriodHours;
@@ -201,16 +212,16 @@ static AppStatus_t App_MeterServerFormatAppendBytes(uint8_t *p_packet,
     return APP_STATUS_OK;
 }
 
-/* [DEV-SERIAL 2026-12-02] 단말기번호 = 납품년도 + 업체이니셜 + 통신사 + 일련번호6.
- * 예: "26" + "A" + "U" + "000001" = "26AU000001" (표시 26-AU-000001).
- * 일련번호는 외부(현장툴·MCLI)에서 device config 에 주입한다.
- * 미주입 상태에서는 업체 자리를 APP_DEVICE_SERIAL_COMPANY_UNPROV("F") 로 바꾸고
- * 일련번호 6자리를 MCU UID 에서 유도한다. 업체 자리 한 글자로 미주입이 드러나므로
- * 별도 경고 로그는 남기지 않는다. */
+/* [DEV-SERIAL20 2026-12-29] 단말기번호 20자리 체계.
+ *   앞 10자리(제조·이력) = 년도2 + 제조사1 + 모델1 + HW리비전1 + LOT5
+ *   뒤 10자리(장치 식별) = 우편3 + 망·통신사1 + 일련번호6 -> 서버에는 5B BCD 로 전송
+ * 미주입 기본값은 26AW000000 + 0000 + MCU UID 유도 6자리.
+ * 종전 10자리 본문(26AU000001, 좌측 '0' 패딩 20자리)과 'F' 미주입 표기는 폐지. */
 static uint8_t s_appOptionsSeededLogged = APP_FALSE;   /* [SLOT-SEED] 기본값 기록 로그 1회 */
 static uint8_t s_appDevSerialLoggedValid = APP_FALSE;
 static uint8_t s_appDevSerialLogged[APP_DEVICE_SERIAL_LEN];
 static uint8_t s_appDevSerialRebuildLogged = APP_FALSE;
+static uint8_t s_appDevSerialBcdBadLogged = APP_FALSE;
 
 static void App_MeterServerLogDeviceSerialOnce(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
 {
@@ -270,45 +281,210 @@ static uint32_t App_MeterServerSerialUid6Digits(void)
     return App_MeterServerSerialMix32(v) % 1000000u;
 }
 
-/* 시리얼 6자리를 ASCII 로 읽어 단말기번호 10자리를 조립한다. */
-void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+/* ================================================================
+ *  [DEV-SERIAL20 2026-12-29] 단말기번호 20자리 — 검증 / 주입 상태 / BCD / 기본값
+ * ================================================================ */
+static uint8_t App_MeterServerSerialIsDigit(uint8_t c)
 {
-    static const char kPrefix[] = APP_DEVICE_SERIAL_YEAR_STR
-                                  APP_DEVICE_SERIAL_COMPANY_STR
-                                  APP_DEVICE_SERIAL_CARRIER_STR;
-    char body[APP_DEVICE_SERIAL_BODY_LEN];
-    char sn[APP_DEVCFG_SERIAL_LEN + 1u];
-    uint8_t padLen;
-    uint8_t injected;
+    return ((c >= (uint8_t)'0') && (c <= (uint8_t)'9')) ? APP_TRUE : APP_FALSE;
+}
+
+/* 형식 검증 (20자리 ASCII, 좌측 패딩 없음)
+ *   1~2 숫자(년도) · 3 영문 대문자(제조사) · 4 'W'|'L'(모델)
+ *   5~10 숫자(HW 리비전, LOT) · 11~20 숫자(우편 3 + 망·통신사 1 + 일련번호 6) */
+uint8_t App_MeterServerSerialFormatValid(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+{
+    uint8_t i;
+
+    if (serialAscii == NULL)
+    {
+        return APP_FALSE;
+    }
+    if ((App_MeterServerSerialIsDigit(serialAscii[0]) != APP_TRUE) ||
+        (App_MeterServerSerialIsDigit(serialAscii[1]) != APP_TRUE))
+    {
+        return APP_FALSE;
+    }
+    if ((serialAscii[2] < (uint8_t)'A') || (serialAscii[2] > (uint8_t)'Z'))
+    {
+        return APP_FALSE;
+    }
+    if ((serialAscii[3] != (uint8_t)'W') && (serialAscii[3] != (uint8_t)'L'))
+    {
+        return APP_FALSE;
+    }
+    for (i = 4u; i < (uint8_t)APP_DEVICE_SERIAL_LEN; i++)
+    {
+        if (App_MeterServerSerialIsDigit(serialAscii[i]) != APP_TRUE)
+        {
+            return APP_FALSE;
+        }
+    }
+    return APP_TRUE;
+}
+
+/* 주입 상태 판정 — 'F' 표기 대신 뒤 10자리의 우편·통신사 코드로 판정한다.
+ *   미주입   : 우편 000 그리고 통신사 0 -> 부팅 WARN, 전송은 정상
+ *   부분 주입: 우편/통신사 중 한쪽만 0   -> 별도 WARN, 전송은 정상 (정책: WARN only)
+ *   주입됨   : 우편 != 000 그리고 통신사 1~7 */
+uint8_t App_MeterServerSerialProvisionState(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+{
+    const uint8_t *p_tail;
+    uint8_t postalUnprov;
+    uint8_t carrier;
+
+    if (App_MeterServerSerialFormatValid(serialAscii) != APP_TRUE)
+    {
+        return APP_DEVICE_SERIAL_STATE_INVALID;
+    }
+
+    p_tail = &serialAscii[APP_DEVICE_SERIAL_HEAD_LEN];
+    postalUnprov = ((p_tail[0] == (uint8_t)'0') &&
+                    (p_tail[1] == (uint8_t)'0') &&
+                    (p_tail[2] == (uint8_t)'0')) ? APP_TRUE : APP_FALSE;
+    carrier = p_tail[APP_DEVICE_SERIAL_POSTAL_LEN];
+
+    if ((postalUnprov == APP_TRUE) && (carrier == (uint8_t)APP_DEVICE_SERIAL_CODE_UNPROV))
+    {
+        return APP_DEVICE_SERIAL_STATE_UNPROVISIONED;
+    }
+    if ((postalUnprov == APP_TRUE) || (carrier == (uint8_t)APP_DEVICE_SERIAL_CODE_UNPROV))
+    {
+        return APP_DEVICE_SERIAL_STATE_PARTIAL;
+    }
+    if ((carrier < (uint8_t)'1') || (carrier > (uint8_t)'7'))
+    {
+        return APP_DEVICE_SERIAL_STATE_INVALID;   /* 8·9 예약 코드 */
+    }
+    return APP_DEVICE_SERIAL_STATE_PROVISIONED;
+}
+
+const char *App_MeterServerSerialProvisionName(uint8_t state)
+{
+    switch (state)
+    {
+        case APP_DEVICE_SERIAL_STATE_PROVISIONED:   return "provisioned";
+        case APP_DEVICE_SERIAL_STATE_UNPROVISIONED: return "unprovisioned";
+        case APP_DEVICE_SERIAL_STATE_PARTIAL:       return "partial";
+        default:                                    return "invalid";
+    }
+}
+
+/* 뒤 10자리(ASCII 숫자 10개) -> BCD 5바이트, 앞자리부터 두 자리씩 패킹.
+ * 규격 5.6절 예: 0001234501 -> 00 01 23 45 01
+ * 기존 App_MeterServerFormatEncodeBcdBe() 는 uint32 경유(최대 4,294,967,295)라
+ * 10자리 값(예 9997999999)을 담지 못한다. ASCII 자리에서 바로 패킹한다. */
+uint8_t App_MeterServerFormatEncodeSerialTailBcd(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN],
+                                                  uint8_t p_bcd5[5])
+{
+    const uint8_t *p_digits;
+    uint8_t i;
+
+    if ((serialAscii == NULL) || (p_bcd5 == NULL))
+    {
+        return APP_FALSE;
+    }
+
+    p_digits = &serialAscii[APP_DEVICE_SERIAL_HEAD_LEN];
+    for (i = 0u; i < (uint8_t)APP_DEVICE_SERIAL_TAIL_LEN; i++)
+    {
+        if (App_MeterServerSerialIsDigit(p_digits[i]) != APP_TRUE)
+        {
+            return APP_FALSE;
+        }
+    }
+    for (i = 0u; i < 5u; i++)
+    {
+        p_bcd5[i] = (uint8_t)(((p_digits[2u * i] - (uint8_t)'0') << 4) |
+                              (p_digits[(2u * i) + 1u] - (uint8_t)'0'));
+    }
+    return APP_TRUE;
+}
+
+/* 미주입 기본값 20자리 = 26AW000000 + 0000 + UID 유도 6자리. 예: 26AW0000000000315317
+ * 앞 10자리의 HW 0·LOT 00000 은 "미입력", 뒤 10자리의 우편 000·통신사 0 이 미주입 표시다. */
+void App_MeterServerSerialBuildDefault(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+{
+    char sn[APP_DEVICE_SERIAL_SN_DIGITS + 1u];
 
     if (serialAscii == NULL)
     {
         return;
     }
 
-    injected = (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK) ? APP_TRUE : APP_FALSE;
+    (void)memcpy(&serialAscii[0], APP_DEVICE_SERIAL_HEAD_DEFAULT,
+                 (size_t)APP_DEVICE_SERIAL_HEAD_LEN);
+    (void)memcpy(&serialAscii[APP_DEVICE_SERIAL_HEAD_LEN],
+                 APP_DEVICE_SERIAL_UNPROV_POSTAL "0",
+                 (size_t)(APP_DEVICE_SERIAL_POSTAL_LEN + 1u));
+    (void)snprintf(sn, sizeof(sn), "%06lu", (unsigned long)App_MeterServerSerialUid6Digits());
+    (void)memcpy(&serialAscii[APP_DEVICE_SERIAL_HEAD_LEN + APP_DEVICE_SERIAL_POSTAL_LEN + 1u],
+                 sn, (size_t)APP_DEVICE_SERIAL_SN_DIGITS);
+}
+/* 현재 유효한 20자리 단말기번호.
+ *   1) 옵션 슬롯에 형식이 유효한 값(주입값)이 있으면 그 값
+ *   2) 없거나 무효면 미주입 기본값
+ * 옵션 슬롯을 직접 읽어(ConfigSlotLoad) 판정한다 — OptionsLoad() 를 부르지 않는다
+ * (Load 는 시드 저장·배터리 측정으로 EEPROM 쓰기를 동반하고, SetDefaults 경유 시 재귀한다).
+ * QLWMBSPS ser_no 처럼 옵션을 따로 로드하지 않는 호출부가 이 함수로 현재 값을 얻는다. */
+void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+{
+    AppMeterServerFormatOptions_t stored;
+    uint8_t found = APP_FALSE;
 
-    if (injected == APP_FALSE)
+    if (serialAscii == NULL)
     {
-        /* [SERIAL-UNPROV] 업체 이니셜 F + UID 유도 6자리. */
-        (void)snprintf(sn, sizeof(sn), "%06lu",
-                       (unsigned long)App_MeterServerSerialUid6Digits());
+        return;
     }
-    /* 본문 10자리 = 년도(2) + 업체(1) + 통신사(1) + 일련번호(6). 하이픈 없음.
-     * 미주입이면 업체 자리를 'F' 로 바꿔 식별 가능하게 한다. */
-    body[0] = kPrefix[0];
-    body[1] = kPrefix[1];
-    body[2] = (injected != APP_FALSE) ? kPrefix[2] : APP_DEVICE_SERIAL_COMPANY_UNPROV[0];
-    body[3] = kPrefix[3];
-    (void)memcpy(&body[4], sn, (size_t)APP_DEVCFG_SERIAL_LEN);
 
-    /* [SERIAL-PAD 2026-12-02] 전체 20자리로 좌측을 '0' 으로 채운다.
-     * 예: "26AU000001" -> "000000000026AU000001" */
-    padLen = (uint8_t)(APP_DEVICE_SERIAL_LEN - APP_DEVICE_SERIAL_BODY_LEN);
-    (void)memset(&serialAscii[0], (int)APP_DEVICE_SERIAL_PAD_CHAR, (size_t)padLen);
-    (void)memcpy(&serialAscii[padLen], body, (size_t)APP_DEVICE_SERIAL_BODY_LEN);
+    (void)memset(&stored, 0, sizeof(stored));
+    if ((App_ConfigSlotLoad(&g_appMeterServerOptionsRegion, &stored, &found) == APP_STATUS_OK) &&
+        (found == APP_TRUE) &&
+        (App_MeterServerSerialFormatValid(stored.deviceSerial) == APP_TRUE))
+    {
+        (void)memcpy(serialAscii, stored.deviceSerial, (size_t)APP_DEVICE_SERIAL_LEN);
+    }
+    else
+    {
+        App_MeterServerSerialBuildDefault(serialAscii);
+    }
 
     App_MeterServerLogDeviceSerialOnce(serialAscii);
+}
+
+/* 단말기 정보 8바이트(규격 5.6절): 일련번호 5B BCD + F/W 2B + 배터리 1B.
+ * 일련번호 = 단말기번호 뒤 10자리. 프레임 길이/오프셋을 고정하기 위해 인코딩이 실패해도
+ * 5B 를 0 으로 채워 같은 길이로 적재한다(OptionsValidate 가 형식을 보장하므로 정상 경로에서는
+ * 발생하지 않는다). */
+static AppStatus_t App_MeterServerFormatAppendDeviceInfo(uint8_t *p_packet,
+                                                          uint16_t packetCapacity,
+                                                          uint16_t *p_cursor,
+                                                          const AppMeterServerFormatOptions_t *p_options)
+{
+    uint8_t serialBcd5[5];
+    AppStatus_t status;
+
+    if (App_MeterServerFormatEncodeSerialTailBcd(p_options->deviceSerial, serialBcd5) != APP_TRUE)
+    {
+        (void)memset(serialBcd5, 0, sizeof(serialBcd5));
+        if (s_appDevSerialBcdBadLogged == APP_FALSE)
+        {
+            s_appDevSerialBcdBadLogged = APP_TRUE;
+            APP_LOGW("FMT", "[DevSerial] bad format -> serial bcd zeros (%.*s)",
+                     (int)APP_DEVICE_SERIAL_LEN, (const char *)p_options->deviceSerial);
+        }
+    }
+
+    status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, p_cursor,
+                                              serialBcd5, (uint16_t)sizeof(serialBcd5));
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+    status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, p_cursor,
+                                              g_appMeterServerFwRevision,
+                                              (uint16_t)sizeof(g_appMeterServerFwRevision));
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+    p_packet[(*p_cursor)++] = p_options->terminalBattery.value;
+
+    return APP_STATUS_OK;
 }
 
 /* [BATT-MEAS] 단말 배터리 전압(0.1V 단위) 실측.
@@ -393,7 +569,9 @@ void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options)
     p_options->mobileIdBcd[0] = 0;
     /* [[DEV-SERIAL]] 일련번호 = 장치코드 + USIM serial 로 런타임 생성.
      * 고정 매크로(APP_POLICY_DEFAULT_DEVICE_SERIAL_BCD)는 더 이상 쓰지 않는다. */
-    App_MeterServerBuildDeviceSerial(p_options->deviceSerial);
+    /* [DEV-SERIAL20] 미주입 기본값(26AW000000 + 0000 + UID6). 주입값은 옵션 슬롯에 있고
+     * 이 함수는 "기본값" 이므로 슬롯을 읽지 않는 BuildDefault 를 쓴다(재귀 방지). */
+    App_MeterServerSerialBuildDefault(p_options->deviceSerial);
 
     p_options->terminalBattery.b.alarm = 0;
     /* [BATT-MEAS] 고정 36 대신 ADC 실측값(0.1V). 실패 시 36 폴백. */
@@ -522,20 +700,10 @@ static AppStatus_t App_MeterServerFormatBuildInternal(const AppMeterServerFormat
                                               qualityLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
 
-    /* 단말기 정보 (8B): 일련번호(5) + F/W(2) + 배터리(1) */
-    status = App_MeterServerFormatAppendBytes(p_packet,
-                                              packetCapacity,
-                                              &cursor,
-                                              p_options->deviceSerial,
-                                              sizeof(p_options->deviceSerial));
+    /* 단말기 정보 (8B): 일련번호 5B BCD(뒤 10자리) + F/W(2) + 배터리(1) — 규격 5.6절
+     * [DEV-SERIAL20 2026-12-29] 종전 20자리 ASCII(20B) 적재에서 규격 8B 로 교정. */
+    status = App_MeterServerFormatAppendDeviceInfo(p_packet, packetCapacity, &cursor, p_options);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    status = App_MeterServerFormatAppendBytes(p_packet,
-                                              packetCapacity,
-                                              &cursor,
-                                              g_appMeterServerFwRevision,
-                                              sizeof(g_appMeterServerFwRevision));
-    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    p_packet[cursor++] = p_options->terminalBattery.value;
 
     /* 계량기 정보 (7B): 기물번호(4 BCD) + 형식(1) + 구경/소수점(1) + 상태(1) */
     App_MeterServerFormatEncodeBcdBe(latestRecord.meterId, packetMeterIdBcd, (uint8_t)sizeof(packetMeterIdBcd));
@@ -734,13 +902,9 @@ AppStatus_t App_MeterServerFormatBuildFromRecord(const AppMeterServerFormatOptio
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
                                               p_options->wirelessQuality, qualityLength);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
-                                              p_options->deviceSerial, sizeof(p_options->deviceSerial));
+    /* [DEV-SERIAL20] 단말기 정보 8B: 일련번호 5B BCD(뒤 10자리) + F/W(2) + 배터리(1) */
+    status = App_MeterServerFormatAppendDeviceInfo(p_packet, packetCapacity, &cursor, p_options);
     APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
-                                              g_appMeterServerFwRevision, sizeof(g_appMeterServerFwRevision));
-    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
-    p_packet[cursor++] = p_options->terminalBattery.value;
 
     App_MeterServerFormatEncodeBcdBe(p_record->meterId, packetMeterIdBcd, (uint8_t)sizeof(packetMeterIdBcd));
     status = App_MeterServerFormatAppendBytes(p_packet, packetCapacity, &cursor,
@@ -870,22 +1034,22 @@ AppStatus_t App_MeterServerOptionsLoad(AppMeterServerFormatOptions_t *p_options)
 
     APP_RETURN_IF_FALSE(App_MeterServerOptionsValidate(p_options) == APP_STATUS_OK, APP_STATUS_INVALID_PARAM);
 
-
-    /* [DEV-SERIAL 2026-12-02] deviceSerial 는 define + 외부 주입 일련번호로 결정되므로
-     * EEPROM 에 굳은 옛 값(구 규칙 46xxxx)을 신뢰하지 않고 매 Load 마다 재조립한다.
-     * 일련번호 미주입 상태에서도 기본값으로 조립하므로 "FF FF FF FF FF" 고정 문제가 없다. */
+    /* [DEV-SERIAL20 2026-12-29] 종전 [DevSerial] rebuild(매 Load 마다 재조립)는 폐지.
+     * deviceSerial 이 비어 있거나 형식이 무효일 때만(구 10자리 시절 좌측 0 패딩 값,
+     * 0x00/0xFF 등) 미주입 기본값으로 채운다. 주입값(20자리)은 그대로 유지한다. */
+    if (App_MeterServerSerialFormatValid(p_options->deviceSerial) != APP_TRUE)
     {
         uint8_t freshSerial[APP_DEVICE_SERIAL_LEN];
 
-        App_MeterServerBuildDeviceSerial(freshSerial);
+        App_MeterServerSerialBuildDefault(freshSerial);
 
         if (memcmp(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN) != 0)
         {
             if (s_appDevSerialRebuildLogged == APP_FALSE)
             {
                 s_appDevSerialRebuildLogged = APP_TRUE;
-                APP_LOGN("FMT", "[DevSerial] rebuild %.20s (eeprom %.20s)",
-                         (const char *)freshSerial, (const char *)p_options->deviceSerial);
+                APP_LOGW("FMT", "[DevSerial] invalid stored -> default %.20s",
+                         (const char *)freshSerial);
             }
             (void)memcpy(p_options->deviceSerial, freshSerial, (size_t)APP_DEVICE_SERIAL_LEN);
             serialPersistNeeded = APP_TRUE;
@@ -942,6 +1106,95 @@ AppStatus_t App_MeterServerOptionsSave(const AppMeterServerFormatOptions_t *p_op
     temp = *p_options;
     APP_RETURN_IF_FALSE(App_MeterServerOptionsValidate(&temp) == APP_STATUS_OK, APP_STATUS_INVALID_PARAM);
     return App_ConfigSlotSave(&g_appMeterServerOptionsRegion, &temp);
+}
+
+/* ================================================================
+ *  [DEV-SERIAL20 2026-12-29] 단말기번호 주입 / 수정 (MCLI PC 툴)
+ * ================================================================ */
+static void App_MeterServerLogDeviceSerialUpdated(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN])
+{
+    APP_LOGN("FMT", "[DevSerial] updated %.10s %.10s",
+             (const char *)&serialAscii[0],
+             (const char *)&serialAscii[APP_DEVICE_SERIAL_HEAD_LEN]);
+}
+
+/* `SET dev_serial <20자리>` — 양산 주입. 20자리 전체를 기록한다.
+ * 앞 10자리 형식(년도2·제조사1·모델 W|L·HW1·LOT5) + 뒤 10자리 숫자 10자리를 검증한다.
+ * 미주입 표기(우편 000 + 통신사 0)도 허용한다(미주입 상태로 되돌리는 용도). */
+AppStatus_t App_MeterServerOptionsSetDeviceSerial(const char *p_serial20)
+{
+    AppMeterServerFormatOptions_t opt;
+    uint8_t v[APP_DEVICE_SERIAL_LEN];
+    AppStatus_t status;
+
+    APP_RETURN_IF_FALSE(p_serial20 != NULL, APP_STATUS_INVALID_PARAM);
+    APP_RETURN_IF_FALSE(strlen(p_serial20) == (size_t)APP_DEVICE_SERIAL_LEN, APP_STATUS_INVALID_PARAM);
+
+    (void)memcpy(v, p_serial20, (size_t)APP_DEVICE_SERIAL_LEN);
+    APP_RETURN_IF_FALSE(App_MeterServerSerialFormatValid(v) == APP_TRUE, APP_STATUS_INVALID_PARAM);
+
+    status = App_MeterServerOptionsLoad(&opt);
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+
+    if (memcmp(opt.deviceSerial, v, (size_t)APP_DEVICE_SERIAL_LEN) == 0)
+    {
+        return APP_STATUS_OK;   /* 변화 없음 — EEPROM 쓰기 생략 */
+    }
+
+    (void)memcpy(opt.deviceSerial, v, (size_t)APP_DEVICE_SERIAL_LEN);
+    status = App_MeterServerOptionsSave(&opt);
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+
+    App_MeterServerLogDeviceSerialUpdated(opt.deviceSerial);
+    return APP_STATUS_OK;
+}
+
+/* `SET serial_no <10자리>` — 뒤 10자리만 교체(앞 10자리 유지).
+ * 검증: 숫자 10자리, 설치지역(우편 앞 3자리) 000 거부, 망·통신사 1~7 만, 일련번호 000000 거부.
+ * 종전 "6자리 일련번호 주입" 의미는 폐지. */
+AppStatus_t App_MeterServerOptionsSetSerialNo(const char *p_tail10)
+{
+    AppMeterServerFormatOptions_t opt;
+    uint8_t tail[APP_DEVICE_SERIAL_TAIL_LEN];
+    uint8_t i;
+    AppStatus_t status;
+
+    APP_RETURN_IF_FALSE(p_tail10 != NULL, APP_STATUS_INVALID_PARAM);
+    APP_RETURN_IF_FALSE(strlen(p_tail10) == (size_t)APP_DEVICE_SERIAL_TAIL_LEN, APP_STATUS_INVALID_PARAM);
+
+    (void)memcpy(tail, p_tail10, (size_t)APP_DEVICE_SERIAL_TAIL_LEN);
+    for (i = 0u; i < (uint8_t)APP_DEVICE_SERIAL_TAIL_LEN; i++)
+    {
+        APP_RETURN_IF_FALSE((tail[i] >= (uint8_t)'0') && (tail[i] <= (uint8_t)'9'),
+                            APP_STATUS_INVALID_PARAM);
+    }
+    /* 설치지역 = 우편번호 앞 3자리. 000 은 실재하지 않는 접두(미주입 표지)라 거부 */
+    APP_RETURN_IF_FALSE(memcmp(&tail[0], APP_DEVICE_SERIAL_UNPROV_POSTAL,
+                               (size_t)APP_DEVICE_SERIAL_POSTAL_LEN) != 0, APP_STATUS_INVALID_PARAM);
+    /* 망·통신사: 1~7 만 (0=미주입, 8·9=예약) */
+    APP_RETURN_IF_FALSE((tail[APP_DEVICE_SERIAL_POSTAL_LEN] >= (uint8_t)'1') &&
+                        (tail[APP_DEVICE_SERIAL_POSTAL_LEN] <= (uint8_t)'7'),
+                        APP_STATUS_INVALID_PARAM);
+    /* 일련번호 000000 거부 */
+    APP_RETURN_IF_FALSE(memcmp(&tail[APP_DEVICE_SERIAL_POSTAL_LEN + 1u], "000000",
+                               (size_t)APP_DEVICE_SERIAL_SN_DIGITS) != 0, APP_STATUS_INVALID_PARAM);
+
+    status = App_MeterServerOptionsLoad(&opt);
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+
+    if (memcmp(&opt.deviceSerial[APP_DEVICE_SERIAL_HEAD_LEN], tail,
+               (size_t)APP_DEVICE_SERIAL_TAIL_LEN) == 0)
+    {
+        return APP_STATUS_OK;   /* 변화 없음 — EEPROM 쓰기 생략 */
+    }
+
+    (void)memcpy(&opt.deviceSerial[APP_DEVICE_SERIAL_HEAD_LEN], tail,
+                 (size_t)APP_DEVICE_SERIAL_TAIL_LEN);
+    status = App_MeterServerOptionsSave(&opt);
+    APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
+
+    App_MeterServerLogDeviceSerialUpdated(opt.deviceSerial);
+    return APP_STATUS_OK;
 }
 
 AppStatus_t App_MeterServerOptionsClear(void)

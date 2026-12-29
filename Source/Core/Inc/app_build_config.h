@@ -179,13 +179,13 @@ extern "C" {
  * 종전 NBIOT_SUPPORT_DNS 스위치는 항상 정의된 채 #else 가 죽은 코드였으므로 제거했다. */
 #define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
 //#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
-//#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
+#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
-//#define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
+#define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
 
 //#define APP_MGMT_SERVER_DOMAIN        "59.27.15.61" //fix. our mgmt server 
-#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
-#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
+//#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
+//#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
 #define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
 #define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
 #define APP_QUALITY_REPORT_PORT        (50000u) //fix. LGU server port
@@ -583,34 +583,35 @@ extern "C" {
 #define APP_POLICY_REPORT_SPREAD_MAX_SEC           (600u)
 #define APP_POLICY_REPORT_SPREAD_FALLBACK_MS       (APP_POLICY_REPORT_SPREAD_MAX_SEC * 1000u)
 
-/* [[DEV-SERIAL 2026-12-02]] 단말기번호 생성 규칙.
- *   단말기번호 = 납품년도(2) + 업체이니셜(1) + 통신사(1) + 일련번호(6)  = 10자리
- *   표시 형식   = 26-AU-000001   (하이픈은 표시용, 실제 값은 하이픈 없이 26AU000001)
+/* [[DEV-SERIAL20 2026-12-29]] 단말기번호 20자리 체계
+ *  (「수도계량기 원격검침 서버 수신용 데이터포맷 V1.5」 5.6 / 6.4 대응)
  *
- *   납품년도/업체이니셜/통신사 : 아래 define (펌웨어 고정)
- *   일련번호(6자리)            : 외부에서 삽입 (device config EEPROM, MCLI `serial_no`)
+ *   전체 20자리 ASCII, 좌측 0 패딩 없음.  예: 26AW1000420621000123
+ *     앞 10자리(제조·이력, 서버 미전송) = 년도2 + 제조사1 + 모델1 + HW리비전1 + 생산LOT5
+ *     뒤 10자리(장치 식별, 서버 전송)   = 우편앞3 + 망·통신사1 + 일련번호6
+ *   서버에는 뒤 10자리만 5바이트 BCD 로 전송한다(규격 5.6절 단말기 정보 8B).
  *
- * 알파벳(A,U)이 포함되므로 종전 5B BCD 표현은 쓸 수 없다. 단말기번호는 ASCII 10바이트로
- * 다루고, 서버 패킷의 단말기정보 필드도 5B -> 10B 로 확장된다(규격 확인 필요). */
-#define APP_DEVICE_SERIAL_YEAR_STR                 "26"   /* 납품년도 2자리 */
-#define APP_DEVICE_SERIAL_COMPANY_STR              "A"    /* 업체 이니셜 1자리 */
-#define APP_DEVICE_SERIAL_CARRIER_STR              "U"    /* 통신사 1자리 */
-#define APP_DEVICE_SERIAL_SN_DIGITS                (6u)   /* 일련번호 자리수 */
-#define APP_DEVICE_SERIAL_LEN                      (20u)  /* 총 길이 (좌측 0 패딩 포함) */
-#define APP_DEVICE_SERIAL_BODY_LEN                 (10u)  /* 년도2+업체1+통신사1+일련번호6 */
-#define APP_DEVICE_SERIAL_PAD_CHAR                 '0'   /* 좌측 채움 문자 */
-/* [SERIAL-UNPROV 2026-12-02] 미주입 보드 처리.
- *   업체 이니셜 자리를 'F' 로 바꿔 서버/현장에서 "미주입"임을 즉시 식별한다.
- *   일련번호 6자리는 MCU 96bit UID 에서 유도해 보드마다 다른 값을 표시한다
- *   (같은 000000 으로 여러 대가 겹치는 문제 해소 - 표시/식별 목적).
- *
- *   이 값은 표시/식별 전용이다. 송신(UL) 여부에는 관여하지 않는다 - 미주입
- *   보드도 정상적으로 서버로 전송된다.
- *   주의: 6자리(10^6) 공간은 유일성을 보장하지 못한다. 32bit 해시를 10^6 으로
- *   나눈 값이므로 대수가 늘면 충돌한다(100대 ~0.5%, 1,000대 ~39%).
- *   대량 양산에서는 반드시 serial_no 를 주입해야 한다. */
-#define APP_DEVICE_SERIAL_COMPANY_UNPROV           "F"    /* 미주입 표시용 업체 이니셜 */
-#define APP_DEVICE_SERIAL_SN_DEFAULT               "000000"  /* (참조용, 미사용) */
+ *   뒤 10자리 주입 : MCLI `SET dev_serial <20자리>`(전체) / `SET serial_no <10자리>`(뒤만)
+ *   미주입 표시    : 우편 000 + 통신사 0. 종전 'F' 미주입 표기·좌측 '0' 패딩 10자리 본문
+ *                    (26AU000001)은 폐지. */
+#define APP_DEVICE_SERIAL_LEN                      (20u)  /* 전체 길이 (패딩 없음) */
+#define APP_DEVICE_SERIAL_HEAD_LEN                 (10u)  /* 제조·이력 10자리 (서버 미전송) */
+#define APP_DEVICE_SERIAL_TAIL_LEN                 (10u)  /* 장치 식별 10자리 (BCD 5B 로 전송) */
+#define APP_DEVICE_SERIAL_YEAR_STR                 "26"   /* 제조년도 2자리 (20xx의 하위 2자리) */
+#define APP_DEVICE_SERIAL_COMPANY_STR              "A"    /* 제조사(위탁사) 코드 1자리 (영문 대문자) */
+#define APP_DEVICE_SERIAL_MODEL_STR                "W"    /* 모델 1자리: W=NB-IoT형, L=LTE형 (제품 라인 빌드) */
+#define APP_DEVICE_SERIAL_HW_REV_DEFAULT           "0"    /* HW 리비전 1자리, '0'=미입력 */
+#define APP_DEVICE_SERIAL_LOT_DEFAULT              "00000"/* 생산 LOT 5자리, '00000'=미입력 */
+#define APP_DEVICE_SERIAL_SN_DIGITS                (6u)   /* 일련번호 자리수 (000001~999999) */
+#define APP_DEVICE_SERIAL_POSTAL_LEN               (3u)   /* 설치지역 = 우편번호 앞 3자리 */
+#define APP_DEVICE_SERIAL_CODE_UNPROV              '0'    /* 망·통신사 코드 0 = 미주입 (8·9 = 예약) */
+#define APP_DEVICE_SERIAL_UNPROV_POSTAL            "000"  /* 우편 000 = 미주입 (실재하지 않는 접두) */
+/* 미주입 기본값의 앞 10자리: HW 0, LOT 00000 (아직 입력되지 않음) */
+#define APP_DEVICE_SERIAL_HEAD_DEFAULT             (APP_DEVICE_SERIAL_YEAR_STR \
+                                                    APP_DEVICE_SERIAL_COMPANY_STR \
+                                                    APP_DEVICE_SERIAL_MODEL_STR \
+                                                    APP_DEVICE_SERIAL_HW_REV_DEFAULT \
+                                                    APP_DEVICE_SERIAL_LOT_DEFAULT)
  
 #define APP_POLICY_NBIOT_BOOTRACK_REG_SERVPLATFORM (APP_TRUE) //default: TRUE
 

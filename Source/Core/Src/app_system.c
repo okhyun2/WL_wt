@@ -1150,10 +1150,13 @@ void App_BuzzerBootNotify(void)
 
 uint8_t App_SystemSerialProvisioned(void)
 {
-    char sn[APP_DEVCFG_SERIAL_LEN + 1u];
+    uint8_t serial20[APP_DEVICE_SERIAL_LEN];
 
-    /* GetSerialAscii 는 숫자 6자리가 아니면 NOT_INITIALIZED 를 돌려준다(미주입). */
-    return (App_DeviceConfigGetSerialAscii(sn, (uint16_t)sizeof(sn)) == APP_STATUS_OK)
+    /* [DEV-SERIAL20 2026-12-29] 주입 판정을 device config serialNo[6] 에서 단말기번호
+     * 뒤 10자리(우편 000 / 통신사 0)로 옮긴다. 옵션 슬롯을 직접 읽고(부작용 없음)
+     * 미주입·부분 주입·무효는 모두 미주입으로 본다. */
+    App_MeterServerBuildDeviceSerial(serial20);
+    return (App_MeterServerSerialProvisionState(serial20) == APP_DEVICE_SERIAL_STATE_PROVISIONED)
                ? APP_TRUE : APP_FALSE;
 }
 
@@ -2435,14 +2438,22 @@ AppStatus_t App_SystemInit(void)
      * 지킬 수 있다. main.c 의 MX_GPIO_Init_2 부저는 여기로 옮겼다. */
     App_BuzzerBootNotify();
 
-    /* [PROV-WARN 2026-12-03] 단말기번호 미주입이면 업체 자리가 'F' 로 서버에 올라간다.
-     * 현장에서 재주입 누락을 바로 알 수 있도록 길게 1회 더 울리고 경고를 남긴다.
-     * (동작에는 영향 없음 — 부저 정책상 일반 부팅음 뒤 한 번 더) */
-    if (App_SystemSerialProvisioned() != APP_TRUE)
+    /* [DEV-SERIAL20 2026-12-29] 'F' 표기 폐지. 미주입(우편 000 + 통신사 0)과 부분 주입
+     * (한쪽만 0)을 구분해 WARN 만 남긴다 — 전송은 정상 수행(정책: WARN only).
+     * (부저 정책상 일반 부팅음 뒤 한 번 더 — 동작에는 영향 없음) */
     {
-        APP_LOGW("SYS", "[ProvWarn] serial_no unprovisioned -> device serial carries 'F' "
-                        "(set serial_no <6 digits>)");
-        App_BuzzerProvisionWarnNotify();
+        uint8_t serial20[APP_DEVICE_SERIAL_LEN];
+        uint8_t provState;
+
+        App_MeterServerBuildDeviceSerial(serial20);
+        provState = App_MeterServerSerialProvisionState(serial20);
+        if (provState != APP_DEVICE_SERIAL_STATE_PROVISIONED)
+        {
+            APP_LOGW("SYS", "[ProvWarn] dev_serial %s (%.20s) -> set serial_no <10 digits> "
+                            "(tx unaffected)",
+                     App_MeterServerSerialProvisionName(provState), (const char *)serial20);
+            App_BuzzerProvisionWarnNotify();
+        }
     }
 
     status = App_MeterServerOptionsInit();

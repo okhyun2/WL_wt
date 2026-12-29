@@ -227,8 +227,8 @@ void    App_BuzzerBeep(uint8_t count, uint32_t onMs, uint32_t offMs);
 void    App_BuzzerBootNotify(void);
 void    App_BuzzerServerTxNotify(void);
 
-/* [PROV-WARN 2026-12-03] 단말기번호(serial_no) 주입 여부.
- *  1 = 주입됨(숫자 6자리), 0 = 미주입 -> 단말기번호 업체 자리가 'F' 로 나간다. */
+/* [DEV-SERIAL20 2026-12-29] 단말기번호 주입 여부 (뒤 10자리 기준).
+ *  1 = 주입됨(우편 != 000, 통신사 1~7), 0 = 미주입/부분 주입/무효 -> WARN 만, 전송은 정상. */
 uint8_t App_SystemSerialProvisioned(void);
 /* 미주입 경고용 부저 — 일반 부팅음과 구분되도록 길게 1회. */
 void    App_BuzzerProvisionWarnNotify(void);

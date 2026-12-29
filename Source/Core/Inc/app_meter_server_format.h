@@ -35,7 +35,7 @@ typedef struct
     uint8_t command;
     uint8_t wirelessQuality[10];/* 무선품질 정보 (LoRa 2B / NB-IoT 10B) */
     uint8_t mobileIdBcd[16];    /* 이동통신 ID (NB-IoT만, 16B = IMEI 8(BCD) + IMSI 8(BCD)) */
-    uint8_t deviceSerial[20];   /* 단말기번호 20자리 ASCII (000000000026AU000001) */
+    uint8_t deviceSerial[20];   /* 단말기번호 20자리 ASCII (예 26AW1000420621000123, 패딩 없음) */
     _unBattery terminalBattery; /*                  + 배터리(1(bit)) */
     uint8_t meteringPeriodHours;
     uint8_t reportingPeriodHours;
@@ -63,12 +63,31 @@ typedef struct
     uint8_t cleared;
 } AppMeterServerFormatResult_t;
 
-/* [[DEV-SERIAL]] 단말기번호(20자리 ASCII, 좌측 '0' 패딩) =
- *   납품년도2 + 업체이니셜1 + 통신사1 + 일련번호6.
- * [SERIAL-BOUND 2026-12-03] 종전 프로토타입이 [10] 이라 구현(20B 기록)과 어긋나
- *   -Warray-parameter / -Wstringop-overread 경고가 났고, 10B 버퍼를 넘기는 호출부가
- *   생기면 그대로 오버플로였다. 호출부는 APP_DEVICE_SERIAL_LEN(20) 바이트를 넘긴다. */
+/* [[DEV-SERIAL20 2026-12-29]] 단말기번호 20자리 ASCII, 좌측 0 패딩 없음.
+ *   앞 10자리 = 년도2 + 제조사1 + 모델1 + HW리비전1 + LOT5   (제조·이력, 서버 미전송)
+ *   뒤 10자리 = 우편3 + 망·통신사1 + 일련번호6               (장치 식별, 서버 전송 5B BCD)
+ *   예: 26AW1000420621000123
+ * [SERIAL-BOUND 2026-12-03] 호출부는 APP_DEVICE_SERIAL_LEN(20) 바이트를 넘긴다. */
 void App_MeterServerBuildDeviceSerial(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
+/* [DEV-SERIAL20] 미주입 기본값 = 26AW000000 + 0000 + MCU UID 유도 6자리 */
+void App_MeterServerSerialBuildDefault(uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
+
+/* [DEV-SERIAL20] 단말기번호 주입 상태 (뒤 10자리 기준) */
+#define APP_DEVICE_SERIAL_STATE_PROVISIONED    (0u)  /* 우편 != 000, 통신사 1~7 */
+#define APP_DEVICE_SERIAL_STATE_UNPROVISIONED  (1u)  /* 우편 000 그리고 통신사 0 */
+#define APP_DEVICE_SERIAL_STATE_PARTIAL        (2u)  /* 우편/통신사 중 한쪽만 0 (부분 주입) */
+#define APP_DEVICE_SERIAL_STATE_INVALID        (3u)  /* 형식 무효 또는 예약 코드(8·9) */
+uint8_t     App_MeterServerSerialFormatValid(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
+uint8_t     App_MeterServerSerialProvisionState(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN]);
+const char *App_MeterServerSerialProvisionName(uint8_t state);
+/* 뒤 10자리(ASCII 숫자 10개) -> BCD 5바이트. 성공 APP_TRUE. */
+uint8_t     App_MeterServerFormatEncodeSerialTailBcd(const uint8_t serialAscii[APP_DEVICE_SERIAL_LEN],
+                                                      uint8_t p_bcd5[5]);
+/* MCLI 주입/수정 — 옵션 슬롯에 1회 기록. 입력 검증 실패 시 APP_STATUS_INVALID_PARAM.
+ *   SET dev_serial <20자리> : 20자리 전체 기록 (양산 주입)
+ *   SET serial_no  <10자리> : 뒤 10자리만 교체 (앞 10자리 유지) */
+AppStatus_t App_MeterServerOptionsSetDeviceSerial(const char *p_serial20);
+AppStatus_t App_MeterServerOptionsSetSerialNo(const char *p_tail10);
  
 void App_MeterServerOptionsSetDefaults(AppMeterServerFormatOptions_t *p_options);
 /* [OFFPEAK-MODE] 모드 → "auto"/"on"/"off" */

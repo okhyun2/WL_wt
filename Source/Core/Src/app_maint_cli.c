@@ -70,7 +70,7 @@ typedef enum
     MCLI_F_OFFPEAK_ONLY,
     MCLI_F_OFFPEAK_START,
     MCLI_F_OFFPEAK_END,
-    MCLI_F_SERIAL_NO,           /* [DEV-SERIAL] 외부 주입 일련번호 6자리 (쓰기 가능) */
+    MCLI_F_SERIAL_NO,           /* [DEV-SERIAL20] 단말기번호 뒤 10자리 (쓰기 가능) */
     MCLI_F_METER_KIND,          /* [METER-KIND] 지원 계량기 종류 (0=meter, 1=sc1xx) */
     MCLI_F_BUZZER,              /* [BUZZER-POLICY] 부저 사용 on/off (EEPROM 1bit) */
     MCLI_F_RSRP_WEAK,           /* [COMM-THRESH] 약전계 RSRP 임계값 (dBm) */
@@ -123,7 +123,7 @@ static const McliKeyInfo_t kMcliKeys[] =
     { "fw_ver",           0u, MCLI_F_FW_VER, MCLI_CAT_INFO  },
     { "imei",             0u, MCLI_F_IMEI, MCLI_CAT_INFO  },
     { "imsi",             0u, MCLI_F_IMSI, MCLI_CAT_INFO  },
-    { "dev_serial",       0u, MCLI_F_DEV_SERIAL, MCLI_CAT_INFO  },
+    { "dev_serial",       1u, MCLI_F_DEV_SERIAL, MCLI_CAT_INFO  },   /* [DEV-SERIAL20] SET 허용(양산 주입) */
     { "metering_h",       1u, MCLI_F_METERING_H, MCLI_CAT_OP    },
     { "reporting_h",      1u, MCLI_F_REPORTING_H, MCLI_CAT_OP    },
     { "spread_h",         1u, MCLI_F_SPREAD_H, MCLI_CAT_OP    },
@@ -242,10 +242,18 @@ static HAL_StatusTypeDef McliWriteEx(const char *p_text)
  * 프로토콜 응답(OK/ERR)에는 손대지 않는다 — PC 툴 파싱을 깨지 않기 위함. */
 static void McliWarnIfUnprovisioned(void)
 {
-    if (App_SystemSerialProvisioned() != APP_TRUE)
+    uint8_t serial20[APP_DEVICE_SERIAL_LEN];
+    uint8_t state;
+
+    /* [DEV-SERIAL20 2026-12-29] 'F' 표기 폐지 - 뒤 10자리의 우편 000 / 통신사 0 유무로 판정.
+     * 미주입·부분 주입 모두 WARN 만 남기고 전송/응답에는 손대지 않는다. */
+    App_MeterServerBuildDeviceSerial(serial20);
+    state = App_MeterServerSerialProvisionState(serial20);
+    if (state != APP_DEVICE_SERIAL_STATE_PROVISIONED)
     {
-        APP_LOGW(MCLI_TAG, "[MCLI] WARN serial_no unprovisioned (device serial ends with 'F') "
-                           "-> SET serial_no <6 digits>");
+        APP_LOGW(MCLI_TAG, "[MCLI] WARN dev_serial %s (%.*s) -> SET serial_no <10 digits>",
+                 App_MeterServerSerialProvisionName(state),
+                 (int)APP_DEVICE_SERIAL_LEN, (const char *)serial20);
     }
 }
 
@@ -368,19 +376,10 @@ static uint8_t McliEmitOneValue(int8_t keyIdx)
             (void)snprintf(buf, sizeof(buf), "OK %u\r\n", (unsigned)opt.reportingSpreadHours);
             break;
         case MCLI_F_SERIAL_NO:
-        {
-            char sn[APP_DEVCFG_SERIAL_LEN + 2u];
-
-            if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK)
-            {
-                (void)snprintf(buf, sizeof(buf), "OK %s\r\n", sn);
-            }
-            else
-            {
-                (void)snprintf(buf, sizeof(buf), "OK n/a\r\n");
-            }
+            /* [DEV-SERIAL20] serial_no = 단말기번호 뒤 10자리 (우편3 + 망·통신사1 + 일련번호6) */
+            (void)snprintf(buf, sizeof(buf), "OK %.10s\r\n",
+                           (const char *)&opt.deviceSerial[APP_DEVICE_SERIAL_HEAD_LEN]);
             break;
-        }
         case MCLI_F_RSRP_CACHED:
         {
             int16_t cachedRsrp = 0;
@@ -598,21 +597,10 @@ static void McliEmitConfig(uint8_t cat)
                        (int)APP_DEVICE_SERIAL_LEN, (const char *)opt.deviceSerial);
         McliWrite(buf);
 
-        /* [CFG-CAT] 외부 주입 일련번호 6자리 — 저장돼 있으나 CFG 에 없었다. */
-        {
-            char sn[APP_DEVCFG_SERIAL_LEN + 2u];
-
-            if (App_DeviceConfigGetSerialAscii(sn, sizeof(sn)) == APP_STATUS_OK)
-            {
-                (void)snprintf(buf, sizeof(buf), "serial_no=%s\r\n", sn);
-            }
-            else
-            {
-                McliWrite("serial_no=n/a\r\n");
-                buf[0] = '\0';
-            }
-            if (buf[0] != '\0') { McliWrite(buf); }
-        }
+        /* [DEV-SERIAL20] serial_no = 단말기번호 뒤 10자리 (종전 device config 6자리는 미사용). */
+        (void)snprintf(buf, sizeof(buf), "serial_no=%.10s\r\n",
+                       (const char *)&opt.deviceSerial[APP_DEVICE_SERIAL_HEAD_LEN]);
+        McliWrite(buf);
 
         {
             char iccidBuf[APP_NBIOT_SIM_ICCID_BUF_SIZE];
@@ -835,11 +823,28 @@ static void McliHandleSet(const char *p_key, const char *p_val)
     {
         McliWrite("ERR 2 readonly\r\n"); return;
     }
-    /* [DEV-SERIAL 2026-12-02] serial_no 는 문자열(최대 6자리)이므로 숫자 파싱 전에 처리한다.
-     * 짧은 값은 앞자리를 '0' 으로 채워 저장한다(예: "1" -> 000001). */
+
+    /* [DEV-SERIAL20 2026-12-29] SET dev_serial <20자리> — 양산 주입(20자리 전체 기록).
+     * 문자열이므로 숫자 파싱 전에 처리한다. 형식 검증 실패는 ERR 3. */
+    if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_DEV_SERIAL)
+    {
+        if (App_MeterServerOptionsSetDeviceSerial(p_val) == APP_STATUS_OK)
+        {
+            McliWrite("OK\r\n");
+        }
+        else
+        {
+            McliWrite("ERR 3 bad_value\r\n");
+        }
+        return;
+    }
+
+    /* [DEV-SERIAL20] SET serial_no <10자리> — 뒤 10자리만 교체(앞 10자리 유지).
+     * 종전 "6자리 일련번호 주입" 의미는 폐지. 검증 실패(비숫자·길이·우편 000·통신사 0/8/9·
+     * 일련번호 000000)는 ERR 3. */
     if (kMcliKeys[(uint8_t)keyIdx].field == MCLI_F_SERIAL_NO)
     {
-        if (App_DeviceConfigSetSerialFromAscii(p_val) == APP_STATUS_OK)
+        if (App_MeterServerOptionsSetSerialNo(p_val) == APP_STATUS_OK)
         {
             McliWrite("OK\r\n");
         }
