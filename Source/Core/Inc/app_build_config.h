@@ -179,12 +179,12 @@ extern "C" {
  * 종전 NBIOT_SUPPORT_DNS 스위치는 항상 정의된 채 #else 가 죽은 코드였으므로 제거했다. */
 #define APP_MGMT_SERVER_DOMAIN        "acorp2.iptime.org" //TODO test server
 //#define APP_MGMT_SERVER_DOMAIN        "dev-aro.com" //TODO test server
-#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
+//#define APP_SERVICE_SERVER_DOMAIN     "acorp2.iptime.org" //TODO test server
 //#define APP_SERVICE_SERVER_DOMAIN     "dev-aro.com" //TODO test server
 #define APP_QUALITY_REPORT_DOMAIN       "acorp2.iptime.org" //TODO test server
 
 //#define APP_MGMT_SERVER_DOMAIN        "59.27.15.61" //fix. our mgmt server 
-//#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
+#define APP_SERVICE_SERVER_DOMAIN     "59.27.15.61" //nofix. our service server
 //#define APP_QUALITY_REPORT_DOMAIN     "10.120.182.10" //fix. LGU server
 #define APP_MGMT_SERVER_PORT           (6001u)  //fix. our mgmt server port
 #define APP_SERVICE_SERVER_PORT        (7001u)  //nofix. our service server port
