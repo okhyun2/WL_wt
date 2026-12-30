@@ -943,15 +943,6 @@ uint32_t App_SystemConsumeRtcAlarmFlags(void)
     return flags;
 }
 
-AppStatus_t App_SystemRequestShortRtcWakeup(uint32_t wakeupSeconds)
-{
-    APP_RETURN_IF_FALSE((wakeupSeconds > 0u) && (wakeupSeconds <= 0x10000u), APP_STATUS_INVALID_PARAM);
-
-    g_appSystemContext.forcedRtcWakeupSeconds = wakeupSeconds;
-    APP_LOGN("RTC", "[CollisionPolicy] request deferred tx short wake=%lus", (unsigned long)wakeupSeconds);
-    return APP_STATUS_OK;
-}
-
 void App_SystemNotifyWakeSource(uint32_t sourceMask)
 {
     if (sourceMask == 0u)
@@ -1782,10 +1773,8 @@ static AppStatus_t App_SystemEnterStopMode(void)
         uint8_t alarmBConfigured = APP_FALSE;
         AppDateTime_t alarmADue = {0};
         AppDateTime_t alarmBDue = {0};
-        uint8_t forcedShortConfigured = APP_FALSE;
         uint8_t allowPeriodicFallback = APP_FALSE;
         uint32_t wakeupSeconds = 0;
-        uint32_t forcedWakeupSeconds = g_appSystemContext.forcedRtcWakeupSeconds;
         AppStatus_t alarmAStatus;
         AppStatus_t alarmBStatus;
 
@@ -1937,25 +1926,6 @@ static AppStatus_t App_SystemEnterStopMode(void)
                      (unsigned long)((APP_RTC_WAKEUP_PERIOD_MS + 999u) / 1000u));
         }
 
-        if (forcedWakeupSeconds > 0u)
-        {
-            status = App_SystemRtcConfigureWakeupTimerSeconds(forcedWakeupSeconds, &wakeupSeconds);
-            if (status == APP_STATUS_OK)
-            {
-                forcedShortConfigured = APP_TRUE;
-                g_appSystemContext.forcedRtcWakeupSeconds = 0u;
-                APP_LOGD("RTC", "STOP short WUT=%lus A=%u B=%u",
-                         (unsigned long)wakeupSeconds,
-                         (unsigned int)alarmAConfigured,
-                         (unsigned int)alarmBConfigured);
-            }
-            else
-            {
-                APP_LOGD("RTC", "short WUT cfg fail st=%ld", (long)status);
-                allowPeriodicFallback = APP_TRUE;
-            }
-        }
-
 #if (APP_RTC_WAKEUP_PERIOD_TEST_FALLBACK_ONLY == APP_TRUE)
         if ((IsUpdatedRTC() != APP_TRUE) ||
             ((alarmAConfigured != APP_TRUE) && (alarmBConfigured != APP_TRUE)) ||
@@ -1977,7 +1947,7 @@ static AppStatus_t App_SystemEnterStopMode(void)
             allowPeriodicFallback = APP_TRUE;
         }
 
-        if ((forcedShortConfigured != APP_TRUE) && (s_appWutPlanValid == APP_TRUE))
+        if (s_appWutPlanValid == APP_TRUE)
         {
             /* [WUT-EWDT 2026-12-11] StopEnter 계획대로 주기 WUT 를 무장한다.
              * 알람이 함께 무장돼 있어도 유지한다 - 외부 워치독(TPL5010) DONE 피드용이며,
@@ -2007,24 +1977,12 @@ static AppStatus_t App_SystemEnterStopMode(void)
                 APP_LOGW("RTC", "[WUT] keepalive arm fail st=%ld -> alarms only", (long)status);
             }
         }
-        else if (((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE)) &&
-            (forcedShortConfigured != APP_TRUE))
+        else if ((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE))
         {
             App_SystemRtcDisableWakeupTimer();
             APP_LOGD("RTC", "STOP alarms A=%u B=%u WUT=off",
                      (unsigned int)alarmAConfigured,
                      (unsigned int)alarmBConfigured);
-        }
-        else if ((alarmAConfigured == APP_TRUE) || (alarmBConfigured == APP_TRUE))
-        {
-            APP_LOGD("RTC", "STOP alarms A=%u B=%u shortWUT=%lus",
-                     (unsigned int)alarmAConfigured,
-                     (unsigned int)alarmBConfigured,
-                     (unsigned long)wakeupSeconds);
-        }
-        else if (forcedShortConfigured == APP_TRUE)
-        {
-            APP_LOGD("RTC", "STOP shortWUT only=%lus", (unsigned long)wakeupSeconds);
         }
         else if (allowPeriodicFallback == APP_TRUE)
         {

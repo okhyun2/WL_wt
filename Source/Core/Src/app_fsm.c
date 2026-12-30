@@ -52,9 +52,6 @@
 #define APP_DEBUG_MGMT_TX_PERIOD_MS ((uint32_t)APP_TEST_MGMT_TX_PERIOD_MIN * 60000u)
 #endif
 
-#undef APP_RTC_ALARM_COLLISION_TX_DELAY_SEC
-#define APP_RTC_ALARM_COLLISION_TX_DELAY_SEC (10u)
-
 #endif /* APP_TEST_PERIOD_ACCEL */
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -274,9 +271,7 @@ static uint8_t g_appFsmTxAfterMeterPending = APP_FALSE;
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 dedupe(날짜키). RAM 전용(리셋 시 초기화). */
 static uint32_t g_appFsmMgmtTxLastFiredDateKey = 0u;
 static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx);
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
 static void App_FsmMgmtTxScheduleMarkFired(void);
-#endif
 
 static const uint8_t g_nfcMasterKey[NFC_AUTH_KEY_SIZE] = APP_NFC_MASTER_KEY_BYTES;
 
@@ -825,7 +820,6 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
          * wake 1회 약 2초(probe 타임아웃)도 함께 줄어든다. */
         mgmtWakeStatus = App_NBIoTMgmtSocketWakeTrack(APP_TRUE);
 
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
         /* [MGMT-CONSUME-ON-SUCCESS 2026-11-27] QREP 과 동일: 전송 성공 시에만 그날 1회를
          * 소비한다. 실패하면 창(2~4h) 안의 다음 AlarmB 에서 다시 pending 이 되고, 창을
          * 벗어나면 carry 로 다음 wake 1회까지 연장한다. AlarmB 무장 시각은
@@ -846,7 +840,6 @@ static AppStatus_t App_FsmRunTxWakeTracks(uint8_t deleteOnServiceTx)
             g_appFsmMgmtTxFirePending = APP_TRUE;
             g_appFsmMgmtTxCarryPendingAfterAbort = APP_TRUE;
         }
-#endif
     }
 
     /* NFC 요청 등으로 service/mgmt 어느 쪽도 pending 이 아닌 wake: service 1회 전송 */
@@ -3306,7 +3299,6 @@ AppStatus_t App_FsmGetNextMgmtDueTime(AppDateTime_t *p_dueTime)
                                        APP_FSM_TX_DAY_WINDOW_SPREAD_MAX_MS);
 }
 
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
 /* [MGMT-WINDOW-DUE 2026-11-26] "지금 mgmt 를 보내야 하는가" 를 창으로 판정한다(부작용 없음).
  *  App_FsmGetNextMgmtDueTime 은 항상 미래 시각만 돌려주므로(지난 회차 -> 내일) 그 값과
  *  now 를 비교하면 영원히 FALSE 다. 대신 아래 세 조건으로 판정한다.
@@ -3374,7 +3366,6 @@ static void App_FsmMgmtTxScheduleMarkFired(void)
         g_appFsmMgmtTxLastFiredDateKey = App_FsmMeterScheduleDateKey(&now);
     }
 }
-#endif /* (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE) */
 
 #if defined(APP_DEBUG_METER_PERIOD_MS) && \
     defined(APP_DEBUG_TX_PERIOD_MS) &&    \
@@ -4726,7 +4717,6 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                              APP_FALSE,
                              meterStatus);
         App_FsmSetDecision(APP_FSM_DECISION_RUN_ACTIVE);
-#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
         /* [TX-AFTER-METER 2026-11-26] 충돌 wake 예약: 검침 결과(성공/실패)와 무관하게
          * 전송 경로로 이어간다. 검침 실패가 통신까지 막지 않게 하기 위함이며, 실패 시에도
          * 저장된 이전 레코드로 전송을 계속하는 기존 정책을 그대로 쓴다. */
@@ -4739,7 +4729,6 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
             APP_LOGN("FSM", "[AlarmCollision] meter done (st=%ld) -> continue tx path in same wake",
                      (long)meterStatus);
         }
-#endif
         break;
     }
 
@@ -4909,7 +4898,6 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                 }
             }
 
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
             /* [MGMT-WINDOW-DUE 2026-11-26] AlarmB 를 거치지 않는 wake(NFC 등)도 창 안이면
              * mgmt 를 태운다. 라우팅에서 이미 소비된 날은 dedupe 로 여기서 걸러진다. */
             if ((mgmtDue != APP_TRUE) && (App_FsmMgmtTxScheduleWindowDue() == APP_TRUE))
@@ -4921,7 +4909,6 @@ static AppStatus_t App_FsmExecuteState(uint8_t currentState, uint32_t commandPar
                          (unsigned)APP_MGMT_TX_WINDOW_START_HOUR,
                          (unsigned)APP_MGMT_TX_WINDOW_END_HOUR);
             }
-#endif
 
             if (g_appFsmMgmtTxCarryPendingAfterAbort == APP_TRUE)
             {
@@ -5926,7 +5913,6 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
             }
         }
 
-#if (APP_FSM_MGMT_WINDOW_DUE_ENABLE == APP_TRUE)
         /* [MGMT-WINDOW-DUE 2026-11-26] 종전에는 이 자리에서 mgmt pending 을 무조건 FALSE 로
          * 덮어써, AlarmB 발화만으로는 mgmt 가 pending 이 될 수 없었다(decide-wake 가
          * TxWakePending 스킵에 걸리면 영구 미발화). 창 판정 결과를 그대로 반영한다. */
@@ -5952,11 +5938,6 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
                                            ? APP_TRUE
                                            : APP_FALSE;
         }
-#else
-        g_appFsmRtcServiceTxWakePending = serviceConsumed;
-        g_appFsmRtcMgmtTxWakePending = APP_FALSE;
-        g_appFsmRtcTxWakePending = ((serviceConsumed == APP_TRUE) || (mgmtConsumed == APP_TRUE)) ? APP_TRUE : APP_FALSE;
-#endif
     }
 
     if ((hasAlarmA == APP_TRUE) && (hasAlarmB == APP_TRUE))
@@ -5964,25 +5945,15 @@ static AppStatus_t App_FsmHandleRtcWakeRouting(uint32_t rtcAlarmFlags)
         g_appFsmRtcMeterWakePending = APP_TRUE;
         g_appFsmWakeCollectionPending = APP_FALSE;
 
-#if (APP_FSM_TX_AFTER_METER_ENABLE == APP_TRUE)
         /* [TX-AFTER-METER 2026-11-26] 검침 완료 직후 같은 wake 에서 전송 판정을 이어간다.
          * 60초 WUT 로 미루면 그 사이 무상태 due 재계산이 "지난 회차" 로 판정해 당일 전송이
          * 소실된다(실측 11-26 02:11 충돌 -> mgmt 당일 0회 / 04:24 충돌 -> qrep 창 판정으로 생존). */
         g_appFsmTxAfterMeterPending = APP_TRUE;
         APP_LOGN("FSM", "[AlarmCollision] AlarmA+AlarmB -> meter first, then tx in same wake (no short defer)");
-#else
-        status = App_SystemRequestShortRtcWakeup(APP_RTC_ALARM_COLLISION_TX_DELAY_SEC);
-        if (status != APP_STATUS_OK)
-        {
-            APP_LOGW("FSM", "[AlarmCollision] deferred service/mgmt tx short wake request failed (status=%ld)", (long)status);
-        }
-        APP_LOGN("FSM", "[AlarmCollision] AlarmA+AlarmB -> meter first, defer service/mgmt tx to short next cycle");
-#endif
 
         status = App_FsmQueueStateBack(APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, 0u);
         APP_RETURN_IF_FALSE(status == APP_STATUS_OK, status);
         App_FsmMarkComponent(APP_FSM_COMPONENT_METER, APP_FSM_STATE_METER_WAIT_TRIGGER, APP_TRUE, APP_FALSE, APP_STATUS_OK);
-        APP_LOGN("FSM", "[AlarmCollision] AlarmA+AlarmB -> meter first, defer service/mgmt tx to short next cycle");
         return APP_STATUS_OK;
     }
 
