@@ -707,7 +707,6 @@ static AppStatus_t App_SelfTestCheckMeterCrc(void)
     APP_RETURN_IF_FALSE((g_appSelfTestMeterLastReplyValid == APP_TRUE), APP_STATUS_SELFTEST_FAILED);
     APP_RETURN_IF_FALSE((g_appSelfTestMeterLastReplyLen > 0u), APP_STATUS_SELFTEST_FAILED);
 
-#if defined(SUPPORT_METER_SC1xxx)
     if (g_appSelfTestMeterLastReplyIsSc1xxx == APP_TRUE)
     {
         App_MeterSC1xxxUnion_t rxFrame = {0};
@@ -723,8 +722,7 @@ static AppStatus_t App_SelfTestCheckMeterCrc(void)
         APP_LOGI("SELF", "MCRC(SC1) pass");
         return APP_STATUS_OK;
     }
-#endif
-
+    else
     {
         App_MeterUnion_t rxFrame = {0};
         meterResult = App_MeterParseFrame(&rxFrame,
@@ -735,10 +733,12 @@ static AppStatus_t App_SelfTestCheckMeterCrc(void)
             APP_LOGE("SELF", "MCRC(norm) fail parse=%d", (int)meterResult);
             return APP_STATUS_SELFTEST_FAILED;
         }
+
+        APP_LOGI("SELF", "MCRC(norm) pass");
+        return APP_STATUS_OK;
     }
 
-    APP_LOGI("SELF", "MCRC(norm) pass");
-    return APP_STATUS_OK;
+    return APP_STATUS_SELFTEST_FAILED;
 }
 
 static AppStatus_t App_SelfTestProbeNbiotUartShort(void)

@@ -324,7 +324,11 @@ extern "C" {
 
 /* [METER-KIND 2026-12-03] 계량기 종류는 런타임 선택이다(EEPROM device config).
  *  두 종류를 모두 빌드에 포함하고, 부팅 시 저장값으로 분기한다.
- *  기본값 = APP_METER_KIND_NORMAL (디지털 UART 1200bps).
+ *  기본값 = APP_METER_KIND_DEFAULT (아래 매크로, 현재 1=sc1xx).
+ *  [METER-KIND-DEFAULT 2026-12-30] 이 매크로는 실제로 참조된다:
+ *    - App_DeviceConfigSetDefaults() : device cfg 신규 생성 시 meterKind 초기값
+ *    - App_DeviceConfigGetMeterKind() 폴백 : 슬롯 무효/미설정 레코드 시 반환값
+ *  ioFlags 의 METER_KIND_VALID 마커가 세워진 저장값은 빌드 기본값보다 우선한다.
  *  변경: MCLI `set meter_kind sc1xx` / `set meter_kind 1` (또는 `meter`/`0`). */
 #define APP_METER_KIND_DEFAULT              (1u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
  

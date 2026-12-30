@@ -149,6 +149,10 @@ void App_MeterStoragePrintRecord(const AppMeterStorageRecord_t *p_record);
  *  마커가 없으면(구 펌웨어가 남긴 0x00) 기본값(=부저 사용)으로 해석한다. */
 #define APP_DEVCFG_IOFLAG_BUZZER_EN       (0x01u)   /* bit0: 1=부저 사용, 0=부저 정지 */
 #define APP_DEVCFG_IOFLAG_VALID           (0x02u)   /* bit1: ioFlags 기록됨(설정 유효) */
+/* [METER-KIND-VALID 2026-12-30] bit2: meterKind 기록됨(사용자/시드 설정 유효).
+ * 구 펌웨어의 미설정 레코드(ioFlags bit2=0, meterKind=0)는 "NORMAL로 명시 설정됨"이
+ * 아니라 "기록된 적 없음"으로 보고 빌드 기본값(APP_METER_KIND_DEFAULT)을 따른다. */
+#define APP_DEVCFG_IOFLAG_METER_KIND_VALID (0x04u)  /* bit2: meterKind 기록됨(설정 유효) */
 
 /* [COMM-THRESH 2026-12-03] 약전계 판정 신호세기 마커. device config [47] 에 기록되며,
  *  이 값이 아니면 미설정으로 보고 build_config 의 기본값을 사용한다. */
@@ -250,7 +254,8 @@ typedef union
             uint8_t  commFlags;        /* [41] */
         } nfc;                         /* 12B */
 
-        uint8_t meterKind;             /* [42] AppMeterKind_t (0=NORMAL, 1=SC1XXX) */
+        uint8_t meterKind;             /* [42] AppMeterKind_t (0=NORMAL, 1=SC1XXX),
+                                        *      유효성은 ioFlags bit2(METER_KIND_VALID)로 판정 */
         uint8_t ioFlags;               /* [43] 사용자 IO 정책 비트필드 (APP_DEVCFG_IOFLAG_*) */
         int8_t  rsrpWeakDbm;           /* [44] 약전계 RSRP 임계값 (dBm, 기본 -110) */
         int8_t  rssiWeakDbm;           /* [45] 약전계 RSSI 임계값 (dBm, 기본 -100) */

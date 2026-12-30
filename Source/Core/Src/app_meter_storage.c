@@ -2578,11 +2578,17 @@ uint8_t App_DeviceConfigGetMeterKind(void)
 
     if (s_appMeterKindCache == APP_METER_KIND_CACHE_INVALID)
     {
-        s_appMeterKindCache = (uint8_t)APP_METER_KIND_NORMAL;   /* 기본값 */
+        /* [METER-KIND-DEFAULT 2026-12-30] 폴백 기본값도 빌드 설정을 따른다.
+         * 종전 하드코딩 APP_METER_KIND_NORMAL 을 APP_METER_KIND_DEFAULT 로 교체. */
+        s_appMeterKindCache = (uint8_t)APP_METER_KIND_DEFAULT;
         (void)memset(&dev, 0, sizeof(dev));
         if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
+            ((dev.ioFlags & APP_DEVCFG_IOFLAG_METER_KIND_VALID) != 0u) &&
             (dev.meterKind <= (uint8_t)APP_METER_KIND_SC1XXX))
         {
+            /* [METER-KIND-VALID] 마커(bit2)가 세워진 저장값만 신뢰한다. 구 펌웨어가
+             * 남긴 마커 없는 레코드(meterKind=0 포함)는 미설정으로 보고 빌드 기본값을
+             * 사용한다. 레이아웃/사이즈 변경 없음(ioFlags 기존 바이트의 bit2 사용). */
             s_appMeterKindCache = dev.meterKind;
         }
     }
@@ -2607,6 +2613,9 @@ AppStatus_t App_DeviceConfigSetMeterKind(uint8_t kind)
         App_DeviceConfigSetDefaults(&dev);
     }
     dev.meterKind = kind;
+    /* [METER-KIND-VALID] 사용자 설정 확정 -> 마커를 세워 저장. 이후 로드에서는
+     * 이 값이 빌드 기본값보다 우선한다. */
+    dev.ioFlags = (uint8_t)(dev.ioFlags | APP_DEVCFG_IOFLAG_METER_KIND_VALID);
     status = App_DeviceConfigSave(&dev);
     if (status == APP_STATUS_OK)
     {
