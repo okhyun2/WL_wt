@@ -1584,10 +1584,15 @@ void App_DeviceConfigSetDefaults(AppDeviceConfig_t *p_config)
      * 이미 맞지만, 매크로를 바꿀 때 자동 반영되도록 명시한다. */
     p_config->snrExtremeWeakDb = (int8_t)APP_COMM_EXTREME_WEAK_SNR_DB;
 
-    p_config->meterKind = (uint8_t)APP_METER_KIND_NORMAL;   /* [METER-KIND] 기본 = meter */
+    /* [METER-KIND-DEFAULT 2026-12-30] 기본 = 빌드 설정(APP_METER_KIND_DEFAULT).
+     * 종전에는 APP_METER_KIND_NORMAL 하드코딩이라 빌드 기본값(1=sc1xx)이 무시됐다. */
+    p_config->meterKind = (uint8_t)APP_METER_KIND_DEFAULT;
     /* [BUZZER-POLICY 2026-12-03] 기본 = 부저 사용(ON). VALID 마커를 함께 세워
-     * "미설정(0x00)" 과 "사용자가 끔(0x02)" 을 구분한다. 실제 값은 bit0 한 비트. */
+     * "미설정(0x00)" 과 "사용자가 끔(0x02)" 을 구분한다. 실제 값은 bit0 한 비트.
+     * [METER-KIND-VALID] meterKind 도 VALID 마커(bit2)를 함께 세워 신규 레코드는
+     * "설정됨" 으로 기록한다. */
     p_config->ioFlags = (uint8_t)(APP_DEVCFG_IOFLAG_VALID |
+                                  APP_DEVCFG_IOFLAG_METER_KIND_VALID |
                                   (((APP_BUZZER_ENABLE_DEFAULT) == APP_TRUE) ? APP_DEVCFG_IOFLAG_BUZZER_EN : 0u));
 
     /* [COMM-THRESH 2026-12-03] 약전계 판정 임계값 기본값 + 마커. */
@@ -2580,16 +2585,61 @@ uint8_t App_DeviceConfigGetMeterKind(void)
     {
         /* [METER-KIND-DEFAULT 2026-12-30] 폴백 기본값도 빌드 설정을 따른다.
          * 종전 하드코딩 APP_METER_KIND_NORMAL 을 APP_METER_KIND_DEFAULT 로 교체. */
+        AppStatus_t loadSt;
         s_appMeterKindCache = (uint8_t)APP_METER_KIND_DEFAULT;
         (void)memset(&dev, 0, sizeof(dev));
-        if ((App_DeviceConfigLoad(&dev) == APP_STATUS_OK) &&
-            ((dev.ioFlags & APP_DEVCFG_IOFLAG_METER_KIND_VALID) != 0u) &&
-            (dev.meterKind <= (uint8_t)APP_METER_KIND_SC1XXX))
+
+        loadSt = App_DeviceConfigLoad(&dev);
+        if (loadSt == APP_STATUS_OK)
         {
-            /* [METER-KIND-VALID] 마커(bit2)가 세워진 저장값만 신뢰한다. 구 펌웨어가
-             * 남긴 마커 없는 레코드(meterKind=0 포함)는 미설정으로 보고 빌드 기본값을
-             * 사용한다. 레이아웃/사이즈 변경 없음(ioFlags 기존 바이트의 bit2 사용). */
-            s_appMeterKindCache = dev.meterKind;
+            if (((dev.ioFlags & APP_DEVCFG_IOFLAG_METER_KIND_VALID) != 0u) &&
+                (dev.meterKind <= (uint8_t)APP_METER_KIND_SC1XXX))
+            {
+                /* [METER-KIND-VALID] 마커(bit2)가 세워진 저장값만 신뢰한다.
+                 * 레이아웃/사이즈 변경 없음(ioFlags 기존 바이트의 bit2 사용). */
+                s_appMeterKindCache = dev.meterKind;
+            }
+            else
+            {
+                /* [METER-KIND-MATERIALIZE 2026-12-30] 유효 슬롯인데 마커 없는 구
+                 * 레코드(구 펌웨어가 만든 meterKind=0 포함): 빌드 기본값으로 결정한
+                 * 값을 딱 1회 EEPROM 에 write-back 해서 표시값(PC tool)=저장값=동작값
+                 * 으로 수렴시킨다. 슬롯 시퀀스 1 증가(4슬롯 로테이션). 이후 부팅부터는
+                 * 마커 있는 저장값으로 읽히므로 재기록되지 않는다. 로드 실패(슬롯
+                 * 없음/손상) 시에는 쓰지 않고 SimGuard/프로비저닝 흐름에 맡긴다.
+                 *
+                 * [THRESH-MATERIALIZE 2026-12-30] 임계값도 같은 1회 기록에 포함한다.
+                 * getter(App_DeviceConfigGetCommThresholds)는 commTuneMarker!=0xD5
+                 * 인 저장값을 이미 신뢰하지 않으므로 동작은 안전하지만, EEPROM 원본
+                 * 바이트(구 펌웨어 잔재 0/쓰레기)와의 불일치가 남는다. 여기서 빌드
+                 * 기본값+마커(0xD5)를 함께 기록해 덤프/PC tool 값도 수렴시킨다.
+                 * 사용자가 MCLI/NFC로 설정한 임계값은 마커가 세워져 있으므로 이
+                 * 분기에 들어오지 않는다(덮어쓰기 없음). */
+                uint8_t threshMat = 0u;
+
+                dev.meterKind = (uint8_t)APP_METER_KIND_DEFAULT;
+                dev.ioFlags   = (uint8_t)(dev.ioFlags | APP_DEVCFG_IOFLAG_METER_KIND_VALID);
+
+                if (dev.commTuneMarker != APP_DEVCFG_COMMTUNE_MARKER)
+                {
+                    dev.rsrpWeakDbm        = (int8_t)APP_COMM_RSRP_WEAK_DBM;
+                    dev.rssiWeakDbm        = (int8_t)APP_COMM_RSSI_WEAK_DBM;
+                    dev.rsrpExtremeWeakDbm = (int8_t)APP_COMM_EXTREME_WEAK_RSRP_DBM;
+                    dev.preAttachAbortRsrp = (int8_t)APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM;
+                    dev.preAttachAbortRssi = (int8_t)APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM;
+                    dev.recoverMarginDb    = (uint8_t)APP_COMM_SIGNAL_RECOVER_MARGIN_DB;
+                    dev.snrExtremeWeakDb   = (int8_t)APP_COMM_EXTREME_WEAK_SNR_DB;
+                    dev.commTuneMarker     = APP_DEVCFG_COMMTUNE_MARKER;
+                    threshMat = 1u;
+                }
+
+                if (App_DeviceConfigSave(&dev) == APP_STATUS_OK)
+                {
+                    APP_LOGN("MSTOR", "[MeterKind] marker absent -> default(%s) written to EEPROM%s",
+                             App_DeviceConfigMeterKindName(s_appMeterKindCache),
+                             (threshMat != 0u) ? " (+comm thresholds)" : "");
+                }
+            }
         }
     }
     return s_appMeterKindCache;

@@ -56,6 +56,12 @@ extern "C" {
 #define APP_DEBUG_TX_PERIOD_MS                       (APP_EPC_TEST7_TX_PERIOD_MIN * 60000u)   /* service TX */
 #define APP_DEBUG_MGMT_TX_PERIOD_MS                  (APP_EPC_TEST7_TX_PERIOD_MIN * 60000u)   /* management TX */
 
+/* [DEAD-MACRO-NOTE 2026-12-30] 아래 섹션의 APP_STORAGE_* / APP_CLOCK_* /
+ *  APP_DEVICE_SERIAL_* / APP_MAINT_CLI_RX_SLICE_MS / APP_MAINT_CLI_READY_BEEP_MS /
+ *  APP_SUPERLOOP_IDLE_DELAY_MS / APP_EPC_TEST7_METERING_PERIOD_MIN 값은
+ *  어디서도 참조되지 않는 문서화 목적 값이다(전수 참조 검사 2026-12-30).
+ *  실제 레이아웃/타이밍은 각 모듈의 파생 상수(sizeof 기반 enum 등)가 결정하므로
+ *  이 숫자만 바꿔도 동작에는 반영되지 않는다. 참고용으로만 유지한다. */
 #define APP_EPC_TEST7_METERING_PERIOD_MIN (1u)  /* 검침 주기(분) */
 #define APP_DEBUG_METER_PERIOD_MS   (APP_EPC_TEST7_METERING_PERIOD_MIN * 60000u)
 
@@ -166,7 +172,6 @@ extern "C" {
 
 #define APP_FW_VERSION_MAJOR                        (APP_FW_VERSION_MAJOR_TOKEN)
 #define APP_FW_VERSION_MINOR                        (APP_FW_VERSION_MINOR_TOKEN)
-#define APP_FW_VERSION_PATCH                        (APP_FW_VERSION_PATCH_TOKEN)
 
 /* -> "0x71.5.1" (major 헥스 + minor.patch 10진) */
 #define APP_FW_VERSION_STRING \
@@ -329,6 +334,10 @@ extern "C" {
  *    - App_DeviceConfigSetDefaults() : device cfg 신규 생성 시 meterKind 초기값
  *    - App_DeviceConfigGetMeterKind() 폴백 : 슬롯 무효/미설정 레코드 시 반환값
  *  ioFlags 의 METER_KIND_VALID 마커가 세워진 저장값은 빌드 기본값보다 우선한다.
+ *  [METER-KIND-DEFAULT 2026-12-30] 이 매크로는 실제로 참조된다:
+ *    - App_DeviceConfigSetDefaults() : device cfg 신규 생성 시 meterKind 초기값
+ *    - App_DeviceConfigGetMeterKind() 폴백 : 슬롯 무효/미설정 레코드 시 반환값
+ *  ioFlags 의 METER_KIND_VALID 마커가 세워진 저장값은 빌드 기본값보다 우선한다.
  *  변경: MCLI `set meter_kind sc1xx` / `set meter_kind 1` (또는 `meter`/`0`). */
 #define APP_METER_KIND_DEFAULT              (1u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
  
@@ -363,18 +372,14 @@ extern "C" {
 #if defined(SUPPORT_SELFTEST) || (APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE == APP_TRUE)
 #define APP_SELFTEST_FAIL_STOPS_BOOT                (APP_FALSE)
 #define APP_SELFTEST_BUZZER_BOOT_BEEP_COUNT         (2u)
-#define APP_SELFTEST_BUZZER_ERROR_BEEP_COUNT        (3u)
 #define APP_SELFTEST_BUZZER_BEEP_ON_MS              (80u)
 #define APP_SELFTEST_BUZZER_BEEP_OFF_MS             (50u)
-#define APP_SELFTEST_BUZZER_ERROR_ON_MS             (60u)
-#define APP_SELFTEST_BUZZER_ERROR_OFF_MS            (60u)
 #define APP_SELFTEST_I2C_READY_TRIALS               (2u)
 #define APP_SELFTEST_I2C_READY_TIMEOUT_MS           (20u)
 #define APP_SELFTEST_UART_TIMEOUT_MS                (100u)
 #define APP_SELFTEST_UART_REPLY_METER_NORMAL_TIMEOUT_MS          (1200u)
 #define APP_SELFTEST_UART_REPLY_METER_SC1xxx_TIMEOUT_MS          (800u)
 #define APP_SELFTEST_UART_METER_NORMAL_EXPECTED_RX_MIN_LEN (21u)
-#define APP_SELFTEST_UART_METER_LOOP_EXPECTED_RX_MIN_LEN (5u)
 #define APP_SELFTEST_UART_METER_REINIT_PREP_DELAY_MS             (20u)
 #define APP_SELFTEST_UART_METER_REINIT_SETTLE_DELAY_MS           (100u)
 #define APP_SELFTEST_UART_METER_POST_NBIOT_SETTLE_DELAY_MS       (300u)
@@ -394,14 +399,6 @@ extern "C" {
 #endif /* SUPPORT_SELFTEST || APP_WAKE_DATA_COLLECTION_ALWAYS_ENABLE */
 
 /* ----------------------------------------------------------------
- * Test option: buzzer notification on successful server transmit
- *  - APP_TRUE : service/mgmt server 전송 성공 시 1회 부저
- *  - APP_FALSE: 비활성
- * ---------------------------------------------------------------- */
-#define APP_TEST_SERVER_TX_BUZZER_ON_MS             (80u)
-#define APP_TEST_SERVER_TX_BUZZER_OFF_MS            (40u)
-
-/* ----------------------------------------------------------------
  * Management TX only: append temp_humi, self-test summary trailer
  * ---------------------------------------------------------------- */
 #define APP_MGMT_TX_APPEND_ENV_ENABLE               (APP_TRUE)
@@ -410,7 +407,6 @@ extern "C" {
 #define APP_MGMT_TX_APPEND_SELFTEST_ENABLE          (APP_TRUE)
 #define APP_MGMT_TX_SELFTEST_TAG                    (0xD2u)
 #define APP_MGMT_TX_SELFTEST_PAYLOAD_LEN            (7u)
-#define APP_MGMT_TX_APPEND_SERVICE_STAT_ENABLE      (APP_TRUE)
 #define APP_MGMT_TX_SERVICE_STAT_TAG                (0xD3u)
 #define APP_MGMT_TX_SERVICE_STAT_PAYLOAD_LEN        (3u)  
 
@@ -418,20 +414,14 @@ extern "C" {
  * 정상 단말 프레임은 1바이트도 변하지 않는다(조건부 append).
  * payload(1바이트): bit0=LSE_FAIL. 영구 sleep 게이트는 기본 FALSE -
  * 서버 판정 플로우 실측 후 TRUE 전환한다. */
-#define APP_MGMT_TX_APPEND_HEALTH_ENABLE            (APP_TRUE)
 #define APP_MGMT_TX_HEALTH_TAG                      (0xD4u)
 #define APP_MGMT_TX_HEALTH_PAYLOAD_LEN              (1u)
 #define APP_CLOCK_LSE_STUCK_PERMA_SLEEP_ENABLE      (APP_FALSE)
 
 /* NFC production hardening */
 #define APP_NFC_MASTER_KEY_BYTES                      { 0x2B, 0x7E, 0x15, 0x16, 0x28, 0xAE, 0xD2, 0xA6, 0xAB, 0xF7, 0x15, 0x88, 0x09, 0xCF, 0x4F, 0x3C }
-#define APP_NFC_TEMP_THRESHOLD_MIN_X10               (-400)
-#define APP_NFC_TEMP_THRESHOLD_MAX_X10               (1250)
-#define APP_NFC_REPORT_INTERVAL_MIN_SEC              (10u)
-#define APP_NFC_REPORT_INTERVAL_MAX_SEC              (86400u)
 #define APP_NFC_TEST_MODE_FIELD_REFRESH_ENABLE      (0u) //0:disable(default), 1:enable. refresh ms tx nfc. for kc identify
 #define APP_NFC_TEST_MODE_REFRESH_MS                (100u)
-
 
 /* [MGMT-SCHEDULE] mgmt 전송도 QREP과 동일한 일 단위 독립 스케줄로 운용한다.
  * - 주기: INTERVAL_DAYS(1=매일, 2=이틀 간격), 2일 주기 시 DAY_PARITY로
@@ -444,7 +434,6 @@ extern "C" {
  * due일이라도 윈도우 밖이면 대기하고, 만료+1일 경과 시 윈도우 무시 즉시 전송. */
 #define APP_MGMT_TX_WINDOW_START_HOUR               (2u)   /* 새벽 윈도우 02시 */
 #define APP_MGMT_TX_WINDOW_END_HOUR                 (4u)   /* ~ 04시 (04시 포함) */
-#define APP_MGMT_TX_CATCHUP_EXTRA_DAYS              (1u)   /* 만료 후 1일 경과 시 즉시 전송 */
 /* [MGMT-WINDOW-DUE 2026-11-26] mgmt 하루 1회 발화 판정을 "다음 due 시각 비교" 가 아니라
  * 윈도우(02~06시) 판정으로 수행한다.
  *  배경(실측 11-25~26 로그): 무상태 next-due 계산은 항상 "미래" 시각을 돌려주고(지난 회차는
@@ -480,7 +469,6 @@ extern "C" {
  *  - 모듈 AT+CGMR 은 "SEBoot,V100R001C00" 처럼 접두어가 붙어 20B 이므로,
  *    응답을 받을 버퍼는 그보다 커야 접두어를 뗀 뒤 리비전을 온전히 남길 수 있다. */
 #define APP_QUALITY_REPORT_FW_FIELD_MAX             (20u)
-#define APP_QUALITY_REPORT_MODULE_FW_MAX            (11u)
 
 /* [DELAY-WFI 2026-12-17] 선택형 WFI 대기(App_DelaySleep) 사용 여부.
  *  - 대상: app_gpio_lp.c NB-IoT 격리 1초, app_fsm.c 검침 wake 125ms/300ms 시퀀스
@@ -511,7 +499,6 @@ extern "C" {
  *  Periodic Self-Diagnostics on Meter Wake (운영 모드 상시 자가진단)
  * ================================================================ */
 #define APP_SELFDIAG_PERIODIC_ON_METER_WAKE_ENABLE   (APP_TRUE)   /* 1:검침 웨이크업 시 주기적 자가진단 활성화, 0:완전 비활성화 */
-#define APP_SELFDIAG_PERIODIC_WAKE_INTERVAL_HOURS    (24u)        /* 최소 실행 간격(시간). 24=하루 1회 (문서화 용도) */
 
 #define APP_RTC_LSE_ASYNC_PREDIV                    (127u)
 #define APP_RTC_LSE_SYNC_PREDIV                     (255u)
@@ -528,10 +515,6 @@ extern "C" {
 #define APP_NBIOT_XMIT_OFFSET_MAX_SEC               (60u)   /* 장치별 고정 오프셋 범위(0~60초) */
 #define APP_NBIOT_XMIT_JITTER_MAX_SEC               (10u)    /* 매 주기 추가되는 랜덤 지터(0~10초) */
 
-#define APP_WATCHDOG_EXTERNAL_FEED_PULSE_MS         (50u)
-#define APP_WATCHDOG_EXTERNAL_FEED_DUTY_PERCENT     (50u)
-#define APP_WATCHDOG_EXTERNAL_FEED_BOOT_PRIME_CNT   (1u)
-
 #define APP_LP_STOP_MIN_IDLE_QUALIFY_COUNT          (2u)
 #define APP_LP_STOP_DEBUG_DRY_RUN                   (APP_FALSE)
 #define APP_LP_TEST_FORCE_ADC_FULL_OFF_BEFORE_STOP  (APP_TRUE)
@@ -546,16 +529,13 @@ extern "C" {
 #define APP_NBIOT_DETACH_WAIT_CEREG0_MS            (15000u)
 #define APP_NBIOT_DETACH_POLL_INTERVAL_MS          (1000u)
 /* detach 중 ready/home/CGATT=1 고착이면 장시간 대기하지 않고 CFUN=0으로 이행 */
-#define APP_NBIOT_DETACH_READY_STUCK_POLL_MAX      (4u)
 #define APP_NBIOT_AT_NORESP_RETRY_MAX              (3u)
 #define APP_NBIOT_SW_RESET_SETTLE_MS               (1500u)
-#define APP_NBIOT_HW_RESET_SETTLE_MS               (2000u)
 
 /* OPS-01/02 period policy defaults (allowed values: 1/2/3/4/6/8/12/24h. default:meter-1h, report-4h) */
 #define APP_POLICY_DEFAULT_METERING_PERIOD_HOURS   (1u)
 #define APP_POLICY_DEFAULT_REPORTING_PERIOD_HOURS  (4u)
 #define APP_POLICY_DEFAULT_REPORT_SPREAD_HOURS     (0u) /* 0: legacy fixed spread fallback */
-#define APP_POLICY_DELETE_AFTER_UDP_SEND_SUCCESS   (APP_FALSE)
 /* [ACK 정책 분리 2026-11-04] 기존 APP_POLICY_WAIT_SERVER_ACK_ENABLE는
    ServiceTx/MgmtTx 공용 UDP ACK 대기 플래그였음(단일 App_Bc95AtUdpSendOnce 공유).
    경로별 제어를 위해 둘로 분리 — 기본값은 기존 동작 보존(둘 다 TRUE). */
@@ -641,7 +621,6 @@ extern "C" {
  * - 약전계면 짧은 camp probe 후 NUESTATS=CELL로 최종 확인
  * - confirmed weak/not-camped 이면 긴 attach wait로 들어가지 않고 이번 wake attach를 조기 종료
  */
-#define APP_BC95_PRE_ATTACH_RSSI_WEAK_DBM          (-106)
 #define APP_BC95_PRE_ATTACH_CAMP_PROBE_TIMEOUT_MS (6000u)
 #define APP_BC95_PRE_ATTACH_ABORT_RSSI_DBM        (-108)
 #define APP_BC95_PRE_ATTACH_ABORT_RSRP_DBM        (-118)
@@ -660,7 +639,6 @@ extern "C" {
 #define APP_COMM_COST_SCORE_MAX                 (7u)
 #define APP_COMM_COST_WEAK_ENTER_THRESHOLD      (2u)   /* cost score >= 2 => weak(4h) */
 #define APP_COMM_COST_STRONG_EXIT_THRESHOLD     (0u)   /* cost score == 0 => strong(1h) */
-#define APP_COMM_COST_OFFPEAK_ONLY_THRESHOLD      (5u)   /* extreme poor + LOW 일 때만 offPeakOnly */
 #define APP_COMM_COST_FAIL_PENALTY              (3u)   /* 전체 실패 */
 #define APP_COMM_COST_RETRY_PENALTY             (2u)   /* 2차 이상 성공 */
 #define APP_COMM_COST_WEAK_SUCCESS_PENALTY      (1u)   /* weak but 1차 성공 */
@@ -754,10 +732,14 @@ extern "C" {
 #define APP_MAINT_CLI_MAX_LINE                      (128u)
 #define APP_MAINT_CLI_BOOT0_HOLD_MS                 (1000u)   /* C6 10uF 충전 유지 */
 
-#define APP_STORAGE_LAYOUT_REV                      (1u)
-#define APP_STORAGE_DATA_EEPROM_SLOT_COUNT          (2u)
-#define APP_STORAGE_DATA_EEPROM_SLOT_SIZE_BYTES     (64u)
-#define APP_STORAGE_FLASH_PARTITION_PAGE_COUNT      (8u)
+/* [DOC-SYNC 2026-12-30] 아래 값은 참조 없는 문서용이므로 실제 레이아웃 v8 과
+ *  동기화했다(3회 부팅 로그 실측: slot count=4, slot size=230byte, layout v8).
+ *  FLASH 항목은 FLASH 저장소 미사용(SUPPORT_FALASH undef)이라 실측값이 없다 —
+ *  임의의 v8 값을 만들지 않고 미사용임만 명기했다. */
+#define APP_STORAGE_LAYOUT_REV                      (8u)      /* = APP_DEVCFG_VERSION */
+#define APP_STORAGE_DATA_EEPROM_SLOT_COUNT          (4u)      /* device cfg 슬롯 4개 */
+#define APP_STORAGE_DATA_EEPROM_SLOT_SIZE_BYTES     (230u)    /* 230B = sizeof(AppDeviceConfig_t) */
+#define APP_STORAGE_FLASH_PARTITION_PAGE_COUNT      (8u)      /* 미사용: FLASH 저장소 비활성 */
 #define APP_STORAGE_FLASH_RECORD_STRIDE_BYTES       (FLASH_PAGE_SIZE)
 #define APP_STORAGE_PARAM_FLAGS_VALID               (0x00000001u)
 
