@@ -23,10 +23,10 @@ extern "C" {
  * ================================================================ */
 #define APP_EPC_TEST_MODE_ENABLE                    (APP_FALSE)   /* 1:시험 코드 포함, 0:완전 제거 */
 
+#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE)
 #define APP_EPC_LOG_TAG                             "EPC"
 #define APP_SELFDIAG_LOG_TAG                        "SELFDIAG"   /* 신규: TEST3 자가진단 전용 로그 태그 */
 
-#if (APP_EPC_TEST_MODE_ENABLE == APP_TRUE)
 #define APP_EPC_ACTIVE_TEST_ID                      (7)   /* 1:시험1, 2:시험2, 3:시험3(자가진단), 7:시험7(통신파라미터), 12:시험12(전원이상/복구) */
 
 #if (APP_EPC_ACTIVE_TEST_ID == 1u)
@@ -326,7 +326,7 @@ extern "C" {
  *  두 종류를 모두 빌드에 포함하고, 부팅 시 저장값으로 분기한다.
  *  기본값 = APP_METER_KIND_NORMAL (디지털 UART 1200bps).
  *  변경: MCLI `set meter_kind sc1xx` / `set meter_kind 1` (또는 `meter`/`0`). */
-#define APP_METER_KIND_DEFAULT              (0u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
+#define APP_METER_KIND_DEFAULT              (1u)   /* AppMeterKind_t: 0=meter, 1=sc1xx */
  
 /* [BUZZER-POLICY 2026-12-03] 부저 출력 정책.
  *  울리는 시점은 두 곳뿐이다.
